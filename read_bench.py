@@ -74,8 +74,10 @@ def query_path(platform, threshold, limit):
     if platform == "supabase":
         return "/rest/v1/bench_posts?" + urlencode({"n":f"gte.{threshold}","order":"n.asc,id.asc","limit":limit,"select":",".join(FIELDS)})
     if platform == "appwrite":
-        queries=[{"method":"greaterThanEqual","column":"n","values":[threshold]},
-                 {"method":"orderAsc","column":"n"},{"method":"orderAsc","column":"$id"},
+        # The native Query JSON contract names the field "attribute", not "column".
+        queries=[{"method":"greaterThanEqual","attribute":"n","values":[threshold]},
+                 {"method":"orderAsc","attribute":"n","values":[]},
+                 {"method":"orderAsc","attribute":"$id","values":[]},
                  {"method":"limit","values":[limit]}]
         return "/v1/tablesdb/bench/tables/bench_posts/rows?" + urlencode([(f"queries[{i}]",json.dumps(q,separators=(",",":"))) for i,q in enumerate(queries)])
     if platform == "trailbase":

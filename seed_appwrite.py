@@ -200,30 +200,44 @@ def seed(client,manifest,key,receipt):
             check(count==manifest["tables"][table]["rows"],"import count mismatch")
             check(ok(client,"GET",p,(200,),key=key).get("total")==count,"persisted count mismatch")
             receipt["verified_rows"][table]=count
-        stage="ordinary login and read/query/denial"
+        receipt.update(ordinary_logins=0,positive_reads=0,foreign_reads_denied=0,
+                       anonymous_reads_denied=0,forbidden_updates_denied=0,ordered_queries=0)
         posts=list(dataset.rows("posts",manifest["post_count"],manifest["seed"]))
         for i in (0,2):
             user=users[i]
+            stage="ordinary password login and JWT"
             cookie,jwt=login(client,user,passwords[user["id"]])
             sessions.append(cookie)
+            receipt["ordinary_logins"]+=1
             tenant=user["tenant_id"]
             own=[r for r in posts if r["tenant_id"]==tenant]
             foreign=next(r for r in posts if r["tenant_id"]!=tenant)
+            stage="ordinary authorized point read"
             check(match(ok(client,"GET",read_bench.record_path("appwrite",own[0]),(200,),jwt=jwt),own[0]),"positive read mismatch")
+            receipt["positive_reads"]+=1
+            stage="ordinary cross-tenant denial"
             status,_,_=client.request("GET",read_bench.record_path("appwrite",foreign),jwt=jwt)
             check(status in (401,403,404),"foreign read not denied")
+            receipt["foreign_reads_denied"]+=1
+            stage="anonymous read denial"
             status,_,_=client.request("GET",read_bench.record_path("appwrite",own[0]))
             check(status in (401,403,404),"anonymous read not denied")
+            receipt["anonymous_reads_denied"]+=1
+            stage="read-only mutation denial and persistence"
             status,_,_=client.request("PATCH",read_bench.record_path("appwrite",own[0]),{"data":{"title":"Forbidden"}},jwt=jwt)
             check(status in (401,403,404),"read-only row mutation not denied")
             check(match(ok(client,"GET",read_bench.record_path("appwrite",own[0]),(200,),key=key),own[0]),"forbidden mutation persisted")
+            receipt["forbidden_updates_denied"]+=1
+            stage="ordinary ordered query"
             for threshold in (0,250000,500000,750000):
                 wanted=sorted((r for r in own if r["n"]>=threshold),key=lambda r:(r["n"],r["id"]))[:10]
                 got=ok(client,"GET",read_bench.query_path("appwrite",threshold,10),(200,),jwt=jwt).get("rows")
                 check(isinstance(got,list) and len(got)==len(wanted) and all(match(a,b) for a,b in zip(got,wanted)),
                       "ordered query mismatch")
-        receipt.update(ordinary_logins=2,positive_reads=2,foreign_reads_denied=2,anonymous_reads_denied=2,
-                       forbidden_updates_denied=2,ordered_queries=8,status="DIAGNOSTIC_PASS")
+                receipt["ordered_queries"]+=1
+        check(all(receipt[k]==n for k,n in {"ordinary_logins":2,"positive_reads":2,"foreign_reads_denied":2,
+                  "anonymous_reads_denied":2,"forbidden_updates_denied":2,"ordered_queries":8}.items()),"probe accounting mismatch")
+        receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage
         receipt["failure_reason"]=str(exc) if type(exc) is ValueError and str(exc).startswith(("GET request failed","POST request failed","PATCH request failed")) else type(exc).__name__
