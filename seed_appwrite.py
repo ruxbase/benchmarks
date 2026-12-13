@@ -179,13 +179,13 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False):
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
     ordinary_cookies={}
     try:
-        if write_contract or realtime:
+        if write_contract or realtime or storage:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
@@ -313,6 +313,11 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False):
                 check(ok(client,"GET",p,(200,),key=key).get("total")==manifest["tables"][table]["rows"],"post-Realtime count mismatch")
             check(count==manifest["total_rows"],"post-Realtime fixture accounting mismatch")
             receipt["independently_restored_rows"]=count
+        if storage:
+            stage="native protected file diagnostic"
+            import appwrite_storage
+            receipt["storage"]={}
+            appwrite_storage.probe(client,key,users[0]["id"],ordinary_tokens[0],ordinary_tokens[2],receipt["storage"])
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage
