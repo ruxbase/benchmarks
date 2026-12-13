@@ -48,7 +48,7 @@ class FakeClient:
                 result[-1]["body"]["id"] = "wrong"
             return 200, result
         records = self.records[parts[3]]
-        tenant = self.records[s.NAMES["users"]].get(token, {}).get("tenant_id")
+        tenant = None if token == "admin" else self.records.get(s.NAMES["users"], {}).get(token, {}).get("tenant_id")
         if len(parts) == 6:
             row = records.get(parts[5])
             if row is None:
