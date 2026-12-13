@@ -7,6 +7,12 @@ on:
       - 'tests/test_supabase_full.py'
       - 'phase03_topology.py'
       - 'configs/supabase-topology.json'
+      - 'workloads/supabase-realtime.mjs'
+      - 'supabase_storage.py'
+      - 'realtime_repeat.py'
+      - 'storage_repeat.py'
+      - 'tests/test_supabase_realtime.py'
+      - 'tests/test_supabase_storage.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +31,8 @@ jobs:
           sparse-checkout: docker
           path: supabase-source
           persist-credentials: false
+      - name: Verify native WebSocket support
+        run: node -e 'if (+process.versions.node.split(".")[0] < 22 || typeof WebSocket !== "function") process.exit(1)'
       - name: Install checksum-verified k6
         run: |
           set -euo pipefail
@@ -32,7 +40,7 @@ jobs:
           echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
-      - name: Full default topology and gateway HTTP diagnostic
+      - name: Full default topology and gateway HTTP, Realtime and Storage diagnostic
         run: timeout 900s python3 tests/live_supabase_full.py --source "$GITHUB_WORKSPACE/supabase-source" --out "$RUNNER_TEMP/supabase-full" --confirm-disposable
       - name: Upload sanitized receipt only
         if: always()

@@ -32,3 +32,21 @@ for(const frames of [[event],[event,restoredEvent,event],[event,restoredEvent,re
 }
 """.replace("MODULE",repr(module))
         subprocess.run(["node","--input-type=module","-e",script],check=True,timeout=10,capture_output=True)
+
+    def test_fixed_gateway_route_and_credentials(self):
+        module=(Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs").as_uri()
+        script=r"""
+import {transport} from MODULE;
+import assert from 'node:assert/strict';
+const direct=transport(undefined,'anon-key'),gw=transport('official_envoy_gateway','anon-key');
+assert.equal(direct.rest,'http://127.0.0.1:18300/bench_posts');
+assert.equal(new URL(direct.websocket).pathname,'/socket/websocket');
+assert.equal(gw.rest,'http://127.0.0.1:18080/rest/v1/bench_posts');
+assert.equal(new URL(gw.websocket).origin,'ws://127.0.0.1:18080');
+assert.equal(new URL(gw.websocket).pathname,'/realtime/v1/websocket');
+assert.equal(new URL(gw.websocket).searchParams.get('apikey'),'anon-key');
+assert.deepEqual(gw.headers('owner-token'),{Authorization:'Bearer owner-token',apikey:'anon-key'});
+assert.deepEqual(direct.headers('owner-token'),{Authorization:'Bearer owner-token'});
+for(const bad of ['https://external.invalid',null,'native_api',{}])assert.throws(()=>transport(bad,'anon-key'));
+""".replace("MODULE",repr(module))
+        subprocess.run(["node","--input-type=module","-e",script],check=True,timeout=10,capture_output=True)

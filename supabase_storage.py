@@ -37,13 +37,18 @@ def check(ok,reason):
         raise ValueError(reason)
 
 
-def request(method,path,token,body=None,content_type="application/json"):
+def _request(method,path,token,body=None,content_type="application/json",*,gateway=False,apikey=None):
     check(path.startswith(("/bucket","/object/")) and not path.startswith("//"),"invalid storage path")
     check(isinstance(token,str) and token and len(token)<=8192 and not re.search(r"[\r\n]",token),"invalid token")
-    conn=http.client.HTTPConnection("127.0.0.1",PORT,timeout=5)
+    if gateway:
+        check(isinstance(apikey,str) and 0<len(apikey)<=8192 and not re.search(r"[\r\n]",apikey),"invalid API key")
+    headers={"Authorization":"Bearer "+token,"Content-Type":content_type,"x-upsert":"false"}
+    if gateway:
+        headers["apikey"]=apikey
+    conn=http.client.HTTPConnection("127.0.0.1",18080 if gateway else PORT,timeout=5)
     start=time.monotonic()
     try:
-        conn.request(method,path,body=body,headers={"Authorization":"Bearer "+token,"Content-Type":content_type,"x-upsert":"false"})
+        conn.request(method,("/storage/v1"+path) if gateway else path,body=body,headers=headers)
         r=conn.getresponse()
         data=r.read(1048577)
         check(len(data)<=1048576,"oversized storage reply")
@@ -52,30 +57,42 @@ def request(method,path,token,body=None,content_type="application/json"):
         conn.close()
 
 
+def request(method,path,token,body=None,content_type="application/json"):
+    return _request(method,path,token,body,content_type)
+
+
+def gateway_request(service,anon,method,path,token,body=None,content_type="application/json"):
+    check(service!=anon and isinstance(service,str) and isinstance(anon,str),"invalid credential classes")
+    return _request(method,path,token,body,content_type,gateway=True,apikey=service if token==service else anon)
+
+
 def object_name(tenant):
     check(bool(re.fullmatch(r"t[0-9a-f]{14}",tenant)),"invalid synthetic tenant")
     return tenant+"/f"+secrets.token_hex(7)+".bin"
 
 
-def probe(service,anon,owner,peer,foreign,owner_id,tenant,other,sql,evidence):
+def probe(service,anon,owner,peer,foreign,owner_id,tenant,other,sql,evidence,*,gateway=False):
     check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
           "fresh hosted CI required")
     check(str(uuid.UUID(owner_id))==owner_id and tenant!=other and len({anon,owner,peer,foreign,service})==5,"invalid fixture identity")
+    check(type(gateway) is bool,"invalid gateway selection")
+    send=(lambda *args:gateway_request(service,anon,*args)) if gateway else request
     name=object_name(tenant)
     foreign_name=object_name(other)
     anon_name=object_name(tenant)
     base="/object/"+BUCKET
     evidence.update(kind="SUPABASE_PROTECTED_FILE_DIAGNOSTIC",status="INCOMPLETE",ranked_ready=False,
+                    topology="official_envoy_gateway" if gateway else "direct_backend",
                     phase="setup",file_bytes=len(DATA),file_sha256=hashlib.sha256(DATA).hexdigest(),
                     scope="tenant read; owner insert/delete",denied_uploads=0,denied_downloads=0,denied_deletes=0)
     def count():
         return int(sql("SELECT count(*) FROM storage.objects WHERE bucket_id='"+BUCKET+"';").strip())
     def upload(key,token):
-        return request("POST",base+"/"+key,token,DATA,"application/octet-stream")
+        return send("POST",base+"/"+key,token,DATA,"application/octet-stream")
     def download(key,token):
-        return request("GET","/object/authenticated/"+BUCKET+"/"+key,token)
+        return send("GET","/object/authenticated/"+BUCKET+"/"+key,token)
     def delete(key,token):
-        return request("DELETE",base,token,json.dumps({"prefixes":[key]}).encode())
+        return send("DELETE",base,token,json.dumps({"prefixes":[key]}).encode())
     def verify_metadata():
         actual=sql("SELECT json_build_object('name',name,'owner_id',owner_id,'size',metadata->>'size') FROM storage.objects WHERE bucket_id='"+BUCKET+"';").strip()
         check(json.loads(actual)=={"name":name,"owner_id":owner_id,"size":str(len(DATA))},"object metadata mismatch")
@@ -84,7 +101,7 @@ def probe(service,anon,owner,peer,foreign,owner_id,tenant,other,sql,evidence):
     sql(POLICIES)
     bucket_created=False
     try:
-        status,_,_=request("POST","/bucket",service,json.dumps({"id":BUCKET,"name":BUCKET,"public":False,"file_size_limit":1048576}).encode())
+        status,_,_=send("POST","/bucket",service,json.dumps({"id":BUCKET,"name":BUCKET,"public":False,"file_size_limit":1048576}).encode())
         check(status in (200,201),"bucket setup failed")
         bucket_created=True
         check(sql("SELECT public FROM storage.buckets WHERE id='"+BUCKET+"';").strip()=="f","private bucket required")
@@ -130,7 +147,7 @@ def probe(service,anon,owner,peer,foreign,owner_id,tenant,other,sql,evidence):
                 if count():
                     delete(key,service)
             check(count()==0,"storage cleanup incomplete")
-            status,_,_=request("DELETE","/bucket/"+BUCKET,service)
+            status,_,_=send("DELETE","/bucket/"+BUCKET,service)
             check(status in (200,204),"bucket cleanup failed")
             check(sql("SELECT count(*) FROM storage.buckets;").strip()=="0","bucket remains")
         sql(DROP_POLICIES)

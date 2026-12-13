@@ -35,10 +35,20 @@ export function reconcileRestoration(events,boundary,expected,starts,restoreExpe
   return reconcile(events.slice(boundary),restoreExpected,restoreStarts);
 }
 
+// A fixed diagnostic transport selector, never a caller-supplied remote origin.
+export function transport(topology,anon){
+  check(typeof anon==='string'&&anon.length>0&&anon.length<=8192&&!/[\r\n]/.test(anon),'invalid anonymous key');
+  check(topology===undefined||topology==='official_envoy_gateway','unsupported topology');
+  const gateway=topology==='official_envoy_gateway';
+  const websocket=(gateway?'ws://127.0.0.1:18080/realtime/v1/websocket':'ws://realtime-dev.localhost:18401/socket/websocket')+'?vsn=1.0.0&apikey='+encodeURIComponent(anon);
+  return {websocket,rest:gateway?'http://127.0.0.1:18080/rest/v1/bench_posts':'http://127.0.0.1:18300/bench_posts',
+    headers:token=>gateway?{Authorization:'Bearer '+token,apikey:anon}:{Authorization:'Bearer '+token}};
+}
+
 class Subscriber {
-  constructor(name,token,anon,events) {
+  constructor(name,token,route,events) {
     this.name=name; this.joined=false; this.subscribed=false; this.failure=null; this.closing=false; this.id=null;
-    this.socket=new WebSocket('ws://realtime-dev.localhost:18401/socket/websocket?vsn=1.0.0&apikey='+encodeURIComponent(anon));
+    this.socket=new WebSocket(route.websocket);
     this.socket.addEventListener('open',()=>this.socket.send(JSON.stringify({topic,event:'phx_join',ref:'1',join_ref:'1',
       payload:{access_token:token,config:{broadcast:{ack:false,self:false},presence:{enabled:false},postgres_changes:[subscription],private:false}}})));
     this.socket.addEventListener('message',e=>{
@@ -83,14 +93,16 @@ class Subscriber {
 async function run(input,evidence) {
   check(Array.isArray(input.rows)&&input.rows.length===2&&input.rows[0].tenant_id!==input.rows[1].tenant_id,'invalid fixture');
   check(Array.isArray(input.tokens)&&input.tokens.length===3&&input.tokens.every(t=>typeof t==='string'&&t.length>0)&&typeof input.anon==='string','invalid credentials');
+  const route=transport(input.topology,input.anon);
+  evidence.topology=input.topology===undefined?'direct_backend':input.topology;
   const rows=input.rows,tokens=[input.tokens[0],input.tokens[2]],events=[],expected=new Map(),starts=new Map(),subs=[],changed=new Set();
   let timer, boundary=null;
   const restoreExpected=new Map(),restoreStarts=new Map();
   const verifyStreams=()=>check(subs.every(s=>!s.failure),'subscription stream failure');
   async function api(method,row,token,title){
-    const u=new URL('http://127.0.0.1:18300/bench_posts');
+    const u=new URL(route.rest);
     u.searchParams.set('id','eq.'+row.id);u.searchParams.set('select',fields.join(','));
-    const r=await fetch(u,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'},
+    const r=await fetch(u,{method,headers:{...route.headers(token),'Content-Type':'application/json',Prefer:'return=representation'},
       redirect:'error',signal:AbortSignal.timeout(3000),body:method==='PATCH'?JSON.stringify({title}):undefined});
     check(r.status===200,'data API request failed');
     const text=await r.text();check(text.length<=131072,'oversized data reply');
@@ -99,7 +111,7 @@ async function run(input,evidence) {
   async function verify(row,token){const data=await api('GET',row,token);check(Array.isArray(data)&&data.length===1&&exact(data[0],row),'readback mismatch');}
   try {
     evidence.phase='subscribe';
-    for(const [name,token] of [['A1',input.tokens[0]],['A2',input.tokens[1]],['B1',input.tokens[2]],['anon',input.anon]])subs.push(new Subscriber(name,token,input.anon,events));
+    for(const [name,token] of [['A1',input.tokens[0]],['A2',input.tokens[1]],['B1',input.tokens[2]],['anon',input.anon]])subs.push(new Subscriber(name,token,route,events));
     timer=setInterval(()=>subs.forEach(s=>s.heartbeat()),10000);
     const deadline=performance.now()+25000;
     while(!subs.every(s=>s.joined&&s.subscribed)){
