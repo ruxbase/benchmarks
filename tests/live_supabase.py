@@ -226,10 +226,14 @@ def run(source,out):
         mutation_repeat.mixed("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,[tokens[0],peer_token,tokens[1]],
                               result["serial_mixed"],anon_key=values["ANON_KEY"])
         stage="native protected storage"
-        result["storage"]={}
-        supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],
-                               mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
-                               lambda sql:persisted(stack,compose,sql),result["storage"])
+        import storage_repeat
+        result["repeated_storage"]={}
+        def storage_round(receipt,deadline):
+            supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],
+                                   mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
+                                   lambda sql:persisted(stack,compose,sql),receipt)
+        storage_repeat.run("supabase",storage_round,result["repeated_storage"])
+        result["storage"]=result["repeated_storage"]["rounds"][0]["receipt"]
         stage="bounded ordinary authentication concurrency"
         result["auth_concurrency"]={}
         auth_load.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,

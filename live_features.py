@@ -78,14 +78,21 @@ def file_schema(tenant_collection, user_collection):
         "deleteRule": owner}
 
 
-def crud_storage(port, client, admin, a, b):
-    status, _ = client.request("GET", "/api/collections/" + COLLECTION, admin)
-    require(status == 404, "fresh object collection required")
-    tenant_col = seed.ok(client, "GET", "/api/collections/bench_tenants", admin)["id"]
-    user_col = seed.ok(client, "GET", "/api/collections/bench_users", admin)["id"]
-    spec = file_schema(tenant_col, user_col)
-    col = seed.ok(client, "POST", "/api/collections", admin, spec)
-    require(col.get("name") == COLLECTION, "object collection mismatch")
+def crud_storage(port, client, admin, a, b, collection_id=None):
+    status, col = client.request("GET", "/api/collections/" + COLLECTION, admin)
+    if collection_id is None:
+        require(status == 404, "fresh object collection required")
+        tenant_col = seed.ok(client, "GET", "/api/collections/bench_tenants", admin)["id"]
+        user_col = seed.ok(client, "GET", "/api/collections/bench_users", admin)["id"]
+        spec = file_schema(tenant_col, user_col)
+        col = seed.ok(client, "POST", "/api/collections", admin, spec)
+    else:
+        require(status == 200 and col.get("id") == collection_id, "object collection identity changed")
+    require(col.get("name") == COLLECTION and isinstance(col.get("id"),str), "object collection mismatch")
+    def empty():
+        page=seed.ok(client,"GET",PATH+"?page=1&perPage=1",admin)
+        require(page.get("totalItems")==0 and page.get("items")==[],"object collection not empty")
+    empty()
     ident = "x" + secrets.token_hex(7)
     foreign_id = "x" + secrets.token_hex(7)
     fields = {"id": ident, "tenant_id": dataset.record_id("t", 0),
@@ -132,7 +139,9 @@ def crud_storage(port, client, admin, a, b):
     require(status == 404, "deleted record remains")
     status, _, _ = request(port, "GET", file_path + "?" + urlencode({"token": token_a}))
     require(status == 404, "deleted file remains accessible")
-    return {"status":"DIAGNOSTIC_PASS", "created":1,"updated":1,"deleted":1,
+    empty()
+    return {"status":"DIAGNOSTIC_PASS", "collection_id":col["id"],"cleanup":"PASS",
+            "created":1,"updated":1,"deleted":1,
             "foreign_create_read_update_delete_denied":4,"file_bytes":len(data),"file_sha256":digest,
             "anonymous_and_foreign_download_denied":2,"download_verified":True,
             "single_operation_ms":{"create_with_upload":upload_ms,"update":update_ms,
@@ -388,7 +397,19 @@ def run(deployment,seed_dir,out,confirmed):
             mutation_repeat.mixed("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],[tokens[0],peer_token,tokens[1]],result["serial_mixed"])
             client=seed.Client(port,70)
             result["serial_mixed"]["independently_verified_posts"]=seed.verify_table(client,"posts",previous["fixture"],admin)
-        result["crud_storage"]=crud_storage(port,client,admin,*tokens)
+        if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
+            import storage_repeat
+            result["repeated_storage"]={}
+            collection_id=None
+            def storage_round(receipt,deadline):
+                nonlocal collection_id
+                receipt.update(crud_storage(port,seed.Client(port,min(60,deadline-time.monotonic())),admin,*tokens,
+                                            collection_id=collection_id))
+                collection_id=receipt["collection_id"]
+            storage_repeat.run("ruxbase",storage_round,result["repeated_storage"])
+            result["crud_storage"]=result["repeated_storage"]["rounds"][0]["receipt"]
+        else:
+            result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
             import realtime_repeat

@@ -280,8 +280,12 @@ def run(binary,out,archive):
         result["serial_mixed"]={}
         mutation_repeat.mixed("trailbase",f"http://127.0.0.1:{PORT}",manifest,[owner,peer_token,tokens[1]],result["serial_mixed"])
         stage="native protected file diagnostic"
-        result["storage"]={}
-        trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],result["storage"])
+        import storage_repeat
+        result["repeated_storage"]={}
+        storage_repeat.run("trailbase",lambda receipt,deadline:
+                           trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],receipt),
+                           result["repeated_storage"])
+        result["storage"]=result["repeated_storage"]["rounds"][0]["receipt"]
         stage="bounded ordinary authentication concurrency"
         result["auth_concurrency"]={}
         auth_load.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,
