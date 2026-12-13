@@ -46,7 +46,10 @@ def extract(path):
             response_contract=expected
         if expected is None or response_contract!=expected:
             raise ValueError("missing or mismatched mutation response contract")
-    group={"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
+    topology=r.get("topology","native_api")
+    if topology not in ("native_api","direct_rest") or (topology=="direct_rest" and (r["platform"]!="supabase" or mode=="mixed")):
+        raise ValueError("invalid receipt topology")
+    group={"topology":topology,"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
            "tenant":r["tenant"],"fixture_sha256":fixture,
            "write_percent":r.get("write_percent") if mode=="mixed" else None,
            "owner":r.get("owner") if mode=="mixed" else None,

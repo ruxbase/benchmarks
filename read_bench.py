@@ -204,11 +204,25 @@ def validate_summary(summary, rate, seconds):
             "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None):
+def direct_rest_plan(workload):
+    """Hosted CI direct PostgREST only; gateway remains the normal contract."""
+    if workload["platform"]!="supabase" or workload["mode"] not in ("read","query") or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
+        raise ValueError("direct REST requires hosted CI and read-only Supabase")
+    for item in [*workload["records"],workload["foreign"],*workload.get("queries",[])]:
+        if not item["path"].startswith("/rest/v1/"):
+            raise ValueError("invalid gateway path")
+        item["path"]=item["path"].removeprefix("/rest/v1")
+    workload["topology"]="direct_rest"
+    return workload
+
+
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
     workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if direct_rest:
+        direct_rest_plan(workload)
     if mode=="mixed" and repeat!=1:
         raise ValueError("mixed diagnostic requires one repetition; verify restoration before another")
     env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","SYSTEMROOT","TMPDIR","SSL_CERT_FILE","SSL_CERT_DIR")}
@@ -229,7 +243,7 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
     receipt={"status":"INCOMPLETE","kind":{"read":"POINT_READ_DIAGNOSTIC","query":"QUERY_DIAGNOSTIC","mixed":"MIXED_DIAGNOSTIC"}[mode], "mode":mode,"write_percent":write_percent if mode=="mixed" else None,"slo_ms":workload["slo_ms"],"ranked_ready":False,
              "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
              "write_response_contract":workload.get("write_response_contract"),
-             "fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
+             "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
     save()

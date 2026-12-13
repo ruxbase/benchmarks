@@ -277,6 +277,10 @@ def run(binary,out,archive):
         auth_load.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,
                       {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
                       result["auth_concurrency"])
+        stage="actual stack timed read and query"
+        import live_timed
+        result["timed"]={}
+        live_timed.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",manifest,owner,out/"timed",result["timed"])
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:
