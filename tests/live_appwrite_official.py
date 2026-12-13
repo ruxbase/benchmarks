@@ -44,7 +44,7 @@ def cmd(args,timeout=30,cwd=None):
 
 def installer_args(folder):
     return DOCKER+["run","--rm","--name",PROJECT+"-installer",
-                   "-e","DO_NOT_TRACK=1","-v","/var/run/docker.sock:/var/run/docker.sock",
+                   "-e","DO_NOT_TRACK=1","-e","_APP_VERSION=2.8.0","-v","/var/run/docker.sock:/var/run/docker.sock",
                    "-v",str(folder)+":/usr/src/code/appwrite:rw","--entrypoint","install",IMAGE,
                    "--interactive=N","--no-start=true","--database=postgresql","--topology=combined",
                    "--http-port=127.0.0.1:18080","--https-port=127.0.0.1:18443","--domain=localhost"]
@@ -79,20 +79,37 @@ def prepare_generated_files(folder):
     return {"files_verified":len(paths),"ownership_transfers":len(foreign),"env_mode":"0600"}
 
 
-def validate_compose(model):
-    services=model["services"]
-    check(isinstance(services,dict) and "appwrite" in services and "traefik" in services,"official service inventory absent")
-    check(services["appwrite"].get("image")==IMAGE,"official image tag mismatch")
-    check(services["appwrite"].get("environment",{}).get("_APP_DB_ADAPTER")=="postgresql","unexpected DB adapter")
-    check(services["appwrite"].get("environment",{}).get("_APP_ENV")=="production","nonproduction configuration refused")
-    check(all(s.get("network_mode")!="host" for s in services.values()),"host networking refused")
+COMPOSE_CHECKS=("official service inventory absent","official image tag mismatch",
+                "unexpected DB adapter","nonproduction configuration refused",
+                "host networking refused","non-loopback published port","expected gateway ports absent")
+
+
+def compose_checks(model):
+    services=model.get("services")
+    inventory=isinstance(services,dict) and "appwrite" in services and "traefik" in services
+    if not inventory:
+        return dict.fromkeys(COMPOSE_CHECKS,False)
+    app=services["appwrite"]
+    env=app.get("environment",{})
     ports=[]
+    loopback=True
     for name,service in services.items():
         for p in service.get("ports",[]):
-            check(isinstance(p,dict) and p.get("host_ip")=="127.0.0.1","non-loopback published port")
-            ports.append((name,str(p.get("published")),p.get("target")))
-    check(("traefik","18080",80) in ports and ("traefik","18443",443) in ports,"expected gateway ports absent")
-    return {name:{"image":s.get("image")} for name,s in services.items()}
+            if not isinstance(p,dict) or p.get("host_ip")!="127.0.0.1":
+                loopback=False
+                continue
+            ports.append((name,str(p.get("published")),str(p.get("target"))))
+    return dict(zip(COMPOSE_CHECKS,(
+        True,app.get("image")==IMAGE,env.get("_APP_DB_ADAPTER")=="postgresql",
+        env.get("_APP_ENV")=="production",
+        all(s.get("network_mode")!="host" for s in services.values()),loopback,
+        ("traefik","18080","80") in ports and ("traefik","18443","443") in ports)))
+
+
+def validate_compose(model):
+    for reason,passed in compose_checks(model).items():
+        check(passed,reason)
+    return {name:{"image":s.get("image")} for name,s in model["services"].items()}
 
 
 def bootstrap():
@@ -147,6 +164,7 @@ def run(out):
         stage="validate official generated compose"
         compose=DOCKER+["compose","-p",PROJECT,"--env-file",str(folder/".env"),"-f",str(folder/"docker-compose.yml")]
         model=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
+        result["compose_checks"]={name:passed for name,passed in compose_checks(model).items()}
         result["declared_services"]=validate_compose(model)
         result["compose_sha256"]=hashlib.sha256((folder/"docker-compose.yml").read_bytes()).hexdigest()
         stage="start official full topology"
@@ -181,7 +199,7 @@ def run(out):
         result["failure_class"]=type(e).__name__
         if isinstance(e,OSError):
             result["failure_errno"]=e.errno
-        if type(e) is ValueError and str(e) in ("private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed"):
+        if type(e) is ValueError and str(e) in (*COMPOSE_CHECKS,"private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed","official API readiness deadline exceeded"):
             result["failure_reason"]=str(e)
         # Only fixed assertions/status, never raw process output or API bodies.
         if type(e) is ValueError and str(e).startswith(("command failed: docker","command failed: sudo","GET request failed","POST request failed","PATCH request failed")):

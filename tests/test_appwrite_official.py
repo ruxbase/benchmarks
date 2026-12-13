@@ -18,11 +18,23 @@ class OfficialTests(unittest.TestCase):
     def test_installer_flags(self):
         args=a.installer_args(Path("/tmp/disposable"))
         for expected in ("--no-start=true","--interactive=N","--database=postgresql",
-                         "--topology=combined","DO_NOT_TRACK=1",a.IMAGE):
+                         "--topology=combined","DO_NOT_TRACK=1","_APP_VERSION=2.8.0",a.IMAGE):
             self.assertIn(expected,args)
 
     def test_preserve_all_services(self):
         self.assertEqual(set(a.validate_compose(self.model())),{"appwrite","traefik","worker"})
+
+    def test_safe_compose_checks_and_normalized_ports(self):
+        m=self.model()
+        m["services"]["traefik"]["ports"][0]["target"]="80"
+        self.assertTrue(all(a.compose_checks(m).values()))
+        m["services"]["appwrite"]["environment"]["_APP_DB_ADAPTER"]="wrong"
+        m["services"]["appwrite"]["environment"]["SECRET"]="not-for-receipts"
+        checks=a.compose_checks(m)
+        self.assertFalse(checks["unexpected DB adapter"])
+        self.assertNotIn("not-for-receipts",str(checks))
+        with self.assertRaisesRegex(ValueError,"unexpected DB adapter"):
+            a.validate_compose(m)
 
     def test_fail_closed(self):
         for mutation in ("development","external","wrong_image","host"):

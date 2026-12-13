@@ -238,6 +238,10 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
             trial["exit_code"]=proc.returncode
             if summary.is_file():
                 raw=json.loads(summary.read_text())
+                start_ms=raw.get("scenario_start_ms")
+                if type(start_ms) is not int or start_ms<=0:
+                    raise ValueError("missing scenario start timestamp")
+                trial["measurement_window"]={"start_unix_ms":start_ms,"end_unix_ms":start_ms+seconds*1000,"kind":"k6_nominal_arrival_window"}
                 trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
                 if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"
