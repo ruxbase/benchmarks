@@ -1,0 +1,8 @@
+{
+  "platform": "ruxbase",
+  "origin": "http://127.0.0.1:8090",
+  "path": "/api/collections/posts/records/replace_with_seeded_id",
+  "expected_path": ["id"],
+  "expected_id": "replace_with_seeded_id",
+  "headers": {"Authorization": {"env": "BENCH_TOKEN", "prefix": ""}}
+}
