@@ -58,6 +58,8 @@ def run(binary,out):
     result={"kind":"LIVE_TRAILBASE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False,"release":"v0.37.5"}
     stage="initialize"
     server=None
+    migration=None
+    log_handle=None
     try:
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
             manifest=dataset.generate(out/"fixture")
@@ -79,8 +81,9 @@ def run(binary,out):
                         ",".join(fixtures.sql_value(v) for v in values)+
                         ",hash_password("+fixtures.sql_value(passwords[u["id"]])+"),0);\n")
         command(binary,depot,"migration","apply",timeout=150)
-        # The migration is private synthetic setup; remove its plaintext passwords after apply.
-        migration.unlink()
+        # Preserve the applied migration until the server has stopped: the pinned
+        # migration runner validates migration history during startup.
+        # This file is mode 0600 in the ephemeral private depot.
         stage="load and verify fixture"
         dbpath=depot/"data/main.db"
         require(dbpath.is_file(),"native database missing")
@@ -114,8 +117,9 @@ def run(binary,out):
                 pred=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
             entries.append('{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: [READ] read_access_rule: '+json.dumps(pred)+(' excluded_columns: ["auth_id"]' if table=="users" else '')+' }')
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
+        log_handle=fixtures.private_file(out/"server.private.log")
         server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
-                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                                stdout=log_handle,stderr=log_handle)
         for _ in range(40):
             require(server.poll() is None,"TrailBase process exited during startup")
             try:
@@ -169,6 +173,18 @@ def run(binary,out):
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait()
+        if log_handle is not None:
+            log_handle.close()
+            if result["status"]!="DIAGNOSTIC_PASS":
+                # Emit categories only; logs may include private boot credentials.
+                log=(out/"server.private.log").read_text(errors="replace").lower()
+                categories={"migration_history":("migration","divergent","missing version"),
+                            "config_validation":("invalid config","config error","record api","access rule"),
+                            "socket_binding":("address already in use","failed to bind"),
+                            "database":("sqlite error","database error","foreign key")}
+                result["startup_diagnostic_categories"]=[k for k,words in categories.items() if any(w in log for w in words)]
+        if migration is not None and migration.is_file():
+            migration.unlink()
         (out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
         print(json.dumps(result,indent=2))
     return 0 if result["status"]=="DIAGNOSTIC_PASS" else 2
