@@ -19,6 +19,7 @@ import read_bench
 import report
 import auth_probe
 import trailbase_realtime
+import trailbase_storage
 
 PORT=18400
 
@@ -62,6 +63,7 @@ def run(binary,out):
     stage="initialize"
     server=None
     migration=None
+    storage_migration=None
     log_handle=None
     try:
         # Real small profile (10,000 posts) provides enough distinct owned rows.
@@ -108,6 +110,11 @@ def run(binary,out):
             result["verified_rows"]=counts
         finally:
             db.close()
+        stage="initialize native file table"
+        storage_migration=depot/"migrations/main/U1800000000__benchmark_files.sql"
+        with fixtures.private_file(storage_migration) as f:
+            f.write(trailbase_storage.SCHEMA)
+        command(binary,depot,"migration","apply",timeout=60)
         stage="configure and start actual API"
         config='email {}\nserver { application_name: "Benchmark" site_url: "http://127.0.0.1:18400" }\nauth { user_identifier: REQUIRE_EMAIL }\njobs {}\n'
         # Use the upstream list representation; no public ACL.
@@ -120,6 +127,7 @@ def run(binary,out):
             if update:
                 entry+=' update_access_rule: '+json.dumps(update)+' enable_subscriptions: true'
             entries.append(entry+' }')
+        entries.append(trailbase_storage.config_entry())
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
         server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
@@ -237,6 +245,9 @@ def run(binary,out):
         stage="real TrailBase realtime fanout"
         result["realtime"]={}
         trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1],result["realtime"])
+        stage="native protected file diagnostic"
+        result["storage"]={}
+        trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],result["storage"])
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:
@@ -286,8 +297,9 @@ def run(binary,out):
                 result["startup_exit_code"]=server.returncode
                 # Fixed allowlist: never emit arbitrary raw log content.
                 result["startup_matched_terms"]=sorted({w for words in categories.values() for w in words if w in log})
-        if migration is not None and migration.is_file():
-            migration.unlink()
+        for private_migration in (migration,storage_migration):
+            if private_migration is not None and private_migration.is_file():
+                private_migration.unlink()
         (out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
         print(json.dumps(result,indent=2))
     return 0 if result["status"]=="DIAGNOSTIC_PASS" else 2
