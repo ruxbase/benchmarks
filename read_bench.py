@@ -17,6 +17,7 @@ import dataset
 from bench import RANKED, ROOT
 
 RATES = (10, 100, 500, 1000, 2500, 5000)
+MIXED_RESPONSE = {"ruxbase":"full_record", "supabase":"full_record", "trailbase":"empty_ack_then_readback"}
 FIELDS = ("id", "tenant_id", "author_id", "category_id", "title", "body", "n", "published")
 
 
@@ -102,8 +103,8 @@ def extend_plan(workload, mode, write_percent=20, owner=0):
         workload["queries"]=queries
         workload["slo_ms"]=50
         return workload
-    if mode!="mixed" or workload["platform"] not in ("ruxbase","supabase"):
-        raise ValueError("mixed diagnostic requires the existing Ruxbase/Supabase owner-update contract")
+    if mode!="mixed" or workload["platform"] not in MIXED_RESPONSE:
+        raise ValueError("mixed diagnostic requires a verified owner-update contract")
     if write_percent not in (5,20,50) or owner not in (0,1):
         raise ValueError("invalid mix or owner")
     # Keep the mutation trial bounded and assign a unique row to every possible
@@ -126,6 +127,7 @@ def extend_plan(workload, mode, write_percent=20, owner=0):
     workload["reads"]=[i for i in workload["records"] if i["expected"]["id"] not in reserved]
     if not workload["reads"]:
         raise ValueError("no disjoint read records")
+    workload["write_response_contract"]=MIXED_RESPONSE[workload["platform"]]
     workload["writes"]=writes
     workload["write_percent"]=write_percent
     workload["owner"]=owner
@@ -226,6 +228,7 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
     env["BENCH_READ_PLAN"]=str(plan_file)
     receipt={"status":"INCOMPLETE","kind":{"read":"POINT_READ_DIAGNOSTIC","query":"QUERY_DIAGNOSTIC","mixed":"MIXED_DIAGNOSTIC"}[mode], "mode":mode,"write_percent":write_percent if mode=="mixed" else None,"slo_ms":workload["slo_ms"],"ranked_ready":False,
              "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
+             "write_response_contract":workload.get("write_response_contract"),
              "fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")

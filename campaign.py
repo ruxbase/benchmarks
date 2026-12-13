@@ -16,7 +16,7 @@ import report
 import stage_resources
 
 CAP = 300
-SUPPORTED_MUTATION = ("ruxbase", "supabase")
+SUPPORTED_MUTATION = tuple(read_bench.MIXED_RESPONSE)
 
 
 def stages(platform, mutations, auth):

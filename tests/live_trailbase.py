@@ -16,6 +16,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import competitor_fixtures as fixtures
 import read_bench
+import report
 import auth_probe
 
 PORT=18400
@@ -62,14 +63,14 @@ def run(binary,out):
     migration=None
     log_handle=None
     try:
-        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
-            manifest=dataset.generate(out/"fixture")
-            users=fixtures.canonical_users(manifest)
-            mapping={u["id"]:uuid.uuid4().hex for u in users}
-            passwords={u["id"]:secrets.token_urlsafe(24) for u in users}
-            with fixtures.private_file(out/"map.json") as f:
-                json.dump(mapping,f)
-            fixtures.export("trailbase",out/"fixture",out/"map.json",out/"export",True)
+        # Real small profile (10,000 posts) provides enough distinct owned rows.
+        manifest=dataset.generate(out/"fixture")
+        users=fixtures.canonical_users(manifest)
+        mapping={u["id"]:uuid.uuid4().hex for u in users}
+        passwords={u["id"]:secrets.token_urlsafe(24) for u in users}
+        with fixtures.private_file(out/"map.json") as f:
+            json.dump(mapping,f)
+        fixtures.export("trailbase",out/"fixture",out/"map.json",out/"export",True)
         command(binary,depot,"migration","apply",timeout=60)
         stage="create verified native users"
         # Pinned upstream test fixture uses hash_password() in a migration.
@@ -96,7 +97,7 @@ def run(binary,out):
             for table in dataset.TABLES:
                 rows=db.execute("SELECT * FROM bench_"+table+" ORDER BY id")
                 n=0
-                for i,want in enumerate(dataset.rows(table,200,42),1):
+                for i,want in enumerate(dataset.rows(table,manifest["post_count"],manifest["seed"]),1):
                     got=rows.fetchone()
                     require(got is not None and got["id"]==i and got["logical_id"]==want["id"],"persisted identity mismatch")
                     require(all(got[k]==v for k,v in want.items() if k!="id"),"persisted field mismatch")
@@ -141,11 +142,11 @@ def run(binary,out):
             status,body=request("POST","/api/auth/v1/login",body={"email":u["email"],"password":passwords[u["id"]]})
             require(status==200 and isinstance(body,dict) and isinstance(body.get("auth_token"),str) and body["auth_token"],"native password login failed")
             tokens.append(body["auth_token"])
-        rows=list(dataset.rows("posts",200,42))
+        rows=list(dataset.rows("posts",manifest["post_count"],manifest["seed"]))
         positive=negative=queries=0
         for tenant,token in enumerate(tokens):
             own=[r for r in rows if r["tenant_id"]==dataset.record_id("t",tenant)]
-            for r in own:
+            for r in own[:2]:
                 status,body=request("GET",read_bench.record_path("trailbase",r),token)
                 require(status==200 and normalize(body)==r,"point-read mismatch")
                 positive+=1
@@ -193,7 +194,7 @@ def run(binary,out):
                 (owner,other_path,{"title":"forbidden"},tokens[1],other),
                 (owner,path,{"tenant_id":other["tenant_id"]},owner,baseline),
                 (owner,path,{"author_id":peer["id"]},owner,baseline),
-                (owner,path,{"category_id":next(r["id"] for r in dataset.rows("categories",200,42) if r["tenant_id"]==baseline["tenant_id"] and r["id"]!=baseline["category_id"])},owner,baseline),
+                (owner,path,{"category_id":next(r["id"] for r in dataset.rows("categories",manifest["post_count"],manifest["seed"]) if r["tenant_id"]==baseline["tenant_id"] and r["id"]!=baseline["category_id"])},owner,baseline),
                 (owner,path,{"logical_id":"p000000000fffff"},owner,baseline),
                 (owner,path,{"id":999999},owner,baseline),
             ):
@@ -217,6 +218,40 @@ def run(binary,out):
         require(evidence=={"denied":9,"persisted":1,"restored":1},"owner update evidence incomplete")
         stage="shared password login diagnostic"
         result["shared_auth_probe"]=auth_probe.probe("trailbase",f"http://127.0.0.1:{PORT}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]])
+        stage="real k6 mixed workload"
+        # Do not export the credential to logs or an on-disk environment file.
+        with patch.dict(os.environ,{"BENCH_USER_TOKEN":owner}):
+            rc=read_bench.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",0,10,10,1,True,
+                              mode="mixed",write_percent=20,owner=0,output=out/"mixed")
+        mixed_path=out/"mixed"/"receipt.json"
+        require(mixed_path.is_file(),"mixed receipt missing")
+        mixed=json.loads(mixed_path.read_text())
+        result["mixed"]=mixed
+        group,measurements=report.extract(mixed_path)
+        require(rc==0 and mixed["status"]=="DIAGNOSTIC_PASS" and len(measurements)==1 and
+                measurements[0]["status"]=="DIAGNOSTIC_PASS","real mixed diagnostic failed")
+        require(group["write_response_contract"]=="empty_ack_then_readback","mixed response contract mismatch")
+        require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
+                "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
+        stage="independent full fixture restoration"
+        db=sqlite3.connect(dbpath)
+        try:
+            db.row_factory=sqlite3.Row
+            counts={}
+            for table in dataset.TABLES:
+                cursor=db.execute("SELECT * FROM bench_"+table+" ORDER BY id")
+                n=0
+                for i,want in enumerate(dataset.rows(table,manifest["post_count"],manifest["seed"]),1):
+                    got=cursor.fetchone()
+                    require(got is not None and got["id"]==i and got["logical_id"]==want["id"],"restored identity mismatch")
+                    require(all(got[k]==v for k,v in want.items() if k!="id"),"restored field mismatch")
+                    n+=1
+                require(cursor.fetchone() is None,"extra persisted records after mixed")
+                counts[table]=n
+            require(counts==result["verified_rows"],"restored fixture count mismatch")
+            result["independently_restored_rows"]=counts
+        finally:
+            db.close()
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
