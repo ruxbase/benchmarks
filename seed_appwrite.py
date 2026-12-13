@@ -152,12 +152,13 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False):
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
+    ordinary_cookies={}
     try:
-        if write_contract:
+        if write_contract or realtime:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
@@ -213,6 +214,7 @@ def seed(client,manifest,key,receipt,write_contract=False):
             cookie,jwt=login(client,user,passwords[user["id"]])
             sessions.append(cookie)
             ordinary_tokens[i]=jwt
+            ordinary_cookies[i]=cookie
             receipt["ordinary_logins"]+=1
             tenant=user["tenant_id"]
             own=[r for r in posts if r["tenant_id"]==tenant]
@@ -245,15 +247,47 @@ def seed(client,manifest,key,receipt,write_contract=False):
         stage="shared password login diagnostic"
         import auth_probe
         receipt["shared_auth_probe"]=auth_probe.probe("appwrite",f"http://127.0.0.1:{client.port}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]],appwrite_project=client.project)
+        if write_contract or realtime:
+            stage="same tenant peer login"
+            peer_cookie,peer_jwt=login(client,users[1],passwords[users[1]["id"]])
+            sessions.append(peer_cookie)
+            ordinary_cookies[1]=peer_cookie
         if write_contract:
             stage="isolated Appwrite write contract"
             import appwrite_write_contract
-            peer_cookie,peer_jwt=login(client,users[1],passwords[users[1]["id"]])
-            sessions.append(peer_cookie)
             receipt["write_contract"]=appwrite_write_contract.probe(client,key,manifest,users,ordinary_tokens[0],
                                                                     peer_jwt,ordinary_tokens[2])
+        if realtime:
+            stage="native Appwrite Realtime ACL fanout"
+            check(client.project=="rbbench-appwrite-ci" and client.port==18080,"isolated official CI project required")
+            check(client.deadline-time.monotonic()>65,"insufficient setup deadline for Realtime")
+            # Pass ordinary sessions and scoped producer key through private stdin,
+            # never command-line arguments, environment, URL query or receipts.
+            rows=posts[:2]
+            payload={"rows":rows,"users":[users[i]["id"] for i in (0,1,2)],
+                     "sessions":[ordinary_cookies[i].split("=",1)[1] for i in (0,1,2)],
+                     "key":key,"permissions":[p["permissions"] for p in list(fixtures.appwrite_rows("posts",manifest,mapping))[:2]]}
+            script=Path(__file__).resolve().parent/"workloads/appwrite-realtime.mjs"
+            process=subprocess.run(["node",str(script)],input=json.dumps(payload),text=True,capture_output=True,timeout=60,check=False)
+            check(len(process.stdout)<65536,"oversized Realtime receipt")
+            receipt["realtime"]=json.loads(process.stdout)
+            check(process.returncode==0 and receipt["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
+            stage="post-Realtime row and ACL verification"
+            count=0
+            for table in dataset.TABLES:
+                p=table_path(table)+"/rows"
+                # Only the two selected posts were updated. Verify exact complete
+                # persisted fixture and unchanged ACLs independently of JS.
+                for payload,want in zip(fixtures.appwrite_rows(table,manifest,mapping),
+                                       dataset.rows(table,manifest["post_count"],manifest["seed"])):
+                    saved=ok(client,"GET",p+"/"+payload["rowId"],(200,),key=key)
+                    check(match(saved,want) and sorted(saved.get("$permissions",[]))==sorted(payload["permissions"]),"post-Realtime row or ACL mismatch")
+                    count+=1
+                check(ok(client,"GET",p,(200,),key=key).get("total")==manifest["tables"][table]["rows"],"post-Realtime count mismatch")
+            check(count==manifest["total_rows"],"post-Realtime fixture accounting mismatch")
+            receipt["independently_restored_rows"]=count
         receipt["status"]="DIAGNOSTIC_PASS"
-    except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
+    except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage
         receipt["failure_reason"]=str(exc) if type(exc) is ValueError and str(exc).startswith(("GET request failed","POST request failed","PATCH request failed")) else type(exc).__name__
         raise
