@@ -348,6 +348,25 @@ def run(deployment,seed_dir,out,confirmed):
             import query_pages
             result["pagination"]={}
             query_pages.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["pagination"])
+            import query_relations
+            result["relations"]={}
+            query_relations.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["relations"])
+            import crud_records
+            crud_client=seed.Client(port,70)
+            peer_entry=credentials[dataset.record_id("u",1)]
+            peer_token=seed.auth(crud_client,"bench_users",peer_entry["email"],peer_entry["password"],dataset.record_id("u",1))
+            require(crud_client.request("GET","/api/collections/bench_crud",admin)[0]==404,"fresh CRUD collection required")
+            tenant_col=seed.ok(crud_client,"GET","/api/collections/bench_tenants",admin)["id"]
+            user_col=seed.ok(crud_client,"GET","/api/collections/bench_users",admin)["id"]
+            col=seed.ok(crud_client,"POST","/api/collections",admin,crud_records.ruxbase_schema(tenant_col,user_col))
+            require(col.get("name")==crud_records.TABLE,"CRUD collection mismatch")
+            def scan_crud():
+                page=seed.ok(crud_client,"GET",crud_records.base_path("ruxbase")+"?page=1&perPage=100",admin)
+                require(isinstance(page.get("items"),list) and page.get("totalItems")==len(page["items"]),"CRUD scan truncated")
+                return page["items"]
+            result["create_read_delete"]={}
+            crud_records.run("ruxbase",f"http://127.0.0.1:{port}",[tokens[0],peer_token,tokens[1]],scan_crud,result["create_read_delete"])
+            client=seed.Client(port,70)
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])

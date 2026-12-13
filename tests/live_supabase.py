@@ -134,6 +134,8 @@ def run(source,out):
             seed_supabase.export_sql(out/"fixture",mapfile,out/"fixture.sql",True)
         stage="import and verify canonical rows"
         persisted(stack,compose,(out/"fixture.sql").read_text())
+        import crud_records
+        persisted(stack,compose,crud_records.PG_SCHEMA)
         counts={}
         for table in dataset.TABLES:
             columns=seed_supabase.COLUMNS[table]
@@ -176,6 +178,11 @@ def run(source,out):
         result["pagination"]={}
         query_pages.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,tokens,result["pagination"],
                         anon_key=values["ANON_KEY"],direct_rest=True)
+        stage="ordinary logical relationship traversal"
+        import query_relations
+        result["relations"]={}
+        query_relations.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,tokens,result["relations"],
+                            anon_key=values["ANON_KEY"],direct_rest=True)
         stage="owner mutation and restoration"
         a,b=posts[:2]
         status,body=request(REST_PORT,"PATCH",point(b),tokens[0],{"title":"Forbidden"},"return=representation")
@@ -203,6 +210,12 @@ def run(source,out):
         check(len(process.stdout)<65536,"oversized Realtime diagnostic receipt")
         result["realtime"]=json.loads(process.stdout)
         check(process.returncode==0 and result["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
+        stage="ordinary create read delete contract"
+        def scan_crud():
+            return [json.loads(line) for line in persisted(stack,compose,"SELECT row_to_json(q) FROM public.bench_crud q ORDER BY id;").splitlines() if line]
+        result["create_read_delete"]={}
+        crud_records.run("supabase",f"http://127.0.0.1:{REST_PORT}",[tokens[0],peer_token,tokens[1]],
+                         scan_crud,result["create_read_delete"],anon_key=values["ANON_KEY"])
         stage="native protected storage"
         result["storage"]={}
         supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],

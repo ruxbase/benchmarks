@@ -14,7 +14,7 @@ import dataset
 import read_bench
 
 
-def request(origin, method, path, headers, body=None):
+def request(origin, method, path, headers, body=None, *, raw_success=False):
     u=urlsplit(origin)
     conn=http.client.HTTPConnection(u.hostname,u.port,timeout=5)
     start=time.monotonic()
@@ -26,7 +26,7 @@ def request(origin, method, path, headers, body=None):
             raise ValueError("oversized response")
         elapsed=(time.monotonic()-start)*1000
         # Never print response bodies or credentials, and never follow redirects.
-        return response.status,json.loads(raw) if raw and response.status in (200,201) else None,elapsed
+        return response.status,(raw if raw_success else json.loads(raw)) if raw and response.status in (200,201) else None,elapsed
     finally:
         conn.close()
 
@@ -47,9 +47,11 @@ def matching(platform,body,expected):
     if platform=="trailbase":
         if not isinstance(body,dict) or type(body.get("id")) is not int or body["id"]!=int(expected["id"][1:],16)+1:
             return False
-        if type(body.get("published")) not in (int,bool) or body["published"] not in (0,1):
-            return False
-        body=dict(body,id=body.get("logical_id"),published=bool(body["published"]))
+        body=dict(body,id=body.get("logical_id"))
+        if "published" in expected:
+            if type(body.get("published")) not in (int,bool) or body["published"] not in (0,1):
+                return False
+            body["published"]=bool(body["published"])
     return isinstance(body,dict) and all(k in body and type(body[k]) is type(v) and body[k]==v for k,v in expected.items())
 
 
