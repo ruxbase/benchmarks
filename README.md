@@ -54,3 +54,5 @@ See the [local seeding procedure](platforms/ruxbase/README.md#diagnostic-fixture
 - [Resource telemetry](workloads/RESOURCES.md) and [unranked PostgreSQL reference](platforms/postgresql/REFERENCE.md)
 
 Run only on dedicated disposable hosts. CI exercises real platform subsets and a separate k6 protocol double; it does not establish comparable performance, whole-stack resource parity, or production readiness. The quick diagnostic cap remains 300 seconds; the complete competitive measurement cap remains 120 minutes, with setup recorded separately. No long qualification campaigns or engine changes.
+
+Phase 02 unified diagnostic evidence is complete for the tested tree (see [closure record](workloads/PHASE02_CLOSURE.md)); formal independent/owner review remains open. Phase 03 admission begins with pinned default Supabase source topology verification, not competitive measurements.
