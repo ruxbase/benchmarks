@@ -220,7 +220,7 @@ def run(out):
             dataset.verify(out/"fixture")
         result["fixture"]=manifest
         result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
-        app.seed(app.Client(PORT,PROJECT,300),manifest,secret,result["seed"])
+        app.seed(app.Client(PORT,PROJECT,300),manifest,secret,result["seed"],write_contract=True)
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
         result["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
