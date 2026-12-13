@@ -1,0 +1,31 @@
+name: Live TrailBase diagnostic
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-trailbase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch checksum-pinned official TrailBase binary
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --max-time 60 -o "$RUNNER_TEMP/trailbase.zip" https://github.com/trailbaseio/trailbase/releases/download/v0.37.5/trailbase_v0.37.5_x86_64_linux.zip
+          echo "90981051f6ec131932857ff905f1de3736692649119d9b9cc096cae21632362b  $RUNNER_TEMP/trailbase.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/trailbase-bin"
+          unzip -q "$RUNNER_TEMP/trailbase.zip" -d "$RUNNER_TEMP/trailbase-bin"
+          mapfile -t bins < <(find "$RUNNER_TEMP/trailbase-bin" -type f -name trail)
+          test "${#bins[@]}" -eq 1
+          chmod +x "${bins[0]}"
+          echo "TRAIL_BINARY=${bins[0]}" >> "$GITHUB_ENV"
+      - name: Live login and tenant-safe point reads and queries
+        run: timeout 235s python3 tests/live_trailbase.py --binary "$TRAIL_BINARY" --out "$RUNNER_TEMP/trailbase-live" --confirm-disposable
+      - name: Print sanitized receipt
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/trailbase-live/receipt.json"; then cat "$RUNNER_TEMP/trailbase-live/receipt.json"; fi

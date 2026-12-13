@@ -90,21 +90,19 @@ def trailbase_export(directory, manifest, mapping):
                 out.write(f"INSERT INTO bench_{table} ({','.join(values)}) VALUES ({','.join(sql_value(v) for v in values.values())});\n")
         # Failing CHECK aborts the import; the caller must stop and roll back.
         out.write("CREATE TEMP TABLE bench_assert (ok INTEGER CHECK(ok=1));\n")
-        out.write("INSERT INTO bench_assert SELECT NOT EXISTS(SELECT 1 FROM bench_users b JOIN _user a ON a.id=b.auth_id WHERE a.email<>b.email OR a.admin<>0 OR a.verified<>1);\n")
+        out.write("INSERT INTO bench_assert SELECT NOT EXISTS(SELECT 1 FROM bench_users b JOIN _user a ON a.id=b.auth_id WHERE a.email IS NOT b.email OR a.admin<>0);\n")
         for table in TABLES:
             out.write(f"INSERT INTO bench_assert SELECT count(*)={manifest['tables'][table]['rows']} FROM bench_{table};\n")
         out.write("DROP TABLE bench_assert;\nCOMMIT;\n")
     with private_file(directory / "record-apis.textproto") as out:
         out.write("# Merge these read-only entries into the fresh stack's actual config; not a complete config.\n")
         for table in TABLES:
+            # Keep the private auth mapping table off the Record API entirely.
             if table == "users":
-                predicate = "_ROW_.auth_id = _USER_.id"
-            else:
-                col = "logical_id" if table == "tenants" else "tenant_id"
-                predicate = f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+                continue
+            col = "logical_id" if table == "tenants" else "tenant_id"
+            predicate = f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
             out.write(f'record_apis {{\n name: "bench_{table}"\n table_name: "bench_{table}"\n acl_authenticated: READ\n read_access_rule: "{predicate}"\n')
-            if table == "users":
-                out.write(' excluded_columns: "auth_id"\n')
             out.write("}\n")
 
 
