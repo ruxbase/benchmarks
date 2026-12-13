@@ -1,0 +1,11 @@
+{
+  "ranked_platforms": ["ruxbase", "supabase", "appwrite", "trailbase"],
+  "reference_platforms": ["postgresql"],
+  "dataset_rows": {"small": 10000, "medium": 100000, "large": 1000000},
+  "offered_rps": [100, 500, 1000, 2500, 5000],
+  "modes": {
+    "quick": {"cap_seconds": 300, "dataset": "small", "budgets": {"crud": 90, "mixed": 90, "stress": 60}},
+    "standard": {"cap_seconds": 1500, "dataset": "medium", "budgets": {"crud": 240, "mixed": 180, "queries": 180, "auth": 120, "realtime": 240, "stress": 240, "storage": 120}},
+    "competitive": {"cap_seconds": 7200, "dataset": "medium", "budgets": {"crud": 240, "mixed": 180, "queries": 180, "auth": 120, "realtime": 240, "stress": 240, "storage": 120}}
+  }
+}
