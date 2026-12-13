@@ -46,10 +46,15 @@ jobs:
         run: |
           set -euo pipefail
           timeout 210s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable
+      - name: Live CRUD, protected storage and SSE diagnostics
+        run: |
+          set -euo pipefail
+          timeout 90s python3 live_features.py --deployment "$RUNNER_TEMP/rb-deployment" --seed "$RUNNER_TEMP/rb-live/seed" --out "$RUNNER_TEMP/live-features.json" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/rb-live/seed/receipt.json"; then cat "$RUNNER_TEMP/rb-live/seed/receipt.json"; fi
+          if test -f "$RUNNER_TEMP/live-features.json"; then cat "$RUNNER_TEMP/live-features.json"; fi
       - name: Stop disposable project
         if: always()
         run: |
