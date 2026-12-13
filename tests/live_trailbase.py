@@ -179,10 +179,15 @@ def run(binary,out):
                 # Emit categories only; logs may include private boot credentials.
                 log=(out/"server.private.log").read_text(errors="replace").lower()
                 categories={"migration_history":("migration","divergent","missing version"),
-                            "config_validation":("invalid config","config error","record api","access rule"),
+                            "config_validation":("invalid config","config error","record api","access rule","textproto","parse error","invalid field"),
                             "socket_binding":("address already in use","failed to bind"),
-                            "database":("sqlite error","database error","foreign key")}
+                            "database":("sqlite error","database error","foreign key"),
+                            "runtime":("panic","failed to initialize","permission denied","unsupported"),
+                            "schema":("primary key","strict","column","table","schema")}
                 result["startup_diagnostic_categories"]=[k for k,words in categories.items() if any(w in log for w in words)]
+                result["startup_exit_code"]=server.returncode
+                # Fixed allowlist: never emit arbitrary raw log content.
+                result["startup_matched_terms"]=sorted({w for words in categories.values() for w in words if w in log})
         if migration is not None and migration.is_file():
             migration.unlink()
         (out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
