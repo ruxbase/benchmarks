@@ -260,8 +260,11 @@ def run(binary,out,archive):
         require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
                 "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
         stage="real TrailBase realtime fanout"
-        result["realtime"]={}
-        trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1],result["realtime"])
+        import realtime_repeat
+        result["repeated_realtime"]={}
+        realtime_repeat.run("trailbase",lambda receipt,deadline: trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1],receipt),
+                            result["repeated_realtime"])
+        result["realtime"]=result["repeated_realtime"]["rounds"][0]["receipt"]
         stage="ordinary create read delete contract"
         def scan_crud():
             with sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True,timeout=3) as db:

@@ -7,7 +7,7 @@ permissions:
 jobs:
   official-live:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -20,7 +20,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
       - name: Official installer and bounded native API validation
-        run: timeout 1010s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable
+        run: timeout 1130s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
         run: |
