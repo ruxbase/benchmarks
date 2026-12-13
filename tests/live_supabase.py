@@ -14,9 +14,10 @@ from urllib.parse import urlencode
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import seed_supabase
+import supabase_storage
 
 PIN="d65dacdb74d173f73839c98c09d74ddcc88a6502"
-SERVICES=("db","auth","rest","realtime")
+SERVICES=("db","auth","rest","realtime","storage","imgproxy")
 REALTIME_PORT=18401
 AUTH_PORT=18999
 REST_PORT=18300
@@ -59,6 +60,8 @@ def persisted(stack,compose,sql):
 
 
 def run(source,out):
+    check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+          "fresh hosted CI required")
     source=Path(source).resolve(strict=True)
     check(cmd(["git","rev-parse","HEAD"],source).strip()==PIN,"wrong upstream commit")
     check(not cmd(["git","status","--porcelain"],source).strip(),"source checkout not clean")
@@ -90,6 +93,7 @@ def run(source,out):
             s.pop("ports",None)
             check(set(s.get("depends_on",{})).issubset(SERVICES),"unexpected external dependency")
             check(not s.get("privileged",False),"privileged service refused")
+        selected["storage"]["ports"]=[{"host_ip":"127.0.0.1","published":str(supabase_storage.PORT),"target":5000,"protocol":"tcp"}]
         selected["realtime"]["ports"]=[{"host_ip":"127.0.0.1","published":str(REALTIME_PORT),"target":4000,"protocol":"tcp"}]
         selected["realtime"]["hostname"]="realtime-dev.supabase-realtime"
         selected["auth"]["ports"]=[{"host_ip":"127.0.0.1","published":str(AUTH_PORT),"target":9999,"protocol":"tcp"}]
@@ -186,13 +190,19 @@ def run(source,out):
         status,body=request(AUTH_PORT,"POST","/token?grant_type=password",values["ANON_KEY"],
                             {"email":peer["email"],"password":passwords[peer["id"]]})
         check(status==200 and isinstance(body,dict) and body.get("user",{}).get("id")==mapping[peer["id"]],"peer login failed")
-        node_input={"rows":posts[:2],"tokens":[tokens[0],body["access_token"],tokens[1]],"anon":values["ANON_KEY"]}
+        peer_token=body["access_token"]
+        node_input={"rows":posts[:2],"tokens":[tokens[0],peer_token,tokens[1]],"anon":values["ANON_KEY"]}
         script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
         process=subprocess.run(["node",str(script)],input=json.dumps(node_input),text=True,capture_output=True,timeout=85,check=False)
         check(len(process.stdout)<65536,"oversized Realtime diagnostic receipt")
         result["realtime"]=json.loads(process.stdout)
         check(process.returncode==0 and result["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
-        stage="independent fixture verification after Realtime"
+        stage="native protected storage"
+        result["storage"]={}
+        supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],
+                               mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
+                               lambda sql:persisted(stack,compose,sql),result["storage"])
+        stage="independent fixture verification after Realtime and Storage"
         for table in dataset.TABLES:
             cols=[c for c in seed_supabase.COLUMNS[table] if c!="auth_id"]
             query="SELECT row_to_json(q) FROM (SELECT "+",".join(cols)+" FROM public.bench_"+table+" ORDER BY id) q;"
