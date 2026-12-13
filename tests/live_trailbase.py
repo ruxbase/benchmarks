@@ -20,6 +20,7 @@ import report
 import auth_probe
 import trailbase_realtime
 import trailbase_storage
+import auth_load
 
 PORT=18400
 
@@ -248,6 +249,11 @@ def run(binary,out):
         stage="native protected file diagnostic"
         result["storage"]={}
         trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],result["storage"])
+        stage="bounded ordinary authentication concurrency"
+        result["auth_concurrency"]={}
+        auth_load.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,
+                      {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
+                      result["auth_concurrency"])
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:
