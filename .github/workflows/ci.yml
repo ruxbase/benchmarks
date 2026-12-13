@@ -1,4 +1,4 @@
-name: Foundation checks
+name: Benchmark engine checks
 on:
   pull_request:
   push:
@@ -14,3 +14,8 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 bench.py plan --mode competitive
+      - run: python3 sources.py list
+      - name: Generate and verify real small fixture
+        run: |
+          python3 dataset.py generate --profile small --seed 42 --out datasets/generated
+          python3 dataset.py verify --dir datasets/generated
