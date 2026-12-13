@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "status": "SOURCE_PINNED_IMAGES_PENDING",
+  "platforms": {
+    "ruxbase": {
+      "repository": "AbdullahZaher/ruxbase",
+      "ref": "main snapshot (development candidate)",
+      "commit": "45184bc3ee5eb05ea30e58bac8374c1bd958febf",
+      "tree": "f7ffe38d0123f3fab5e06da25e7f790314821c91",
+      "image_digests": null
+    },
+    "supabase": {
+      "repository": "supabase/supabase",
+      "ref": "self-hosted/v0.8.6",
+      "commit": "d65dacdb74d173f73839c98c09d74ddcc88a6502",
+      "tree": "f8f5558ca9064552e59540fcaf98d3a441784a33",
+      "image_digests": null
+    },
+    "appwrite": {
+      "repository": "appwrite/appwrite",
+      "ref": "2.8.0",
+      "commit": "24e14b4b584fcd0c765b469f4d6b605fe260b316",
+      "tree": "023f2a609fb12c21bd376965873b69679da3b890",
+      "image_digests": null
+    },
+    "trailbase": {
+      "repository": "trailbaseio/trailbase",
+      "ref": "v0.37.5",
+      "commit": "5dcb802305af8a62e930613d14489ce4f83a463d",
+      "tree": "0d292818431b289ef73c3f3e3178ca7dcac427c8",
+      "image_digests": null
+    }
+  },
+  "reference": {
+    "postgresql": {
+      "major": 18,
+      "image_digests": null
+    }
+  }
+}

@@ -4,3 +4,5 @@ __pycache__/
 .env.*
 results/
 *.local.json
+
+/datasets/generated*/

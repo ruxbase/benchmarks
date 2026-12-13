@@ -2,7 +2,7 @@
 
 Independent, bounded, reproducible self-hosted BaaS benchmarks. Ruxbase, Supabase Self-Hosted, Appwrite Self-Hosted and TrailBase are the only ranked platforms. PostgreSQL is an unranked engine reference. PocketBase is excluded.
 
-**Status: foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. Platform deployment, seeding, equivalent auth/CRUD adapters, Realtime, resource capture, pgbench and comparative reports remain to be implemented. Do not present a smoke run as comparative evidence.
+**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. Platform deployment, seeding, equivalent auth/CRUD adapters, Realtime, resource capture, pgbench and comparative reports remain to be implemented. Do not present a smoke run as comparative evidence.
 
 ## Run
 
@@ -24,3 +24,14 @@ python3 bench.py smoke --fixture /path/to/fixture.json --confirm-disposable
 The read-only probe runs at 10 requests/s for 15 seconds, with a 45-second process deadline. It validates HTTP 200 and the expected record identity, rejects redirects, and writes aggregate-only k6 evidence under `results/`. A nonzero exit is a failure. `--allow-remote-disposable` explicitly enables a remote HTTPS origin; use a dedicated test host, never production. The flag is an operator attestation, not automated proof of isolation. No deployment or seeding is done by the probe.
 
 See [methodology](METHODOLOGY.md), [implementation checklist](STATUS.md), and [agent rules](AGENTS.md). The primary Ruxbase repository's [existing benchmark methodology](https://github.com/AbdullahZaher/ruxbase/blob/main/docs/BENCHMARKS.md) is historical reference only; do not reuse its scores as new competitive results.
+
+## Prepare a common dataset and inspect source pins
+
+```sh
+python3 dataset.py generate --profile small --seed 42 --out datasets/generated
+python3 dataset.py verify --dir datasets/generated
+python3 sources.py list
+python3 sources.py verify --platform ruxbase --checkout /path/to/clean/ruxbase
+```
+
+The profiles count posts, with one comment per post and 700 additional tenant/user/category records. Use a new output directory per dataset. See [dataset contract](datasets/README.md) and [source lock](configs/sources.lock.json). Source commit/tree verification is implemented; image digests, live deployment and seeding are not yet implemented. No platform performance results are implied.
