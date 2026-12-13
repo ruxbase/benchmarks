@@ -78,6 +78,22 @@ def sql_value(v):
     raise ValueError("invalid fixture value")
 
 
+def trailbase_rules(table):
+    """Pinned TrailBase ACL: ordinary tenant reads, only owner content updates."""
+    if table not in TABLES or table=="users":
+        raise ValueError("private or unknown Record API")
+    col="logical_id" if table=="tenants" else "tenant_id"
+    read=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+    if table!="posts":
+        return read,None
+    # In the native query, _REQ_FIELDS_ identifies explicitly supplied fields.
+    # Reject any identity/reference field even when the proposed value is unchanged.
+    update=read+" AND _ROW_.author_id = (SELECT logical_id FROM bench_users WHERE auth_id = _USER_.id)"
+    for field in ("id","logical_id","tenant_id","author_id","category_id"):
+        update+=" AND NOT ('"+field+"' IN _REQ_FIELDS_)"
+    return read,update
+
+
 def trailbase_export(directory, manifest, mapping):
     schema = (ROOT / "platforms/trailbase/schema.sql").read_text()
     with private_file(directory / "seed.sql") as out:
@@ -95,14 +111,15 @@ def trailbase_export(directory, manifest, mapping):
             out.write(f"INSERT INTO bench_assert SELECT count(*)={manifest['tables'][table]['rows']} FROM bench_{table};\n")
         out.write("DROP TABLE bench_assert;\nCOMMIT;\n")
     with private_file(directory / "record-apis.textproto") as out:
-        out.write("# Merge these read-only entries into the fresh stack's actual config; not a complete config.\n")
+        out.write("# Merge these tenant read / owner content update entries into the fresh config; not a complete config.\n")
         for table in TABLES:
             # Keep the private auth mapping table off the Record API entirely.
             if table == "users":
                 continue
-            col = "logical_id" if table == "tenants" else "tenant_id"
-            predicate = f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+            predicate,update=trailbase_rules(table)
             out.write(f'record_apis {{\n name: "bench_{table}"\n table_name: "bench_{table}"\n acl_authenticated: READ\n read_access_rule: "{predicate}"\n')
+            if update is not None:
+                out.write(f' acl_authenticated: UPDATE\n update_access_rule: "{update}"\n')
             out.write("}\n")
 
 

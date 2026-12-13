@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One-shot ordinary-user password login and authorized/denied read diagnostic."""
 import argparse
+import base64
 import http.client
 import json
 import os
@@ -40,17 +41,105 @@ def matching(platform,body,expected):
         if not isinstance(body,list) or len(body)!=1:
             return False
         body=body[0]
+    if platform=="appwrite":
+        from seed_appwrite import match
+        return match(body,expected)
+    if platform=="trailbase":
+        if not isinstance(body,dict) or type(body.get("id")) is not int or body["id"]!=int(expected["id"][1:],16)+1:
+            return False
+        if type(body.get("published")) not in (int,bool) or body["published"] not in (0,1):
+            return False
+        body=dict(body,id=body.get("logical_id"),published=bool(body["published"]))
     return isinstance(body,dict) and all(k in body and type(body[k]) is type(v) and body[k]==v for k,v in expected.items())
 
 
-def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None):
-    check(platform in ("ruxbase","supabase"),"unsupported auth adapter")
+def valid_token(value):
+    return isinstance(value,str) and 1<=len(value)<=8192 and not re.search(r"[\r\n]",value)
+
+
+def trailbase_identity(token,email):
+    # Claims are correlation evidence only. The real API validates the token
+    # before authorizing the positive and negative data requests below.
+    parts=token.split(".")
+    check(len(parts)==3,"invalid TrailBase token shape")
+    claims=json.loads(base64.urlsafe_b64decode(parts[1]+"="*(-len(parts[1])%4)))
+    check(isinstance(claims,dict) and claims.get("email")==email and
+          claims.get("admin",False) is False,"TrailBase ordinary identity mismatch")
+
+
+def competitor_probe(platform,origin,expected_user,own,foreign,password,project):
+    headers={"Content-Type":"application/json","Accept":"application/json"}
+    start=time.monotonic()
+    if platform=="appwrite":
+        import seed_appwrite as app
+        check(urlsplit(origin).hostname=="127.0.0.1","Appwrite requires IPv4 loopback")
+        check(isinstance(project,str) and bool(re.fullmatch(r"rbbench-[a-z0-9][a-z0-9-]{2,24}",project)),
+              "disposable Appwrite project required")
+        client=app.Client(urlsplit(origin).port,project,35)
+        status,body,response_headers=client.request("POST","/v1/account/sessions/email",
+            {"email":expected_user["email"],"password":password})
+        login_ms=(time.monotonic()-start)*1000
+        check(status==201,"ordinary password login failed")
+        cookie=app.session_cookie(response_headers,project)
+        try:
+            check(isinstance(body,dict) and body.get("userId")==expected_user["id"],"session identity mismatch")
+            identity=app.ok(client,"GET","/v1/account",(200,),cookie=cookie)
+            check(identity.get("$id")==expected_user["id"] and identity.get("email")==expected_user["email"],"account identity mismatch")
+            token=app.ok(client,"POST","/v1/account/jwts",(201,),{},cookie=cookie).get("jwt")
+            check(valid_token(token),"invalid JWT")
+            token_ready_ms=(time.monotonic()-start)*1000
+            begin=time.monotonic()
+            status,row,_=client.request("GET",own["path"],jwt=token)
+            read_ms=(time.monotonic()-begin)*1000
+            check(status==200 and matching(platform,row,own["expected"]),"authorized read failed")
+            status,_,_=client.request("GET",foreign["path"],jwt=token)
+            check(status in (401,403,404),"cross-tenant read not denied")
+            status,_,_=client.request("GET",own["path"])
+            check(status in (401,403,404),"anonymous read not denied")
+        finally:
+            status,_,_=client.request("DELETE","/v1/account/sessions/current",cookie=cookie)
+            check(status==204,"local session cleanup failed")
+        cleanup="created session deleted"
+    else:
+        status,body,login_ms=request(origin,"POST","/api/auth/v1/login",headers,
+                                     {"email":expected_user["email"],"password":password})
+        check(status==200 and isinstance(body,dict),"ordinary password login failed")
+        refresh=body.get("refresh_token")
+        check(refresh is None or valid_token(refresh),"invalid refresh token")
+        try:
+            token=body.get("auth_token")
+            check(valid_token(token),"invalid login token")
+            trailbase_identity(token,expected_user["email"])
+            token_ready_ms=(time.monotonic()-start)*1000
+            auth=dict(headers,Authorization="Bearer "+token)
+            status,row,read_ms=request(origin,"GET",own["path"],auth)
+            check(status==200 and matching(platform,row,own["expected"]),"authorized read failed")
+            status,_,_=request(origin,"GET",foreign["path"],auth)
+            check(status in (401,403,404),"cross-tenant read not denied")
+            status,_,_=request(origin,"GET",own["path"],headers)
+            check(status in (401,403,404),"anonymous read not denied")
+        finally:
+            if refresh is not None:
+                # POST revokes only this refresh token; GET logout revokes all sessions.
+                status,_,_=request(origin,"POST","/api/auth/v1/logout",headers,{"refresh_token":refresh})
+                check(status==200,"local refresh session cleanup failed")
+        cleanup="created refresh session revoked; access token discarded" if refresh else "no refresh issued; access token discarded"
+    return {"kind":"PASSWORD_LOGIN_DIAGNOSTIC","platform":platform,"status":"DIAGNOSTIC_PASS",
+            "ranked_ready":False,"login_ms":login_ms,"token_ready_ms":token_ready_ms,
+            "authorized_read_ms":read_ms,"cross_tenant_denied":True,"anonymous_denied":True,
+            "session_cleanup":cleanup}
+
+
+def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,appwrite_project=None):
+    check(platform in read_bench.RANKED,"unsupported auth adapter")
     read_bench.target_origin(origin)
     check(type(tenant) is int and 0<=tenant<dataset.TENANTS and owner in (0,1),"invalid ordinary user")
     expected_user=next(r for r in dataset.rows("users",manifest["post_count"],manifest["seed"]) if r["id"]==dataset.record_id("u",tenant*2+owner))
     check(email==expected_user["email"] and isinstance(password,str) and 1<=len(password)<=4096,"canonical email or password missing")
     plan=read_bench.plan(platform,origin,manifest,tenant,10,10)
     own=next(r for r in plan["records"] if r["expected"]["author_id"]==expected_user["id"])
+    if platform in ("appwrite","trailbase"):
+        return competitor_probe(platform,origin,expected_user,own,plan["foreign"],password,appwrite_project)
     headers={"Content-Type":"application/json","Accept":"application/json"}
     if platform=="supabase":
         check(isinstance(anon_key,str) and 1<=len(anon_key)<=8192 and not re.search(r"[\r\n]",anon_key),"anon key missing")
@@ -89,7 +178,7 @@ def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--platform",choices=("ruxbase","supabase"),required=True)
+    p.add_argument("--platform",choices=read_bench.RANKED,required=True)
     p.add_argument("--origin",required=True)
     p.add_argument("--dataset",required=True)
     p.add_argument("--tenant",type=int,default=0)
@@ -100,7 +189,7 @@ def main():
         check(a.confirm_disposable,"explicit disposable confirmation required")
         result=probe(a.platform,a.origin,dataset.verify(a.dataset),a.tenant,a.owner,
                      os.environ.get("BENCH_USER_EMAIL"),os.environ.get("BENCH_USER_PASSWORD"),
-                     os.environ.get("BENCH_SUPABASE_ANON_KEY"))
+                     os.environ.get("BENCH_SUPABASE_ANON_KEY"),os.environ.get("BENCH_APPWRITE_PROJECT"))
         print(json.dumps(result,indent=2,allow_nan=False))
         return 0
     except (ValueError,OSError,KeyError,TypeError,StopIteration,http.client.HTTPException):

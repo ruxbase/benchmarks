@@ -16,6 +16,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import competitor_fixtures as fixtures
 import read_bench
+import auth_probe
 
 PORT=18400
 
@@ -112,9 +113,11 @@ def run(binary,out):
         for table in dataset.TABLES:
             if table=="users":
                 continue
-            col="logical_id" if table=="tenants" else "tenant_id"
-            pred=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
-            entries.append('{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: [READ] read_access_rule: '+json.dumps(pred)+' }')
+            pred,update=fixtures.trailbase_rules(table)
+            entry='{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: '+('[READ, UPDATE]' if update else '[READ]')+' read_access_rule: '+json.dumps(pred)
+            if update:
+                entry+=' update_access_rule: '+json.dumps(update)
+            entries.append(entry+' }')
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
         server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
@@ -162,6 +165,58 @@ def run(binary,out):
         status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
         result["private_auth_map_http_status"]=status
         require(status == 405,"private auth map API must be absent (HTTP 405)")
+        stage="owner update policy"
+        # User 1 belongs to tenant A but does not own post 0.
+        peer=users[1]
+        status,body=request("POST","/api/auth/v1/login",body={"email":peer["email"],"password":passwords[peer["id"]]})
+        require(status==200 and isinstance(body,dict) and isinstance(body.get("auth_token"),str) and body["auth_token"],"peer login failed")
+        peer_token=body["auth_token"]
+        baseline=rows[0]
+        path=read_bench.record_path("trailbase",baseline)
+        other=rows[1]
+        other_path=read_bench.record_path("trailbase",other)
+        owner= tokens[0]
+        result["owner_update_policy"]={"denied":0,"persisted":0,"restored":0}
+        evidence=result["owner_update_policy"]
+        def verify(item_path,token,want):
+            status,body=request("GET",item_path,token)
+            require(status==200 and normalize(body)==want,"post integrity mismatch")
+        # A positive peer read establishes that a denial is ownership-based,
+        # not merely a denial of all access to the table.
+        verify(path,peer_token,baseline)
+        changed=dict(baseline,title="Bench owner update diagnostic")
+        try:
+            for actor,item_path,payload,reader,want in (
+                (peer_token,path,{"title":"forbidden"},owner,baseline),
+                (tokens[1],path,{"title":"forbidden"},owner,baseline),
+                (None,path,{"title":"forbidden"},owner,baseline),
+                (owner,other_path,{"title":"forbidden"},tokens[1],other),
+                (owner,path,{"tenant_id":other["tenant_id"]},owner,baseline),
+                (owner,path,{"author_id":peer["id"]},owner,baseline),
+                (owner,path,{"category_id":next(r["id"] for r in dataset.rows("categories",200,42) if r["tenant_id"]==baseline["tenant_id"] and r["id"]!=baseline["category_id"])},owner,baseline),
+                (owner,path,{"logical_id":"p000000000fffff"},owner,baseline),
+                (owner,path,{"id":999999},owner,baseline),
+            ):
+                status,_=request("PATCH",item_path,actor,payload)
+                require(status in (400,401,403,404,405,409,422),"forbidden mutation not denied")
+                verify(item_path,reader,want)
+                evidence["denied"]+=1
+            status,_=request("PATCH",path,owner,{"title":changed["title"]})
+            require(status==200,"owner update failed")
+            verify(path,owner,changed)
+            evidence["persisted"]+=1
+            verify(path,peer_token,changed)
+        finally:
+            status,body=request("GET",path,owner)
+            if status==200 and normalize(body)==changed:
+                status,_=request("PATCH",path,owner,{"title":baseline["title"]})
+                require(status==200,"owner restore failed")
+                verify(path,owner,baseline)
+                verify(path,peer_token,baseline)
+                evidence["restored"]+=1
+        require(evidence=={"denied":9,"persisted":1,"restored":1},"owner update evidence incomplete")
+        stage="shared password login diagnostic"
+        result["shared_auth_probe"]=auth_probe.probe("trailbase",f"http://127.0.0.1:{PORT}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]])
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
