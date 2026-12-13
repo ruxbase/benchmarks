@@ -23,7 +23,14 @@ jobs:
           test "${#bins[@]}" -eq 1
           chmod +x "${bins[0]}"
           echo "TRAIL_BINARY=${bins[0]}" >> "$GITHUB_ENV"
-      - name: Live login and tenant-safe point reads and queries
+      - name: Install checksum-verified k6
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --max-time 60 -o "$RUNNER_TEMP/k6.tar.gz" https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
+          echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
+      - name: Live login, access policy and bounded mixed k6 workload
         run: timeout 235s python3 tests/live_trailbase.py --binary "$TRAIL_BINARY" --out "$RUNNER_TEMP/trailbase-live" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
