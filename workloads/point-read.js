@@ -75,6 +75,6 @@ export function handleSummary(data) {
   const count = name => data.metrics[name]?.values?.count ?? 0;
   return { [__ENV.BENCH_SUMMARY_PATH]: JSON.stringify({
     valid:count('valid_records'),invalid:count('invalid_records'),dropped:count('dropped_iterations'),
-    within_slo:count('within_slo'),latency_ms:data.metrics.valid_latency?.values ?? null
+    within_slo:count('within_slo'),iterations:count('iterations'),latency_ms:data.metrics.valid_latency?.values ?? null
   },null,2) };
 }

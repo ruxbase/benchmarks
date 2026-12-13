@@ -30,12 +30,16 @@ class ReadTests(unittest.TestCase):
                 r.plan("ruxbase","http://127.0.0.1:8090",self.manifest(),0,rate,seconds)
 
     def test_summary(self):
-        s={"valid":90,"invalid":5,"dropped":5,"within_slo":80,"latency_ms":{"count":90,"p(50)":10,"p(95)":20,"p(99)":30}}
+        s={"valid":90,"invalid":5,"dropped":5,"within_slo":80,"iterations":95,"latency_ms":{"count":90,"p(50)":10,"p(95)":20,"p(99)":30}}
         o=r.validate_summary(s,10,10)
         self.assertEqual(o["valid_ops_per_second"],9)
         self.assertEqual(o["slo_goodput_per_second"],8)
         self.assertEqual(o["error_fraction"],0.1)
-        for bad in (dict(s,valid=91),dict(s,within_slo=99),dict(s,latency_ms={"count":89}),dict(s,dropped=None)):
+        self.assertEqual(o["observed_offers"],100)
+        extra=r.validate_summary(dict(s,dropped=6),10,10)
+        self.assertEqual(extra["terminal_tick_delta"],1)
+        self.assertAlmostEqual(extra["error_fraction"],11/101)
+        for bad in (dict(s,valid=91),dict(s,within_slo=99),dict(s,latency_ms={"count":89}),dict(s,dropped=None),dict(s,dropped=4),dict(s,dropped=7),dict(s,iterations=94)):
             with self.assertRaises(ValueError):
                 r.validate_summary(bad,10,10)
 

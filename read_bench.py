@@ -85,10 +85,17 @@ def credentials(platform):
 
 
 def validate_summary(summary, rate, seconds):
-    keys=("valid","invalid","dropped","within_slo")
+    keys=("valid","invalid","dropped","within_slo","iterations")
     if any(type(summary.get(k)) is not int or summary[k]<0 for k in keys):
         raise ValueError("missing or invalid counter evidence")
-    if summary["valid"]+summary["invalid"]+summary["dropped"] != rate*seconds:
+    nominal=rate*seconds
+    observed=summary["iterations"]+summary["dropped"]
+    if summary["valid"]+summary["invalid"] != summary["iterations"]:
+        raise ValueError("completed iteration accounting mismatch")
+    # The k6 v2.4 constant-arrival-rate executor may select the terminal
+    # timer tick before the duration cancellation when both are ready.
+    # Retain the extra observed offer; never allow a missing offer or >1 extra.
+    if observed not in (nominal,nominal+1):
         raise ValueError("offered iteration accounting mismatch")
     if summary["within_slo"]>summary["valid"]:
         raise ValueError("invalid SLO counter")
@@ -106,7 +113,8 @@ def validate_summary(summary, rate, seconds):
         raise ValueError("latency without successful samples")
     return {"valid_ops_per_second":summary["valid"]/seconds,
             "slo_goodput_per_second":summary["within_slo"]/seconds,
-            "error_fraction":(summary["invalid"]+summary["dropped"])/(rate*seconds),
+            "error_fraction":(summary["invalid"]+summary["dropped"])/observed,
+            "nominal_offers":nominal,"observed_offers":observed,"terminal_tick_delta":observed-nominal,
             "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
 
 
