@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Bounded k6 point-read diagnostic using the same canonical records across BaaS."""
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit, urlencode
+
+import dataset
+from bench import RANKED, ROOT
+
+RATES = (10, 100, 500, 1000, 2500, 5000)
+FIELDS = ("id", "tenant_id", "author_id", "category_id", "title", "body", "n", "published")
+
+
+def target_origin(origin):
+    u = urlsplit(origin)
+    if u.scheme != "http" or not u.hostname or u.username is not None or u.password is not None or u.path or u.query or u.fragment:
+        raise ValueError("local literal HTTP origin required")
+    if not ipaddress.ip_address(u.hostname).is_loopback or u.port is None or not 1024 <= u.port <= 65535:
+        raise ValueError("local loopback port required")
+    if origin != f"http://{'['+u.hostname+']' if ':' in u.hostname else u.hostname}:{u.port}":
+        raise ValueError("origin must be canonical")
+    return origin
+
+
+def record_path(platform, row):
+    logical = row["id"]
+    if not re.fullmatch(r"p[0-9a-f]{14}", logical):
+        raise ValueError("invalid logical post")
+    if platform == "ruxbase":
+        return "/api/collections/bench_posts/records/" + logical
+    if platform == "supabase":
+        return "/rest/v1/bench_posts?id=eq." + logical + "&select=" + ",".join(FIELDS)
+    if platform == "appwrite":
+        return "/v1/tablesdb/bench/tables/bench_posts/rows/" + logical
+    if platform == "trailbase":
+        return "/api/records/v1/bench_posts/" + str(int(logical[1:],16)+1)
+    raise ValueError("unsupported platform")
+
+
+def plan(platform, origin, manifest, tenant, rate, seconds):
+    if platform not in RANKED or type(tenant) is not int or not 0 <= tenant < dataset.TENANTS:
+        raise ValueError("invalid platform or tenant")
+    if rate not in RATES or type(seconds) is not int or not 10 <= seconds <= 45:
+        raise ValueError("invalid bounded workload")
+    target_origin(origin)
+    if manifest["profile"] not in ("small","medium"):
+        raise ValueError("large profile not enabled for bounded diagnostics")
+    rows = []
+    foreign = None
+    for row in dataset.rows("posts",manifest["post_count"],manifest["seed"]):
+        if row["tenant_id"] == dataset.record_id("t",tenant):
+            rows.append({"path":record_path(platform,row),"expected":row})
+        elif foreign is None:
+            foreign = {"path":record_path(platform,row),"expected":row}
+    if not rows or not foreign:
+        raise ValueError("missing tenant fixtures")
+    return {"platform":platform,"origin":origin,"tenant":tenant,"rate":rate,"seconds":seconds,
+            "records":rows,"foreign":foreign,"slo_ms":20,"ranked_ready":False}
+
+
+
+def query_path(platform, threshold, limit):
+    if platform == "ruxbase":
+        return "/api/collections/bench_posts/records?" + urlencode({"filter":f"n >= {threshold}","sort":"n,id","page":1,"perPage":limit})
+    if platform == "supabase":
+        return "/rest/v1/bench_posts?" + urlencode({"n":f"gte.{threshold}","order":"n.asc,id.asc","limit":limit,"select":",".join(FIELDS)})
+    if platform == "appwrite":
+        queries=[{"method":"greaterThanEqual","column":"n","values":[threshold]},
+                 {"method":"orderAsc","column":"n"},{"method":"orderAsc","column":"$id"},
+                 {"method":"limit","values":[limit]}]
+        return "/v1/tablesdb/bench/tables/bench_posts/rows?" + urlencode([(f"queries[{i}]",json.dumps(q,separators=(",",":"))) for i,q in enumerate(queries)])
+    if platform == "trailbase":
+        return "/api/records/v1/bench_posts?" + urlencode({"filter[n][$gte]":threshold,"order":"n,logical_id","limit":limit})
+    raise ValueError("unsupported platform")
+
+
+def extend_plan(workload, mode, write_percent=20, owner=0):
+    workload["mode"]=mode
+    if mode=="read":
+        return workload
+    if mode=="query":
+        # Compare full ordered results, without supplying a tenant filter:
+        # the ordinary user's server-side authorization must constrain them.
+        rows=[i["expected"] for i in workload["records"]]
+        queries=[]
+        for threshold in (0,250000,500000,750000):
+            expected=sorted((r for r in rows if r["n"]>=threshold),key=lambda r:(r["n"],r["id"]))[:10]
+            queries.append({"path":query_path(workload["platform"],threshold,10),"expected":expected})
+        if not queries[0]["expected"]:
+            raise ValueError("empty tenant fixture")
+        workload["queries"]=queries
+        workload["slo_ms"]=50
+        return workload
+    if mode!="mixed" or workload["platform"] not in ("ruxbase","supabase"):
+        raise ValueError("mixed diagnostic requires the existing Ruxbase/Supabase owner-update contract")
+    if write_percent not in (5,20,50) or owner not in (0,1):
+        raise ValueError("invalid mix or owner")
+    # Keep the mutation trial bounded and assign a unique row to every possible
+    # write including the extra terminal scheduler tick. Reads use disjoint rows.
+    if workload["rate"] != 10 or workload["seconds"]>15:
+        raise ValueError("mixed diagnostic limited to 10 RPS and 10..15 seconds")
+    max_writes=((workload["rate"]*workload["seconds"]+1)*write_percent)//100
+    owner_id=dataset.record_id("u",workload["tenant"]*2+owner)
+    owned=[i for i in workload["records"] if i["expected"]["author_id"]==owner_id]
+    if max_writes<1 or len(owned)<max_writes:
+        raise ValueError("insufficient distinct owned records for this mix")
+    writes=[]
+    for i,item in enumerate(owned[:max_writes]):
+        original=item["expected"]
+        replacement=dict(original,title=f"Bench mixed update {i:010d}")
+        if replacement["title"]==original["title"]:
+            raise ValueError("mutation must change data")
+        writes.append({"path":item["path"],"expected":original,"updated":replacement})
+    reserved={i["expected"]["id"] for i in writes}
+    workload["reads"]=[i for i in workload["records"] if i["expected"]["id"] not in reserved]
+    if not workload["reads"]:
+        raise ValueError("no disjoint read records")
+    workload["writes"]=writes
+    workload["write_percent"]=write_percent
+    workload["owner"]=owner
+    workload["slo_ms"]=50
+    return workload
+
+
+def validate_mode(summary, result, mode, workload):
+    if mode!="mixed":
+        return result
+    names=("write_attempts","valid_writes","persisted_writes","restored_writes","restore_failures")
+    if any(type(summary.get(k)) is not int or summary[k]<0 for k in names):
+        raise ValueError("missing mutation evidence")
+    counts=result["counts"]
+    expected=counts["iterations"]*workload["write_percent"]//100
+    if summary["write_attempts"]!=expected or summary["valid_writes"]>summary["write_attempts"]:
+        raise ValueError("write accounting mismatch")
+    if summary["valid_writes"]>counts["valid"]:
+        raise ValueError("write successes exceed successes")
+    result["mutation_counts"]={k:summary[k] for k in names}
+    result["mutation_verified"]=(summary["write_attempts"]==summary["valid_writes"]==
+        summary["persisted_writes"]==summary["restored_writes"] and summary["restore_failures"]==0)
+    return result
+
+
+def credentials(platform):
+    names = ["BENCH_USER_TOKEN"]
+    if platform=="supabase":
+        names.append("BENCH_SUPABASE_ANON_KEY")
+    if platform=="appwrite":
+        names.append("BENCH_APPWRITE_PROJECT")
+    values={}
+    for n in names:
+        value=os.environ.get(n,"")
+        if not value or len(value)>8192 or re.search(r"[\r\n]",value):
+            raise ValueError("missing or invalid credential")
+        values[n]=value
+    # These are operator-supplied ordinary-user credentials. The preflight
+    # rejects foreign access rather than claiming token provenance.
+    return values
+
+
+def validate_summary(summary, rate, seconds):
+    keys=("valid","invalid","dropped","within_slo","iterations")
+    if any(type(summary.get(k)) is not int or summary[k]<0 for k in keys):
+        raise ValueError("missing or invalid counter evidence")
+    nominal=rate*seconds
+    observed=summary["iterations"]+summary["dropped"]
+    if summary["valid"]+summary["invalid"] != summary["iterations"]:
+        raise ValueError("completed iteration accounting mismatch")
+    # The k6 v2.4 constant-arrival-rate executor may select the terminal
+    # timer tick before the duration cancellation when both are ready.
+    # Retain the extra observed offer; never allow a missing offer or >1 extra.
+    if observed not in (nominal,nominal+1):
+        raise ValueError("offered iteration accounting mismatch")
+    if summary["within_slo"]>summary["valid"]:
+        raise ValueError("invalid SLO counter")
+    latency=summary.get("latency_ms")
+    if summary["valid"]:
+        if not isinstance(latency,dict) or latency.get("count")!=summary["valid"]:
+            raise ValueError("latency sample count mismatch")
+        for k in ("p(50)","p(95)","p(99)"):
+            v=latency.get(k)
+            if type(v) not in (int,float) or not 0<=v<float("inf"):
+                raise ValueError("invalid percentile")
+        if not latency["p(50)"]<=latency["p(95)"]<=latency["p(99)"]:
+            raise ValueError("invalid percentile order")
+    elif latency is not None:
+        raise ValueError("latency without successful samples")
+    return {"valid_ops_per_second":summary["valid"]/seconds,
+            "slo_goodput_per_second":summary["within_slo"]/seconds,
+            "error_fraction":(summary["invalid"]+summary["dropped"])/observed,
+            "nominal_offers":nominal,"observed_offers":observed,"terminal_tick_delta":observed-nominal,
+            "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
+
+
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None):
+    if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
+        raise ValueError("disposable confirmation and 1..3 repeats required")
+    manifest=dataset.verify(fixture)
+    workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if mode=="mixed" and repeat!=1:
+        raise ValueError("mixed diagnostic requires one repetition; verify restoration before another")
+    env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","SYSTEMROOT","TMPDIR","SSL_CERT_FILE","SSL_CERT_DIR")}
+    env.update(credentials(platform))
+    exe=shutil.which("k6")
+    if not exe:
+        raise ValueError("k6 not installed")
+    if output is None:
+        root=ROOT/"results"
+        root.mkdir(mode=0o700,exist_ok=True)
+        out=Path(tempfile.mkdtemp(prefix=mode+"-diagnostic-",dir=root))
+    else:
+        out=Path(output)
+        out.mkdir(mode=0o700,parents=False,exist_ok=False)
+    plan_file=out/"plan.json"
+    plan_file.write_text(json.dumps(workload,separators=(",",":")))
+    env["BENCH_READ_PLAN"]=str(plan_file)
+    receipt={"status":"INCOMPLETE","kind":{"read":"POINT_READ_DIAGNOSTIC","query":"QUERY_DIAGNOSTIC","mixed":"MIXED_DIAGNOSTIC"}[mode], "mode":mode,"write_percent":write_percent if mode=="mixed" else None,"slo_ms":workload["slo_ms"],"ranked_ready":False,
+             "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
+             "fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
+    def save():
+        (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
+    save()
+    for i in range(repeat):
+        summary=out/f"trial-{i+1}.json"
+        env["BENCH_SUMMARY_PATH"]=str(summary)
+        trial={"trial":i+1,"status":"FAIL"}
+        try:
+            proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
+                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+(65 if mode=='mixed' else 35),check=False)
+            trial["exit_code"]=proc.returncode
+            if summary.is_file():
+                raw=json.loads(summary.read_text())
+                trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
+                if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
+                    trial["status"]="DIAGNOSTIC_PASS"
+        except subprocess.TimeoutExpired:
+            trial["status"]="TIMEOUT"
+        except (ValueError,OSError,TypeError,KeyError):
+            trial["status"]="INVALID_EVIDENCE"
+        receipt["trials"].append(trial)
+        save()
+        if mode=="mixed" and trial["status"]!="DIAGNOSTIC_PASS":
+            break
+    receipt["status"]="DIAGNOSTIC_PASS" if all(t["status"]=="DIAGNOSTIC_PASS" for t in receipt["trials"]) else "FAIL"
+    save()
+    print(f"{receipt['status']}: {out}")
+    return 0 if receipt["status"]=="DIAGNOSTIC_PASS" else 1
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--platform",choices=RANKED,required=True)
+    p.add_argument("--origin",required=True)
+    p.add_argument("--dataset",required=True)
+    p.add_argument("--tenant",type=int,default=0)
+    p.add_argument("--rate",type=int,choices=RATES,default=10)
+    p.add_argument("--seconds",type=int,default=10)
+    p.add_argument("--repeat",type=int,default=1)
+    p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--mode",choices=("read","query","mixed"),default="read")
+    p.add_argument("--write-percent",type=int,choices=(5,20,50),default=20)
+    p.add_argument("--owner",type=int,choices=(0,1),default=0)
+    p.add_argument("--out",help="new private output directory")
+    a=p.parse_args()
+    try:
+        return run(a.platform,a.origin,a.dataset,a.tenant,a.rate,a.seconds,a.repeat,a.confirm_disposable,a.mode,a.write_percent,a.owner,a.out)
+    except (ValueError,OSError,TypeError,KeyError):
+        print("Point-read diagnostic input/environment failure; no credentials printed.",file=sys.stderr)
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

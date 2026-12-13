@@ -1,13 +1,17 @@
 # Implementation status
 
+Evidence below refers to the exact historical candidates and runs, not a fresh certification of the integrated tree.
+
 | Stage | State |
 |---|---|
-| 01 Foundation | Merged PR #1; post-merge CI passed |
-| 02A Engine fixtures and source pins | Merged PR #2; post-merge CI passed |
-| 02B Platform adapters | PR #3 merged; post-merge CI 49088402952 passed. Ruxbase diagnostic deployment preparation, seed adapter and tenant probes implemented; live verification pending. Other platform deployment/seed adapters, image identity and matched runtime budgets pending |
-| 02C Workloads and evidence | Partial: read smoke; full CRUD/mixed/query/auth/realtime/storage/resource/pgbench/report pending |
-| 03 Validation | Offline CI passed through PR #3; real k6/stack integration pending |
-| 04 Competitive execution | NOT RUN; dedicated SUT and generator required |
+| 01 Foundation | PR #1 merged; CI passed |
+| 02A Engine fixtures and source pins | PR #2 merged; post-merge CI 49087903725 passed |
+| 02B Platform adapters | PR #3, #4, #5, #12 merged to main. Ruxbase real seed passed (49090883170). Supabase actual db/auth/rest subset passed (49092499037). PR #6 contains PR #11 (actual TrailBase binary/SQLite auth/read/query, 49093637654 PASS) and PR #13 (Appwrite adapter, 6/6 CI PASS; real stack not run). Runtime image digest admission, full topology and matched budgets remain pending |
+| 02C Workloads and evidence | PR #7 merged to main; PG18/pgbench and resources diagnostic passed (49090302491). PR #6 includes PR #8 and #10: read/query, bounded Ruxbase/Supabase mixed update, one-shot login, JSON/CSV report and quick diagnostic orchestration; protocol-double CI passed. Full equivalent create/delete, write policies, auth load, realtime/storage load, resource-aligned campaign and full competitive orchestration pending |
+| 03 Validation | Historical diagnostics passed as above. Integrated candidate requires fresh CI and independent review. Appwrite live execution, full official topology admission, strict RLS mode and matched workload verification remain open |
+| 04 Competitive execution | NOT RUN; dedicated SUT and independent generator required |
 | 05 Publication | NOT RUN; no performance claims |
 
-Next: run the Ruxbase diagnostic seeder against its fresh real stack, fix any contract mismatches using evidence, then implement equivalent Supabase Self-Hosted seeding/auth; Appwrite and TrailBase follow. No long-running qualification, engine edits or production traffic. Do not count mock protocol tests as live evidence.
+PR #6 integration reconciles main and the competitor branch without discarding either side's changes. Historical PR #9 passed actual Ruxbase CRUD/protected storage and 6/6 SSE deliveries (49092363350), but was merged into the PR #4 branch after its main merge; its exact four-file delta is restored in this candidate, with source commit a0e395c1d58d3a8b13caef46f6b75698664633f0 and historical merge 4f990ab7b10ff42ee1ec260b4f455f4384671759. Fresh integrated CI is required.
+
+Next: run all integrated checks, obtain independent review, provision the official disposable Appwrite instance, and finish equivalent workload/runtime admission. No engine edits, production traffic or long qualification campaigns. Do not rank unavailable/unverified scenarios.

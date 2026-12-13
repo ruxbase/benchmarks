@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Live Appwrite 2.8 diagnostic on a fresh, local, operator-provisioned project."""
+import argparse
+import http.client
+from http.cookies import SimpleCookie
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import competitor_fixtures as fixtures
+import dataset
+import read_bench
+
+RELEASE="2.8.0"
+DB="/v1/tablesdb/bench"
+ID_PATTERN=r"rbbench-[a-z0-9][a-z0-9-]{2,24}"
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def guard(origin, compose_project, project):
+    check(bool(re.fullmatch(ID_PATTERN,compose_project)) and bool(re.fullmatch(ID_PATTERN,project)), "disposable project names required")
+    read_bench.target_origin(origin)
+    u=urlsplit(origin)
+    check(u.hostname=="127.0.0.1","IPv4 loopback required")
+    def docker(*args):
+        return subprocess.run(["docker","--host","unix:///var/run/docker.sock",*args],
+                              check=True,capture_output=True,text=True,timeout=10).stdout.strip()
+    def container(service):
+        ids=docker("ps","--filter","label=com.docker.compose.project="+compose_project,
+                   "--filter","label=com.docker.compose.service="+service,"--format","{{.ID}}").splitlines()
+        check(len(ids)==1 and bool(re.fullmatch(r"[a-f0-9]{12,64}",ids[0])),"expected one running official service")
+        return ids[0]
+    app=container("appwrite")
+    gateway=container("traefik")
+    check(docker("inspect","--format","{{.Config.Image}}",app)=="appwrite/appwrite:"+RELEASE,"unexpected Appwrite image tag")
+    ports=json.loads(docker("inspect","--format","{{json .NetworkSettings.Ports}}",gateway))
+    check(ports.get("80/tcp")==[{"HostIp":"127.0.0.1","HostPort":str(u.port)}],"gateway is not bound to the requested loopback port")
+    # Reject externally published gateway endpoints in the diagnostic setup.
+    for bindings in ports.values():
+        check(all(b.get("HostIp") in ("127.0.0.1","::1") for b in (bindings or [])),"non-loopback gateway binding")
+    return u.port
+
+
+class Client:
+    def __init__(self,port,project,seconds):
+        self.port=port
+        self.project=project
+        self.deadline=time.monotonic()+seconds
+
+    def request(self,method,path,body=None,*,key=None,jwt=None,cookie=None):
+        check(path.startswith("/v1/") and not path.startswith("//"),"invalid API path")
+        check(sum(v is not None for v in (key,jwt,cookie))<=1,"credential classes must not be mixed")
+        remaining=self.deadline-time.monotonic()
+        check(remaining>0,"setup deadline exceeded")
+        headers={"Content-Type":"application/json","Accept":"application/json",
+                 "X-Appwrite-Project":self.project,"Origin":"http://localhost"}
+        for name,value in (("X-Appwrite-Key",key),("X-Appwrite-JWT",jwt),("Cookie",cookie)):
+            if value is not None:
+                check(isinstance(value,str) and value and len(value)<=8192 and not re.search(r"[\r\n]",value),"invalid credential")
+                headers[name]=value
+        conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=min(10,remaining))
+        try:
+            conn.request(method,path,body=json.dumps(body).encode() if body is not None else None,headers=headers)
+            response=conn.getresponse()
+            raw=response.read(2*1024*1024+1)
+            check(len(raw)<=2*1024*1024,"oversized response")
+            check(time.monotonic()<=self.deadline,"setup deadline exceeded")
+            return response.status,json.loads(raw) if raw and response.status in (200,201,202) else None,response.getheaders()
+        finally:
+            conn.close()
+
+
+def ok(client,method,path,status,body=None,**auth):
+    code,result,_=client.request(method,path,body,**auth)
+    check(code in status,f"{method} request failed (HTTP {code})")
+    check(isinstance(result,dict),"invalid API response")
+    return result
+
+
+def table_path(table):
+    return DB+"/tables/bench_"+table
+
+
+def table_spec(table,manifest):
+    row=next(dataset.rows(table,manifest["post_count"],manifest["seed"]))
+    sizes={"name":128,"username":64,"email":254,"title":128,"body":512,
+           "tenant_id":15,"author_id":15,"category_id":15,"post_id":15}
+    columns=[]
+    for k,v in row.items():
+        if k=="id":
+            continue
+        c={"key":k,"required":True,"type":"boolean" if type(v) is bool else "integer" if type(v) is int else "varchar"}
+        if c["type"]=="varchar":
+            c["size"]=sizes[k]
+        columns.append(c)
+    return {"tableId":"bench_"+table,"name":"bench_"+table,"permissions":[],
+            "rowSecurity":True,"enabled":True,"columns":columns}
+
+
+def wait_available(client,path,key):
+    deadline=min(client.deadline,time.monotonic()+45)
+    while time.monotonic()<deadline:
+        status,result,_=client.request("GET",path,key=key)
+        if status==200:
+            check(isinstance(result,dict),"invalid readiness response")
+            state=result.get("status")
+            if state=="available":
+                return
+            check(state in ("processing","pending"),"schema object failed")
+        else:
+            check(status==404,f"schema readiness failed (HTTP {status})")
+        time.sleep(0.3)
+    raise ValueError("schema readiness deadline exceeded")
+
+
+def match(row,want):
+    return isinstance(row,dict) and row.get("$id")==want["id"] and all(
+        k in row and type(row[k]) is type(v) and row[k]==v for k,v in want.items() if k!="id")
+
+
+def session_cookie(headers,project):
+    name="a_session_"+project
+    for key,value in headers:
+        if key.lower()=="set-cookie":
+            jar=SimpleCookie()
+            jar.load(value)
+            if name in jar:
+                return name+"="+jar[name].coded_value
+    raise ValueError("session cookie missing")
+
+
+def login(client,user,password):
+    code,body,headers=client.request("POST","/v1/account/sessions/email",
+                                     {"email":user["email"],"password":password})
+    check(code==201 and isinstance(body,dict) and body.get("userId")==user["id"],"ordinary login failed")
+    cookie=session_cookie(headers,client.project)
+    account=ok(client,"GET","/v1/account",(200,),cookie=cookie)
+    check(account.get("$id")==user["id"] and account.get("email")==user["email"],"ordinary identity mismatch")
+    jwt=ok(client,"POST","/v1/account/jwts",(201,),{},cookie=cookie).get("jwt")
+    check(isinstance(jwt,str) and jwt,"JWT missing")
+    return cookie,jwt
+
+
+def seed(client,manifest,key,receipt):
+    stage="verify fresh project"
+    sessions=[]
+    try:
+        ver=ok(client,"GET","/v1/health/version",(200,),key=key)
+        check(ver.get("version")==RELEASE,"Appwrite version mismatch")
+        check(ok(client,"GET","/v1/users",(200,),key=key).get("total")==0,"fresh empty project users required")
+        check(ok(client,"GET","/v1/tablesdb",(200,),key=key).get("total")==0,"fresh empty project databases required")
+        stage="create native users"
+        users=fixtures.canonical_users(manifest)
+        passwords={}
+        mapping={}
+        for u in users:
+            password=secrets.token_urlsafe(24)
+            result=ok(client,"POST","/v1/users",(201,),{"userId":u["id"],"email":u["email"],
+                          "password":password,"name":u["username"]},key=key)
+            check(result.get("$id")==u["id"] and result.get("email")==u["email"],"user identity mismatch")
+            mapping[u["id"]]=u["id"]
+            passwords[u["id"]]=password
+        stage="create database and schema"
+        check(ok(client,"POST","/v1/tablesdb",(201,),{"databaseId":"bench","name":"bench"},key=key).get("$id")=="bench","database identity mismatch")
+        for table in dataset.TABLES:
+            spec=table_spec(table,manifest)
+            created=ok(client,"POST",DB+"/tables",(201,202),spec,key=key)
+            check(created.get("$id")==spec["tableId"] and created.get("rowSecurity") is True
+                  and created.get("$permissions")==[],"table ACL mismatch")
+            for col in spec["columns"]:
+                wait_available(client,table_path(table)+"/columns/"+col["key"],key)
+        for index,columns in (("tenant_n",["tenant_id","n"]),("numeric_n",["n"])):
+            p=table_path("posts")+"/indexes"
+            ok(client,"POST",p,(201,202),{"key":index,"type":"key","columns":columns,"orders":["ASC"]*len(columns)},key=key)
+            wait_available(client,p+"/"+index,key)
+        stage="import and verify all rows"
+        receipt["verified_rows"]={}
+        for table in dataset.TABLES:
+            p=table_path(table)+"/rows"
+            count=0
+            for payload,want in zip(fixtures.appwrite_rows(table,manifest,mapping),
+                                   dataset.rows(table,manifest["post_count"],manifest["seed"])):
+                created=ok(client,"POST",p,(201,),payload,key=key)
+                check(match(created,want),"row acknowledgement mismatch")
+                saved=ok(client,"GET",p+"/"+payload["rowId"],(200,),key=key)
+                check(match(saved,want) and sorted(saved.get("$permissions",[]))==sorted(payload["permissions"]),
+                      "persisted row or ACL mismatch")
+                count+=1
+            check(count==manifest["tables"][table]["rows"],"import count mismatch")
+            check(ok(client,"GET",p,(200,),key=key).get("total")==count,"persisted count mismatch")
+            receipt["verified_rows"][table]=count
+        stage="ordinary login and read/query/denial"
+        posts=list(dataset.rows("posts",manifest["post_count"],manifest["seed"]))
+        for i in (0,2):
+            user=users[i]
+            cookie,jwt=login(client,user,passwords[user["id"]])
+            sessions.append(cookie)
+            tenant=user["tenant_id"]
+            own=[r for r in posts if r["tenant_id"]==tenant]
+            foreign=next(r for r in posts if r["tenant_id"]!=tenant)
+            check(match(ok(client,"GET",read_bench.record_path("appwrite",own[0]),(200,),jwt=jwt),own[0]),"positive read mismatch")
+            status,_,_=client.request("GET",read_bench.record_path("appwrite",foreign),jwt=jwt)
+            check(status in (401,403,404),"foreign read not denied")
+            status,_,_=client.request("GET",read_bench.record_path("appwrite",own[0]))
+            check(status in (401,403,404),"anonymous read not denied")
+            status,_,_=client.request("PATCH",read_bench.record_path("appwrite",own[0]),{"data":{"title":"Forbidden"}},jwt=jwt)
+            check(status in (401,403,404),"read-only row mutation not denied")
+            check(match(ok(client,"GET",read_bench.record_path("appwrite",own[0]),(200,),key=key),own[0]),"forbidden mutation persisted")
+            for threshold in (0,250000,500000,750000):
+                wanted=sorted((r for r in own if r["n"]>=threshold),key=lambda r:(r["n"],r["id"]))[:10]
+                got=ok(client,"GET",read_bench.query_path("appwrite",threshold,10),(200,),jwt=jwt).get("rows")
+                check(isinstance(got,list) and len(got)==len(wanted) and all(match(a,b) for a,b in zip(got,wanted)),
+                      "ordered query mismatch")
+        receipt.update(ordinary_logins=2,positive_reads=2,foreign_reads_denied=2,anonymous_reads_denied=2,
+                       forbidden_updates_denied=2,ordered_queries=8,status="DIAGNOSTIC_PASS")
+    except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
+        receipt["failed_stage"]=stage
+        receipt["failure_reason"]=str(exc) if type(exc) is ValueError and str(exc).startswith(("GET request failed","POST request failed","PATCH request failed")) else type(exc).__name__
+        raise
+    finally:
+        cleaned=0
+        for cookie in sessions:
+            try:
+                code,_,_=client.request("DELETE","/v1/account/sessions/current",cookie=cookie)
+                cleaned+=code==204
+            except Exception:
+                pass
+        receipt["sessions_closed"]=cleaned
+        if cleaned!=len(sessions):
+            receipt["status"]="INCOMPLETE"
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--origin",required=True)
+    p.add_argument("--compose-project",required=True)
+    p.add_argument("--project",required=True)
+    p.add_argument("--out",required=True)
+    p.add_argument("--setup-seconds",type=int,default=300,choices=range(60,601),metavar="60..600")
+    p.add_argument("--confirm-disposable",action="store_true")
+    a=p.parse_args()
+    receipt={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False,
+             "release":RELEASE,"limitations":["read-only ACL","logical text references","operator-provisioned stack"]}
+    out=None
+    try:
+        check(a.confirm_disposable,"disposable confirmation required")
+        port=guard(a.origin,a.compose_project,a.project)
+        key=os.environ.get("BENCH_APPWRITE_SETUP_KEY")
+        check(bool(key),"scoped setup key required")
+        out=Path(a.out)
+        out.mkdir(mode=0o700,exist_ok=False)
+        # Explicitly diagnostic-only 200-post fixture, not the small ranked profile.
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+            manifest=dataset.generate(out/"fixture")
+            dataset.verify(out/"fixture")
+        receipt["fixture"]=manifest
+        seed(Client(port,a.project,a.setup_seconds),manifest,key,receipt)
+    except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException):
+        print("Appwrite diagnostic failed; inspect private receipt. No credentials printed.",file=sys.stderr)
+    finally:
+        if out is not None and out.is_dir() and "fixture" in receipt:
+            with (out/"receipt.json").open("x",encoding="utf-8") as fp:
+                json.dump(receipt,fp,indent=2,allow_nan=False)
+    print(json.dumps({k:v for k,v in receipt.items() if k!="fixture"},indent=2))
+    return 0 if receipt["status"]=="DIAGNOSTIC_PASS" else 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

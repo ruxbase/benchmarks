@@ -1,6 +1,6 @@
 # Platform deployment adapters (partial)
 
-A Ruxbase diagnostic Compose generator and generic static inventory are implemented. Other platform setup and all ranked seeding/auth adapters remain pending.
+A Ruxbase diagnostic Compose generator and generic static inventory are implemented. Offline competitor fixture exports are now implemented for [Supabase](supabase/FIXTURE.md), [Appwrite](appwrite/FIXTURE.md) and [TrailBase](trailbase/FIXTURE.md). Live setup, auth and ranked seeding remain pending.
 
 Each adapter must pin upstream source/image digests, provision a disposable official deployment, seed equivalent synthetic records, expose ordinary-user credentials via environment variables, emit equivalent API requests and validate persistence/denied access, and capture resources of the entire stack. Ruxbase, Supabase Self-Hosted, Appwrite Self-Hosted, TrailBase are ranked; PostgreSQL is an independent reference. Do not compare SQL directly to REST or substitute a hosted platform.
 

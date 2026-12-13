@@ -1,0 +1,54 @@
+import unittest
+from unittest.mock import patch
+import read_bench as r
+import dataset
+
+
+class ReadTests(unittest.TestCase):
+    def manifest(self):
+        return {"profile":"small","post_count":200,"seed":42}
+
+    def test_equivalent_paths_and_fields(self):
+        for platform in r.RANKED:
+            p=r.plan(platform,"http://127.0.0.1:18090",self.manifest(),0,100,10)
+            self.assertEqual(len(p["records"]),2)
+            self.assertEqual(p["records"][0]["expected"],next(dataset.rows("posts",200,42)))
+            self.assertNotEqual(p["foreign"]["expected"]["tenant_id"],p["records"][0]["expected"]["tenant_id"])
+            if platform=="trailbase":
+                self.assertTrue(p["records"][0]["path"].endswith("/1"))
+            elif platform=="supabase":
+                self.assertIn("id=eq.p00000000000000",p["records"][0]["path"])
+            else:
+                self.assertTrue(p["records"][0]["path"].endswith("/p00000000000000"))
+
+    def test_origin_and_budget(self):
+        for origin in ["http://example.com:8090","https://127.0.0.1:8090","http://localhost:8090","http://127.0.0.1:8090/a","http://x@127.0.0.1:8090"]:
+            with self.subTest(origin=origin),self.assertRaises(ValueError):
+                r.target_origin(origin)
+        for rate,seconds in [(1,10),(100,46),(100,9)]:
+            with self.assertRaises(ValueError):
+                r.plan("ruxbase","http://127.0.0.1:8090",self.manifest(),0,rate,seconds)
+
+    def test_summary(self):
+        s={"valid":90,"invalid":5,"dropped":5,"within_slo":80,"iterations":95,"latency_ms":{"count":90,"p(50)":10,"p(95)":20,"p(99)":30}}
+        o=r.validate_summary(s,10,10)
+        self.assertEqual(o["valid_ops_per_second"],9)
+        self.assertEqual(o["slo_goodput_per_second"],8)
+        self.assertEqual(o["error_fraction"],0.1)
+        self.assertEqual(o["observed_offers"],100)
+        extra=r.validate_summary(dict(s,dropped=6),10,10)
+        self.assertEqual(extra["terminal_tick_delta"],1)
+        self.assertAlmostEqual(extra["error_fraction"],11/101)
+        for bad in (dict(s,valid=91),dict(s,within_slo=99),dict(s,latency_ms={"count":89}),dict(s,dropped=None),dict(s,dropped=4),dict(s,dropped=7),dict(s,iterations=94)):
+            with self.assertRaises(ValueError):
+                r.validate_summary(bad,10,10)
+
+    def test_missing_credentials(self):
+        with patch.dict("os.environ",{"BENCH_USER_TOKEN":"synthetic"},clear=True):
+            self.assertEqual(r.credentials("ruxbase"),{"BENCH_USER_TOKEN":"synthetic"})
+            with self.assertRaises(ValueError):
+                r.credentials("supabase")
+
+
+if __name__=="__main__":
+    unittest.main()

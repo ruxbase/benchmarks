@@ -19,3 +19,7 @@ Realtime: count expected unique (event, subscriber) pairs from acknowledged comm
 ## Canonical fixture and source identity
 
 Use the verified [fixture contract](datasets/README.md) and [source lock](configs/sources.lock.json). Profile counts refer to posts, not total rows. Do not substitute a different payload or tenant distribution. Record the exact manifest SHA-256 and mapping to native IDs in future run evidence. The source lock is a proposed development baseline, not a runtime lock or authorization to publish; all image digests and deployed topology remain to be verified.
+
+## Initial shared point-read slice
+
+The [point-read diagnostic](workloads/README.md) is the first common executable load workload. It uses deterministic round-robin posts in one tenant, canonical field equality and a positive/foreign/anonymous preflight. The fixed offered-rate window is used as the denominator for achieved goodput; custom latency counts only semantically valid responses. Results are diagnostic only, and differences in response metadata, native ID types, DB engines, resource topology and permissions must be recorded. Appwrite and TrailBase exports are read-only at this stage; do not score unsupported or unverified mutations.
