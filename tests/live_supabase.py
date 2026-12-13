@@ -216,6 +216,11 @@ def run(source,out):
             rows=[json.loads(line) for line in persisted(stack,compose,query).splitlines() if line]
             check(rows==list(dataset.rows(table,200,42)),"post-Realtime canonical mismatch")
         result["independently_restored_rows"]=counts
+        stage="runtime image identity observation"
+        import runtime_inventory
+        result["runtime_observation"]={}
+        runtime_inventory.observe_ci("supabase",core["name"],f"http://127.0.0.1:{REST_PORT}",
+                                     core["services"],out/"runtime",result["runtime_observation"])
         result.update(ordinary_logins=2,positive_reads=positive,foreign_reads_denied=foreign,
                       anonymous_reads_denied=1,ordered_queries=queries,owner_update_restored=True,
                       cross_tenant_update_denied=True,status="DIAGNOSTIC_PASS")

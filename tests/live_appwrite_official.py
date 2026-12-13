@@ -222,6 +222,10 @@ def run(out):
         result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
         app.seed(app.Client(PORT,PROJECT,360),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True)
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
+        stage="runtime image identity observation"
+        import runtime_inventory
+        result["runtime_observation"]={}
+        runtime_inventory.observe_ci("appwrite",PROJECT,ORIGIN,model["services"],out/"runtime",result["runtime_observation"])
         result["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
         result["failed_stage"]=stage

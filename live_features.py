@@ -347,6 +347,13 @@ def run(deployment,seed_dir,out,confirmed):
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])
+        if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
+            import runtime_inventory
+            deployment_receipt=json.loads((Path(deployment)/"receipt.json").read_text())
+            model=json.loads((Path(deployment)/"compose.json").read_text())
+            result["runtime_observation"]={}
+            runtime_inventory.observe_ci("ruxbase",deployment_receipt["project"],deployment_receipt["origin"],
+                                         model["services"],Path(out).parent/"ruxbase-runtime",result["runtime_observation"])
         result["status"]="DIAGNOSTIC_PASS"
     except seed.SeedError as exc:
         result["failure_reason"]=str(exc)

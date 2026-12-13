@@ -1,0 +1,392 @@
+{
+  "schema": 1,
+  "status": "OBSERVED_REVIEW_REQUIRED",
+  "ranked_ready": false,
+  "benchmark_candidate": "ea46fbbc16f6d067d26a1479c3b50ed2679ca239",
+  "notes": [
+    "Historical diagnostic CI observations only; not approved runtime locks.",
+    "Ruxbase observation was incomplete due to tag-qualified digest comparison; raw image IDs/digests are provisional.",
+    "Image IDs and RepoDigests are daemon observations, not independent registry or source-build attestations.",
+    "Null limits denote unresolved/unbounded limits, never zero allocated resources.",
+    "Supabase topology is a six-service subset; no competitive resource equivalence established."
+  ],
+  "platforms": {
+    "ruxbase": {
+      "run_id": 49129019955,
+      "job_id": 151127466204,
+      "job_conclusion": "failure",
+      "observation_status": "INCOMPLETE",
+      "source_commit": "45184bc3ee5eb05ea30e58bac8374c1bd958febf",
+      "source_tree": "f7ffe38d0123f3fab5e06da25e7f790314821c91",
+      "reference_identity_verified": false,
+      "services": {
+        "app": {
+          "requested_image": "rbbench-c8e33aee4338-app:45184bc3ee5e",
+          "image_id": "sha256:7862869bcb40f99ba859ba9150a877fc80cbafa216ee3328c7a5747d746fd359",
+          "repo_digests": [
+            "rbbench-c8e33aee4338-app@sha256:7862869bcb40f99ba859ba9150a877fc80cbafa216ee3328c7a5747d746fd359"
+          ],
+          "cpu_limit": "2",
+          "memory_limit_bytes": 2147483648
+        },
+        "postgres": {
+          "requested_image": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+          "image_id": "sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+          "repo_digests": [
+            "pgvector/pgvector@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa"
+          ],
+          "cpu_limit": "3",
+          "memory_limit_bytes": 4294967296
+        }
+      },
+      "issues": [
+        "INDEPENDENT_LOCK_REVIEW_REQUIRED"
+      ]
+    },
+    "supabase": {
+      "run_id": 49129020043,
+      "job_id": 151127466208,
+      "job_conclusion": "success",
+      "observation_status": "OBSERVED_REVIEW_REQUIRED",
+      "source_commit": "d65dacdb74d173f73839c98c09d74ddcc88a6502",
+      "source_tree": "f8f5558ca9064552e59540fcaf98d3a441784a33",
+      "reference_identity_verified": true,
+      "services": {
+        "auth": {
+          "requested_image": "supabase/gotrue:v2.199.0",
+          "image_id": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+          "repo_digests": [
+            "supabase/gotrue@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "db": {
+          "requested_image": "supabase/postgres:17.6.1.136",
+          "image_id": "sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00",
+          "repo_digests": [
+            "supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "imgproxy": {
+          "requested_image": "ghcr.io/imgproxy/imgproxy:v4.0.25",
+          "image_id": "sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb",
+          "repo_digests": [
+            "ghcr.io/imgproxy/imgproxy@sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "realtime": {
+          "requested_image": "supabase/realtime:v2.177.1",
+          "image_id": "sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d",
+          "repo_digests": [
+            "supabase/realtime@sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "rest": {
+          "requested_image": "postgrest/postgrest:v14.18",
+          "image_id": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+          "repo_digests": [
+            "postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "storage": {
+          "requested_image": "supabase/storage-api:v1.98.7",
+          "image_id": "sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f",
+          "repo_digests": [
+            "supabase/storage-api@sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        }
+      },
+      "issues": [
+        "imgproxy:CPU_LIMIT_UNRESOLVED",
+        "imgproxy:MEMORY_LIMIT_UNRESOLVED",
+        "storage:CPU_LIMIT_UNRESOLVED",
+        "storage:MEMORY_LIMIT_UNRESOLVED",
+        "db:CPU_LIMIT_UNRESOLVED",
+        "db:MEMORY_LIMIT_UNRESOLVED",
+        "realtime:CPU_LIMIT_UNRESOLVED",
+        "realtime:MEMORY_LIMIT_UNRESOLVED",
+        "rest:CPU_LIMIT_UNRESOLVED",
+        "rest:MEMORY_LIMIT_UNRESOLVED",
+        "auth:CPU_LIMIT_UNRESOLVED",
+        "auth:MEMORY_LIMIT_UNRESOLVED",
+        "imgproxy:NON_VOLUME_MOUNT_REVIEW",
+        "storage:NON_VOLUME_MOUNT_REVIEW",
+        "db:NON_VOLUME_MOUNT_REVIEW",
+        "realtime:NON_VOLUME_MOUNT_REVIEW",
+        "INDEPENDENT_LOCK_REVIEW_REQUIRED"
+      ]
+    },
+    "appwrite": {
+      "run_id": 49129019986,
+      "job_id": 151127466131,
+      "job_conclusion": "success",
+      "observation_status": "OBSERVED_REVIEW_REQUIRED",
+      "source_commit": "24e14b4b584fcd0c765b469f4d6b605fe260b316",
+      "source_tree": "023f2a609fb12c21bd376965873b69679da3b890",
+      "reference_identity_verified": true,
+      "services": {
+        "appwrite": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-autogravity": {
+          "requested_image": "ghcr.io/appwrite/autogravity:0.0.11",
+          "image_id": "sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104",
+          "repo_digests": [
+            "ghcr.io/appwrite/autogravity@sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-browser": {
+          "requested_image": "appwrite/browser:0.3.10",
+          "image_id": "sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a",
+          "repo_digests": [
+            "appwrite/browser@sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-console": {
+          "requested_image": "appwrite/new:1.2.401-self-hosted",
+          "image_id": "sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6",
+          "repo_digests": [
+            "appwrite/new@sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-exiftool": {
+          "requested_image": "ghcr.io/appwrite/exiftool:0.1.1",
+          "image_id": "sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9",
+          "repo_digests": [
+            "ghcr.io/appwrite/exiftool@sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-geo": {
+          "requested_image": "appwrite/geo:0.3.2",
+          "image_id": "sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb",
+          "repo_digests": [
+            "appwrite/geo@sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-mqtt": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-realtime": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-task-interval": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-task-maintenance": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-task-scheduler": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-worker": {
+          "requested_image": "appwrite/appwrite:2.8.0",
+          "image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-worker-executions": {
+          "requested_image": "appwrite/appwrite:2.8.0-worker-executions",
+          "image_id": "sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "appwrite-worker-mails": {
+          "requested_image": "appwrite/appwrite:2.8.0-worker-mails",
+          "image_id": "sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a",
+          "repo_digests": [
+            "appwrite/appwrite@sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "clickhouse": {
+          "requested_image": "clickhouse/clickhouse-server:26.4.3-alpine",
+          "image_id": "sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b",
+          "repo_digests": [
+            "clickhouse/clickhouse-server@sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "openruntimes-executor": {
+          "requested_image": "openruntimes/executor:1.3.10",
+          "image_id": "sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81",
+          "repo_digests": [
+            "openruntimes/executor@sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "orchestrator": {
+          "requested_image": "ghcr.io/open-runtimes/orchestrator/orchestrator:5.0.0",
+          "image_id": "sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527",
+          "repo_digests": [
+            "ghcr.io/open-runtimes/orchestrator/orchestrator@sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "postgresql": {
+          "requested_image": "appwrite/postgres:0.1.0",
+          "image_id": "sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9",
+          "repo_digests": [
+            "appwrite/postgres@sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "redis": {
+          "requested_image": "redis:7.4.7-alpine",
+          "image_id": "sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf",
+          "repo_digests": [
+            "redis@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        },
+        "traefik": {
+          "requested_image": "traefik:3.8",
+          "image_id": "sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267",
+          "repo_digests": [
+            "traefik@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267"
+          ],
+          "cpu_limit": null,
+          "memory_limit_bytes": null
+        }
+      },
+      "issues": [
+        "appwrite-mqtt:CPU_LIMIT_UNRESOLVED",
+        "appwrite-mqtt:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-worker:CPU_LIMIT_UNRESOLVED",
+        "appwrite-worker:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-autogravity:CPU_LIMIT_UNRESOLVED",
+        "appwrite-autogravity:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-browser:CPU_LIMIT_UNRESOLVED",
+        "appwrite-browser:MEMORY_LIMIT_UNRESOLVED",
+        "clickhouse:CPU_LIMIT_UNRESOLVED",
+        "clickhouse:MEMORY_LIMIT_UNRESOLVED",
+        "orchestrator:CPU_LIMIT_UNRESOLVED",
+        "orchestrator:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-task-maintenance:CPU_LIMIT_UNRESOLVED",
+        "appwrite-task-maintenance:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite:CPU_LIMIT_UNRESOLVED",
+        "appwrite:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-task-interval:CPU_LIMIT_UNRESOLVED",
+        "appwrite-task-interval:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-worker-mails:CPU_LIMIT_UNRESOLVED",
+        "appwrite-worker-mails:MEMORY_LIMIT_UNRESOLVED",
+        "traefik:CPU_LIMIT_UNRESOLVED",
+        "traefik:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-worker-executions:CPU_LIMIT_UNRESOLVED",
+        "appwrite-worker-executions:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-geo:CPU_LIMIT_UNRESOLVED",
+        "appwrite-geo:MEMORY_LIMIT_UNRESOLVED",
+        "redis:CPU_LIMIT_UNRESOLVED",
+        "redis:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-task-scheduler:CPU_LIMIT_UNRESOLVED",
+        "appwrite-task-scheduler:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-realtime:CPU_LIMIT_UNRESOLVED",
+        "appwrite-realtime:MEMORY_LIMIT_UNRESOLVED",
+        "openruntimes-executor:CPU_LIMIT_UNRESOLVED",
+        "openruntimes-executor:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-console:CPU_LIMIT_UNRESOLVED",
+        "appwrite-console:MEMORY_LIMIT_UNRESOLVED",
+        "postgresql:CPU_LIMIT_UNRESOLVED",
+        "postgresql:MEMORY_LIMIT_UNRESOLVED",
+        "appwrite-exiftool:CPU_LIMIT_UNRESOLVED",
+        "appwrite-exiftool:MEMORY_LIMIT_UNRESOLVED",
+        "clickhouse:NON_VOLUME_MOUNT_REVIEW",
+        "orchestrator:NON_VOLUME_MOUNT_REVIEW",
+        "traefik:NON_VOLUME_MOUNT_REVIEW",
+        "openruntimes-executor:NON_VOLUME_MOUNT_REVIEW",
+        "INDEPENDENT_LOCK_REVIEW_REQUIRED"
+      ]
+    },
+    "trailbase": {
+      "run_id": 49129020125,
+      "job_id": 151127466456,
+      "job_conclusion": "success",
+      "observation_status": "REVIEW_REQUIRED",
+      "release": "v0.37.5",
+      "archive_sha256": "90981051f6ec131932857ff905f1de3736692649119d9b9cc096cae21632362b",
+      "binary_sha256": "215e8d0c0c9ef47d9a425372ab8c1fc892e6cdac8ed918f0fb1fb06ef3667b98",
+      "cgroup_v2": {
+        "hierarchy_levels": 3,
+        "affinity_cpus": 4,
+        "ancestor_cpu_quota_min": null,
+        "observed_cpu_upper_bound": "4",
+        "ancestor_memory_max_min_bytes": null,
+        "dedicated_cgroup": "NOT_ESTABLISHED"
+      },
+      "issues": [
+        "FINITE_CPU_QUOTA_NOT_OBSERVED",
+        "FINITE_MEMORY_LIMIT_NOT_OBSERVED",
+        "DEDICATED_PROCESS_GROUP_REVIEW_REQUIRED",
+        "INDEPENDENT_RESOURCE_LOCK_REVIEW_REQUIRED"
+      ]
+    }
+  }
+}
