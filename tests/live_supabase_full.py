@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import subprocess
 import sys
 import time
@@ -78,6 +79,81 @@ def validate_isolation(model,stack):
                 require(mount.get("type") in ("volume","tmpfs"),"unexpected mount type")
     require(all(not n.get("external") for n in model.get("networks",{}).values()) and
             all(not v.get("external") for v in model.get("volumes",{}).values()),"external network or volume refused")
+
+
+STARTUP_PATTERNS={
+    "IMAGE_PULL_OR_MANIFEST":r"manifest unknown|no matching manifest|pull access denied|failed to resolve reference|failed to pull",
+    "REGISTRY_RATE_LIMIT":r"toomanyrequests|too many requests|rate limit",
+    "DISK_EXHAUSTION":r"no space left on device",
+    "PORT_BIND_CONFLICT":r"port is already allocated|address already in use",
+    "CONTAINER_UNHEALTHY":r"container .* is unhealthy|dependency failed to start.*unhealthy",
+    "CONTAINER_EXITED":r"container .* exited|dependency failed to start.*exit",
+    "NETWORK_FAILURE":r"network .* not found|failed to create network|connection refused|i/o timeout|temporary failure in name resolution",
+    "MOUNT_FAILURE":r"invalid mount config|error mounting|not a directory|mount denied",
+    "PERMISSION_FAILURE":r"permission denied|operation not permitted",
+}
+
+
+def startup_categories(text):
+    # Never return source text, daemon error strings, URL, host paths or credentials.
+    return sorted(k for k,v in STARTUP_PATTERNS.items() if re.search(v,text,re.I))
+
+
+def collect_startup_state(compose,stack):
+    # Inspect only fixed fields. Do not collect healthcheck output, env or logs.
+    states={name:{"state":"NOT_CREATED"} for name in sorted(topology.EXPECTED)}
+    raw=cmd(compose+["ps","-a","--format","json"],stack,timeout=15)
+    try:
+        rows=json.loads(raw) if raw.strip() else []
+    except ValueError:
+        rows=[json.loads(line) for line in raw.splitlines() if line.strip()]
+    if isinstance(rows,dict):
+        rows=[rows]
+    require(isinstance(rows,list) and len(rows)<=len(topology.EXPECTED),"unexpected startup inventory")
+    seen=set()
+    for row in rows:
+        name=row["Service"]
+        require(name in states and name not in seen,"unexpected startup service")
+        seen.add(name)
+        state=row.get("State","")
+        health=row.get("Health","")
+        code=row.get("ExitCode")
+        states[name]={"state":state if state in ("running","created","exited","dead","restarting","paused","removing") else "UNKNOWN",
+                      "health":health if health in ("healthy","unhealthy","starting") else "NOT_REPORTED",
+                      "exit_code":code if type(code) is int and 0<=code<=255 else None}
+        cid=row.get("ID","")
+        if isinstance(cid,str) and re.fullmatch(r"[a-f0-9]{12,64}",cid):
+            info=json.loads(cmd(["docker","inspect","--format",
+                                 '{"oom":{{json .State.OOMKilled}},"restarts":{{json .RestartCount}}}',cid],
+                                stack,timeout=10))
+            require(type(info["oom"]) is bool and type(info["restarts"]) is int and info["restarts"]>=0,
+                    "invalid startup process state")
+            states[name].update(oom_killed=info["oom"],restart_count=info["restarts"])
+    return states
+
+
+def start_full(compose,stack,evidence):
+    evidence.update(status="INCOMPLETE",return_code=None,categories=[],services={})
+    try:
+        process=subprocess.run(compose+["up","-d","--wait","--wait-timeout","180"],cwd=stack,
+                               stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=360,check=False)
+        evidence["return_code"]=process.returncode
+        evidence["categories"]=startup_categories(process.stderr+"\n"+process.stdout)
+        require(process.returncode==0,"full stack startup failed")
+        evidence["status"]="COMPOSE_WAIT_PASS"
+    except subprocess.TimeoutExpired as exc:
+        evidence["categories"]=["STARTUP_TIMEOUT"]
+        raise
+    finally:
+        try:
+            evidence["services"]=collect_startup_state(compose,stack)
+        except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
+            evidence["state_capture"]="INCOMPLETE"
+        else:
+            evidence["state_capture"]="CAPTURED"
+    require(evidence["state_capture"]=="CAPTURED" and
+            all(x["state"]=="running" and x.get("health")!="unhealthy" for x in evidence["services"].values()),
+            "full startup state incomplete")
 
 
 def api(method,path,key,token=None,body=None,prefer=None):
@@ -202,8 +278,10 @@ def run(source,out):
         compose=candidate
         stage="start all eleven official default services"
         setup=time.monotonic()
-        cmd(compose+["up","-d","--wait","--wait-timeout","180"],stack,timeout=360)
+        result["startup"]={}
+        start_full(compose,stack,result["startup"])
         result["setup_seconds"]=time.monotonic()-setup
+        stage="capture full runtime identity before gateway probes"
         result["runtime_before"]={}
         runtime_inventory.observe_ci("supabase",project,ORIGIN,model["services"],out/"runtime-before",result["runtime_before"])
         require(set(result["runtime_before"]["inventory"]["services"])==topology.EXPECTED,"runtime service membership mismatch")
