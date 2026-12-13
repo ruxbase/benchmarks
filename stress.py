@@ -43,13 +43,22 @@ def inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology="n
     require(plan.is_file() and summary.is_file() and
             hashlib.sha256(plan.read_bytes()).hexdigest()==raw["plan_sha256"],"missing raw evidence")
     check=read_bench.validate_summary(json.loads(summary.read_text()),rate,SECONDS)
-    require(check["counts"]==trial["counts"] and check["latency_ms"]==trial["latency_ms"],"raw summary mismatch")
+    require(check["counts"]==trial["counts"] and check["latency_ms"]==trial["latency_ms"] and
+            check.get("failure_counts")==trial.get("failure_counts"),"raw summary mismatch")
     require(row["status"] in ("DIAGNOSTIC_PASS","FAIL"),"incomplete step")
     evidence={k:row[k] for k in ("valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction")}
+    evidence["failure_counts"]=check.get("failure_counts")  # None for historical unclassified evidence.
     evidence["receipt_sha256"]=row["receipt_sha256"]
     evidence["summary_sha256"]=hashlib.sha256(summary.read_bytes()).hexdigest()
     if row["invalid"]:
-        state="SEMANTIC_OR_HTTP_FAILURE"
+        # More precise evidence, identical fail-closed disposition for every invalid response.
+        failures=check.get("failure_counts")
+        if failures is None:
+            state="SEMANTIC_OR_HTTP_FAILURE"
+        elif failures["semantic_mismatch"]:
+            state="SEMANTIC_FAILURE"
+        else:
+            state="HTTP_OR_TRANSPORT_FAILURE"
     elif row["dropped"]:
         require(row["status"]=="FAIL" and child_state=="FAIL","false pass with dropped iterations")
         state="DROPPED_OFFERS"

@@ -17,6 +17,9 @@ const restoredWrites = new Counter('restored_writes');
 const restoreFailures = new Counter('restore_failures');
 const valid = new Counter('valid_records');
 const invalid = new Counter('invalid_records');
+// Disjoint sanitized failure buckets. Never log response bodies, headers or URLs.
+const failures = Object.fromEntries(['semantic_mismatch','transport_timeout','transport_other',
+  'http_429','http_5xx','http_other'].map(k=>[k,new Counter('failure_'+k)]));
 const within = new Counter('within_slo');
 const scenarioStart = new Gauge('scenario_start_ms');
 const latency = new Trend('valid_latency', true);
@@ -129,6 +132,13 @@ export default function () {
   }
   valid.add(ok?1:0);
   invalid.add(ok?0:1);
+  if(!ok) {
+    const status=response.status;
+    const kind=status===200?'semantic_mismatch':
+      status===0?(response.error_code===1050?'transport_timeout':'transport_other'):
+      status===429?'http_429':status>=500&&status<=599?'http_5xx':'http_other';
+    failures[kind].add(1);
+  }
   within.add(ok&&response.timings.duration<=plan.slo_ms?1:0);
   if(ok) latency.add(response.timings.duration);
 }
@@ -155,6 +165,7 @@ export function handleSummary(data) {
     scenario_start_ms:data.metrics.scenario_start_ms?.values?.value ?? null,
     valid:count('valid_records'),invalid:count('invalid_records'),dropped:count('dropped_iterations'),
     within_slo:count('within_slo'),iterations:count('iterations'),
+    failure_counts:Object.fromEntries(Object.keys(failures).map(k=>[k,count('failure_'+k)])),
     ...(mode==='mixed'?{write_attempts:count('write_attempts'),valid_writes:count('valid_writes'),persisted_writes:count('persisted_writes'),restored_writes:count('restored_writes'),restore_failures:count('restore_failures')}:{}),
     latency_ms:data.metrics.valid_latency?.values ?? null
   },null,2) };

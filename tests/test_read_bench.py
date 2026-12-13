@@ -43,6 +43,21 @@ class ReadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate_summary(bad,10,10)
 
+    def test_failure_classification_exact_and_legacy(self):
+        summary={"valid":90,"invalid":5,"dropped":5,"within_slo":80,"iterations":95,
+                 "latency_ms":{"count":90,"p(50)":10,"p(95)":20,"p(99)":30}}
+        self.assertNotIn("failure_counts",r.validate_summary(summary,10,10))
+        with self.assertRaises(ValueError):
+            r.validate_failures(summary,required=True)
+        counts=dict.fromkeys(r.FAILURE_KEYS,0)
+        counts.update(semantic_mismatch=1,transport_timeout=3,http_5xx=1)
+        summary["failure_counts"]=counts
+        self.assertEqual(r.validate_summary(summary,10,10)["failure_counts"],counts)
+        for bad in (dict(counts,http_other=1),dict(counts,semantic_mismatch=True),
+                    dict(counts,unknown=0),{k:v for k,v in counts.items() if k!="http_429"},None):
+            with self.assertRaises(ValueError):
+                r.validate_summary(dict(summary,failure_counts=bad),10,10)
+
     def test_missing_credentials(self):
         with patch.dict("os.environ",{"BENCH_USER_TOKEN":"synthetic"},clear=True):
             self.assertEqual(r.credentials("ruxbase"),{"BENCH_USER_TOKEN":"synthetic"})

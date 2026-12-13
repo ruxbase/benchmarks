@@ -170,6 +170,21 @@ def credentials(platform):
     return values
 
 
+FAILURE_KEYS=("semantic_mismatch","transport_timeout","transport_other","http_429","http_5xx","http_other")
+
+
+def validate_failures(summary, *, required=False):
+    if "failure_counts" not in summary:
+        if required:
+            raise ValueError("missing failure classification")
+        return None  # Historical receipts cannot be retroactively classified.
+    counts=summary["failure_counts"]
+    if not isinstance(counts,dict) or set(counts)!=set(FAILURE_KEYS) or any(
+            type(v) is not int or v<0 for v in counts.values()) or sum(counts.values())!=summary["invalid"]:
+        raise ValueError("failure classification accounting mismatch")
+    return dict(counts)
+
+
 def validate_summary(summary, rate, seconds):
     keys=("valid","invalid","dropped","within_slo","iterations")
     if any(type(summary.get(k)) is not int or summary[k]<0 for k in keys):
@@ -197,7 +212,9 @@ def validate_summary(summary, rate, seconds):
             raise ValueError("invalid percentile order")
     elif latency is not None:
         raise ValueError("latency without successful samples")
-    return {"valid_ops_per_second":summary["valid"]/seconds,
+    failures=validate_failures(summary)
+    return {**({"failure_counts":failures} if failures is not None else {}),
+             "valid_ops_per_second":summary["valid"]/seconds,
             "slo_goodput_per_second":summary["within_slo"]/seconds,
             "error_fraction":(summary["invalid"]+summary["dropped"])/observed,
             "nominal_offers":nominal,"observed_offers":observed,"terminal_tick_delta":observed-nominal,
@@ -261,6 +278,7 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
                 if type(start_ms) is not int or start_ms<=0:
                     raise ValueError("missing scenario start timestamp")
                 trial["measurement_window"]={"start_unix_ms":start_ms,"end_unix_ms":start_ms+seconds*1000,"kind":"k6_nominal_arrival_window"}
+                validate_failures(raw,required=True)
                 trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
                 if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"

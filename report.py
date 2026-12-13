@@ -61,7 +61,11 @@ def extract(path):
         row=dict(platform=r["platform"],mode=mode,status=t["status"],rate=rate,seconds=seconds,trial=i,receipt_sha256=digest)
         if "counts" in t:
             summary=dict(t["counts"],latency_ms=t["latency_ms"])
+            if "failure_counts" in t:
+                summary["failure_counts"]=t["failure_counts"]
             result=validate_summary(summary,rate,seconds)
+            if "failure_counts" in result:
+                row["failure_counts"]=result["failure_counts"]
             if mode=="mixed":
                 summary.update(t["mutation_counts"])
                 result=validate_mode(summary,result,mode,{"write_percent":group["write_percent"]})
