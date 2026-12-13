@@ -182,6 +182,10 @@ def run(binary,out,archive):
         import query_pages
         result["pagination"]={}
         query_pages.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,tokens,result["pagination"])
+        stage="ordinary logical relationship traversal"
+        import query_relations
+        result["relations"]={}
+        query_relations.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,tokens,result["relations"])
         stage="private auth mapping API absence"
         status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
         result["private_auth_map_http_status"]=status

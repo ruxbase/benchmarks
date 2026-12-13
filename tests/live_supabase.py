@@ -176,6 +176,11 @@ def run(source,out):
         result["pagination"]={}
         query_pages.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,tokens,result["pagination"],
                         anon_key=values["ANON_KEY"],direct_rest=True)
+        stage="ordinary logical relationship traversal"
+        import query_relations
+        result["relations"]={}
+        query_relations.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,tokens,result["relations"],
+                            anon_key=values["ANON_KEY"],direct_rest=True)
         stage="owner mutation and restoration"
         a,b=posts[:2]
         status,body=request(REST_PORT,"PATCH",point(b),tokens[0],{"title":"Forbidden"},"return=representation")

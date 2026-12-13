@@ -348,6 +348,9 @@ def run(deployment,seed_dir,out,confirmed):
             import query_pages
             result["pagination"]={}
             query_pages.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["pagination"])
+            import query_relations
+            result["relations"]={}
+            query_relations.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["relations"])
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])

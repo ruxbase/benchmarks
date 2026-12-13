@@ -325,6 +325,13 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             receipt["pagination"]={}
             query_pages.run("appwrite",f"http://127.0.0.1:{client.port}",manifest,
                             [ordinary_tokens[0],ordinary_tokens[2]],receipt["pagination"],appwrite_project=client.project)
+        if pagination:
+            stage="ordinary logical relationship traversal"
+            import query_relations
+            check(client.deadline-time.monotonic()>90,"insufficient setup deadline for relations")
+            receipt["relations"]={}
+            query_relations.run("appwrite",f"http://127.0.0.1:{client.port}",manifest,
+                                [ordinary_tokens[0],ordinary_tokens[2]],receipt["relations"],appwrite_project=client.project)
         if auth_concurrency:
             stage="bounded ordinary authentication concurrency"
             import auth_load
