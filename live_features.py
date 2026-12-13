@@ -11,6 +11,7 @@ import queue
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -174,7 +175,7 @@ class Subscriber:
             event, data = read_frame(self.response)
             require(event == "PB_CONNECT" and isinstance(data.get("clientId"), str) and data["clientId"], "missing SSE connect acknowledgement")
             status, _ = client.request("POST", "/api/realtime", token, {"clientId": data["clientId"], "subscriptions":["bench_posts/*"]})
-            require(status == 204, "SSE subscription rejected")
+            require(status == 204, f"SSE subscription rejected (HTTP {status})")
             self.thread = threading.Thread(target=self.read, daemon=True)
             self.thread.start()
         except BaseException:
@@ -268,6 +269,56 @@ def realtime(port,client,a,b,manifest):
     return result
 
 
+
+def provision_native_memberships(deployment):
+    """Provision only the two synthetic IAM memberships on the receipt-bound CI DB.
+
+    Schema mirrors pinned core/principal.go EnsureIAMSystemTables. No change
+    to serving rules, role grants, RLS, or engine source.
+    """
+    seed.deployment_origin(deployment)
+    project=json.loads((Path(deployment)/"receipt.json").read_text())["project"]
+    ids=subprocess.run(["docker","--host","unix:///var/run/docker.sock","ps","--filter",
+                        "label=com.docker.compose.project="+project,"--filter",
+                        "label=com.docker.compose.service=postgres","--format","{{.ID}}"],
+                       capture_output=True,text=True,check=True,timeout=10).stdout.splitlines()
+    require(len(ids)==1 and re.fullmatch(r"[a-f0-9]{12,64}",ids[0]),"native IAM database identity mismatch")
+    sql="""BEGIN;
+SET LOCAL statement_timeout='5s';
+CREATE TABLE IF NOT EXISTS _tenants (
+ id VARCHAR(15) PRIMARY KEY, name VARCHAR(255) NOT NULL, slug VARCHAR(255) NOT NULL UNIQUE,
+ status VARCHAR(32) NOT NULL DEFAULT 'active', created TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated TIMESTAMPTZ NOT NULL DEFAULT NOW());
+CREATE INDEX IF NOT EXISTS idx__tenants_status ON _tenants(status);
+CREATE INDEX IF NOT EXISTS idx__tenants_slug ON _tenants(slug);
+CREATE TABLE IF NOT EXISTS _tenant_memberships (
+ id VARCHAR(15) PRIMARY KEY, tenant_id VARCHAR(15) NOT NULL REFERENCES _tenants(id) ON DELETE CASCADE,
+ user_id VARCHAR(15) NOT NULL, role VARCHAR(64) NOT NULL DEFAULT 'member',
+ status VARCHAR(32) NOT NULL DEFAULT 'active', created TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated TIMESTAMPTZ NOT NULL DEFAULT NOW(), CONSTRAINT uq_tenant_user UNIQUE(tenant_id,user_id));
+CREATE INDEX IF NOT EXISTS idx__tenant_memberships_user ON _tenant_memberships(user_id);
+CREATE INDEX IF NOT EXISTS idx__tenant_memberships_tenant ON _tenant_memberships(tenant_id);
+CREATE INDEX IF NOT EXISTS idx__tenant_memberships_status ON _tenant_memberships(status);
+DO $ BEGIN
+ IF (SELECT count(*) FROM bench_users WHERE (id='u00000000000000' AND tenant_id='t00000000000000') OR (id='u00000000000002' AND tenant_id='t00000000000001'))<>2
+ THEN RAISE EXCEPTION 'canonical users missing'; END IF;
+END $;
+INSERT INTO _tenants(id,name,slug,status) VALUES
+ ('t00000000000000','Benchmark tenant A','bench-native-a','active'),
+ ('t00000000000001','Benchmark tenant B','bench-native-b','active');
+INSERT INTO _tenant_memberships(id,tenant_id,user_id,role,status) VALUES
+ ('m00000000000000','t00000000000000','u00000000000000','member','active'),
+ ('m00000000000001','t00000000000001','u00000000000002','member','active');
+COMMIT;
+"""
+    # No upsert or overwrite. Password stays inside the disposable container.
+    p=subprocess.run(["docker","--host","unix:///var/run/docker.sock","exec","-i",ids[0],
+                      "psql","-X","-q","-v","ON_ERROR_STOP=1","-U","bench_owner","-d","ruxbase"],
+                     input=sql,text=True,capture_output=True,timeout=15,check=False)
+    require(p.returncode==0,"native IAM fixture transaction failed")
+    return {"tenants":2,"ordinary_memberships":2,"mode":"disposable_sql_fixture"}
+
+
 def run(deployment,seed_dir,out,confirmed):
     require(confirmed,"disposable confirmation required")
     port=seed.deployment_origin(deployment)
@@ -288,8 +339,15 @@ def run(deployment,seed_dir,out,confirmed):
             entry=credentials[uid]
             tokens.append(seed.auth(client,"bench_users",entry["email"],entry["password"],uid))
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
+        result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])
         result["status"]="DIAGNOSTIC_PASS"
+    except seed.SeedError as exc:
+        result["failure_reason"]=str(exc)
+        raise
+    except Exception as exc:
+        result["failure_reason"]=type(exc).__name__
+        raise
     finally:
         Path(out).write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
     return result
@@ -306,7 +364,7 @@ def main():
         result=run(a.deployment,a.seed,a.out,a.confirm_disposable)
         print(json.dumps({k:v for k,v in result.items() if k!="fixture"},indent=2))
         return 0
-    except (seed.SeedError,ValueError,OSError,KeyError,TypeError,AttributeError,EOFError,http.client.HTTPException):
+    except (seed.SeedError,ValueError,OSError,KeyError,TypeError,AttributeError,EOFError,http.client.HTTPException,subprocess.SubprocessError):
         print("Live feature diagnostic failed; inspect sanitized receipt. No secrets emitted.",file=sys.stderr)
         return 2
 

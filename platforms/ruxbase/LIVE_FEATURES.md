@@ -7,3 +7,7 @@ This extension of the existing live-seed CI runs only against its receipt-bound 
 - CI unit tests cover parser/accounting and protected multipart schema. The live feature step has an external 90-second deadline and uses the same 10-minute whole-job setup ceiling. Partial receipt retained without secrets. If a diagnostic fails, discard the ephemeral project and inspect evidence; do not continue ranked testing.
 
 Only the Ruxbase adapter is exercised. Comparable Supabase/Appwrite/TrailBase realtime/storage/CRUD semantics and full workload load generators remain pending. Never publish these diagnostic numbers as a competitive benchmark.
+
+## Native IAM fixture correction
+
+Initial live run 49091277827 passed CRUD and protected storage, but SSE failed before an SSE receipt was produced. Source inspection of pinned `apis/realtime_broadcast_presence.go` and `apis/realtime.go` shows authenticated subscription binding requires active native membership when the auth record has tenant_id. The canonical bench_tenants table alone does not provide it. The diagnostic now provisions two new active native tenants and their two ordinary member identities in one transaction on the already receipt-bound disposable database, using the schema of pinned `core/principal.go` EnsureIAMSystemTables. No privilege change, bypass, upsert, or engine edit; collision fails closed. Actual causality and successful delivery require a new live run. Failure receipts now include the fixed assertion message or exception class, never response bodies or tokens.
