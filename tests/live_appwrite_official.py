@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import stat
 import subprocess
 import sys
@@ -79,9 +80,35 @@ def prepare_generated_files(folder):
     return {"files_verified":len(paths),"ownership_transfers":len(foreign),"env_mode":"0600"}
 
 
+# All four Traefik publications in the pinned upstream docker-compose.yml.
+GATEWAY_PORTS={("traefik","18080","80"),("traefik","18443","443"),
+               ("traefik","18883","8883"),("traefik","18084","8084")}
+MQTT_ENV={"_APP_MQTT_PORT":"127.0.0.1:18883",
+          "_APP_MQTT_WSS_PORT":"127.0.0.1:18084"}
+
+
+def bind_mqtt_loopback(folder):
+    """Keep the complete official topology, restricting only host publications."""
+    env=Path(folder)/".env"
+    info=env.lstat()
+    check(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.getuid()
+          and stat.S_IMODE(info.st_mode)==0o600,"private installer env required")
+    raw=env.read_text()
+    for name,value in MQTT_ENV.items():
+        pattern=r"(?m)^"+re.escape(name)+r"=.*$"
+        count=len(re.findall(pattern,raw))
+        check(count<=1,"duplicate MQTT port setting")
+        if count:
+            raw=re.sub(pattern,lambda _:name+"="+value,raw)
+        else:
+            raw=raw.rstrip("\n")+"\n"+name+"="+value+"\n"
+    env.write_text(raw)
+    return {"mqtt_tls":"127.0.0.1:18883","mqtt_wss":"127.0.0.1:18084"}
+
+
 COMPOSE_CHECKS=("official service inventory absent","official image tag mismatch",
                 "unexpected DB adapter","nonproduction configuration refused",
-                "host networking refused","non-loopback published port","expected gateway ports absent")
+                "host networking refused","non-loopback published port","unexpected gateway port inventory")
 
 
 def compose_checks(model):
@@ -95,7 +122,7 @@ def compose_checks(model):
     loopback=True
     for name,service in services.items():
         for p in service.get("ports",[]):
-            if not isinstance(p,dict) or p.get("host_ip")!="127.0.0.1":
+            if not isinstance(p,dict) or p.get("host_ip")!="127.0.0.1" or p.get("protocol","tcp")!="tcp":
                 loopback=False
                 continue
             ports.append((name,str(p.get("published")),str(p.get("target"))))
@@ -103,7 +130,7 @@ def compose_checks(model):
         True,app.get("image")==IMAGE,env.get("_APP_DB_ADAPTER")=="postgresql",
         env.get("_APP_ENV")=="production",
         all(s.get("network_mode")!="host" for s in services.values()),loopback,
-        ("traefik","18080","80") in ports and ("traefik","18443","443") in ports)))
+        set(ports)==GATEWAY_PORTS and len(ports)==len(GATEWAY_PORTS))))
 
 
 def validate_compose(model):
@@ -161,6 +188,8 @@ def run(out):
         cmd(installer_args(folder),timeout=110)
         stage="prepare private installer outputs"
         result["generated_files"]=prepare_generated_files(folder)
+        stage="restrict MQTT host publications"
+        result["mqtt_bindings"]=bind_mqtt_loopback(folder)
         stage="validate official generated compose"
         compose=DOCKER+["compose","-p",PROJECT,"--env-file",str(folder/".env"),"-f",str(folder/"docker-compose.yml")]
         model=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
@@ -199,7 +228,7 @@ def run(out):
         result["failure_class"]=type(e).__name__
         if isinstance(e,OSError):
             result["failure_errno"]=e.errno
-        if type(e) is ValueError and str(e) in (*COMPOSE_CHECKS,"private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed","official API readiness deadline exceeded"):
+        if type(e) is ValueError and str(e) in (*COMPOSE_CHECKS,"private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed","private installer env required","duplicate MQTT port setting","official API readiness deadline exceeded"):
             result["failure_reason"]=str(e)
         # Only fixed assertions/status, never raw process output or API bodies.
         if type(e) is ValueError and str(e).startswith(("command failed: docker","command failed: sudo","GET request failed","POST request failed","PATCH request failed")):

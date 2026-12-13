@@ -12,7 +12,9 @@ class OfficialTests(unittest.TestCase):
     def model(self):
         return {"services":{"appwrite":{"image":a.IMAGE,"environment":{"_APP_ENV":"production","_APP_DB_ADAPTER":"postgresql"}},
                 "traefik":{"image":"traefik:test","ports":[{"host_ip":"127.0.0.1","published":"18080","target":80},
-                {"host_ip":"127.0.0.1","published":"18443","target":443}]},
+                {"host_ip":"127.0.0.1","published":"18443","target":443},
+                {"host_ip":"127.0.0.1","published":"18883","target":8883},
+                {"host_ip":"127.0.0.1","published":"18084","target":8084}]},
                 "worker":{"image":a.IMAGE}}}
 
     def test_installer_flags(self):
@@ -43,6 +45,35 @@ class OfficialTests(unittest.TestCase):
             if mutation=="external": m["services"]["traefik"]["ports"][0]["host_ip"]="0.0.0.0"
             if mutation=="wrong_image": m["services"]["appwrite"]["image"]="appwrite/appwrite:latest"
             if mutation=="host": m["services"]["worker"]["network_mode"]="host"
+            with self.subTest(mutation=mutation),self.assertRaises(ValueError):
+                a.validate_compose(m)
+
+    def test_mqtt_binding_preserves_other_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            env=folder/".env"
+            env.write_text("KEEP=synthetic\n_APP_MQTT_PORT=8883\n")
+            env.chmod(0o600)
+            a.bind_mqtt_loopback(folder)
+            self.assertEqual(env.read_text(),"KEEP=synthetic\n_APP_MQTT_PORT=127.0.0.1:18883\n_APP_MQTT_WSS_PORT=127.0.0.1:18084\n")
+            self.assertEqual(stat.S_IMODE(env.stat().st_mode),0o600)
+            original=env.read_text()
+            a.bind_mqtt_loopback(folder)
+            self.assertEqual(env.read_text(),original)
+            env.write_text(original+"_APP_MQTT_PORT=8883\n")
+            with self.assertRaisesRegex(ValueError,"duplicate MQTT port setting"):
+                a.bind_mqtt_loopback(folder)
+            self.assertEqual(env.read_text(),original+"_APP_MQTT_PORT=8883\n")
+
+    def test_all_four_gateway_ports_required_and_no_extras(self):
+        for mutation in ("mqtt_public","missing","duplicate","extra","udp"):
+            m=self.model()
+            ports=m["services"]["traefik"]["ports"]
+            if mutation=="mqtt_public": ports[2].pop("host_ip")
+            if mutation=="missing": ports.pop()
+            if mutation=="duplicate": ports.append(dict(ports[0]))
+            if mutation=="extra": ports.append({"host_ip":"127.0.0.1","published":"12345","target":12345})
+            if mutation=="udp": ports[2]["protocol"]="udp"
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):
                 a.validate_compose(m)
 
