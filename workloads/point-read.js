@@ -44,6 +44,8 @@ function normalizeRow(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   if (plan.platform === 'appwrite') return {...row,id:row.$id};
   if (plan.platform === 'trailbase') {
+    if (typeof row.logical_id !== 'string' || !/^p[0-9a-f]{14}$/.test(row.logical_id) ||
+        !Number.isSafeInteger(row.id) || row.id!==parseInt(row.logical_id.slice(1),16)+1) return null;
     if (row.published !== 0 && row.published !== 1 && typeof row.published !== 'boolean') return null;
     return {...row,id:row.logical_id,published:row.published===1||row.published===true};
   }
@@ -79,6 +81,13 @@ function patch(item, title) {
   if(plan.platform==='supabase') headers.Prefer='return=representation';
   return http.patch(plan.origin+item.path,JSON.stringify({title}),{headers,redirects:0,timeout:'3s',tags:{name:'owner_update'}});
 }
+function updateAcknowledged(response, expected) {
+  // TrailBase's native PATCH returns HTTP 200 and no representation.
+  // This is only provisional acknowledgement until teardown independently reads
+  // the exact updated row. Do not claim a full-record response or rank latency.
+  if (plan.platform === 'trailbase') return response.status===200 && response.body==='';
+  return matches(response,expected);
+}
 function denied(response) {
   if ([401,403,404].includes(response.status)) return true;
   if (plan.platform === 'supabase' && response.status===200) {
@@ -110,7 +119,7 @@ export default function () {
     writeAttempts.add(1);
     if(!w) fail('unexpected write index');
     response=patch(w,w.updated.title);
-    ok=matches(response,w.updated);
+    ok=updateAcknowledged(response,w.updated);
     validWrites.add(ok?1:0);
   } else {
     const pool=mode==='mixed'?reads:records;
@@ -130,10 +139,11 @@ export function teardown() {
     const result=get(w,authenticated);
     if(matches(result,w.updated)) {
       persisted++;
-      if(matches(patch(w,w.expected.title),w.expected)&&matches(get(w,authenticated),w.expected)) restored++;
+      if(updateAcknowledged(patch(w,w.expected.title),w.expected)&&matches(get(w,authenticated),w.expected)) restored++;
       else failures++;
     } else if(!matches(result,w.expected)) failures++;
   }
+  if (!denied(get(plan.foreign,authenticated)) || !denied(get(records[0],anonymous))) failures++;
   persistedWrites.add(persisted);
   restoredWrites.add(restored);
   restoreFailures.add(failures);

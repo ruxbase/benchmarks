@@ -20,7 +20,14 @@ jobs:
           sparse-checkout: docker
           path: supabase-source
           persist-credentials: false
-      - name: Live native Auth, RLS and PostgREST verification
+      - name: Prepare local Realtime tenant hostname on ephemeral runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          printf '127.0.0.1 realtime-dev.localhost\n' | sudo tee -a /etc/hosts >/dev/null
+          test "$(getent ahostsv4 realtime-dev.localhost | awk '{print $1}' | sort -u)" = 127.0.0.1
+          node -e 'if (+process.versions.node.split(".")[0] < 22 || typeof WebSocket !== "function") process.exit(1)'
+      - name: Live native Auth, RLS, PostgREST and Realtime verification
         run: timeout 540s python3 tests/live_supabase.py --source "$GITHUB_WORKSPACE/supabase-source" --out "$RUNNER_TEMP/supabase-live" --confirm-disposable
       - name: Print sanitized receipt
         if: always()

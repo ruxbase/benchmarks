@@ -119,7 +119,7 @@ def trailbase_export(directory, manifest, mapping):
             predicate,update=trailbase_rules(table)
             out.write(f'record_apis {{\n name: "bench_{table}"\n table_name: "bench_{table}"\n acl_authenticated: READ\n read_access_rule: "{predicate}"\n')
             if update is not None:
-                out.write(f' acl_authenticated: UPDATE\n update_access_rule: "{update}"\n')
+                out.write(f' acl_authenticated: UPDATE\n update_access_rule: "{update}"\n enable_subscriptions: true\n')
             out.write("}\n")
 
 
