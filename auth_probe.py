@@ -112,13 +112,11 @@ def competitor_probe(platform,origin,expected_user,own,foreign,password,project)
             trailbase_identity(token,expected_user["email"])
             token_ready_ms=(time.monotonic()-start)*1000
             auth=dict(headers,Authorization="Bearer "+token)
-            own_path=own["path"].removeprefix("/rest/v1") if supabase_auth_origin else own["path"]
-        foreign_path=plan["foreign"]["path"].removeprefix("/rest/v1") if supabase_auth_origin else plan["foreign"]["path"]
-        status,row,read_ms=request(origin,"GET",own_path,auth)
+            status,row,read_ms=request(origin,"GET",own["path"],auth)
             check(status==200 and matching(platform,row,own["expected"]),"authorized read failed")
             status,_,_=request(origin,"GET",foreign["path"],auth)
             check(status in (401,403,404),"cross-tenant read not denied")
-            status,_,_=request(origin,"GET",own_path,headers)
+            status,_,_=request(origin,"GET",own["path"],headers)
             check(status in (401,403,404),"anonymous read not denied")
         finally:
             if refresh is not None:
@@ -164,15 +162,17 @@ def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,app
     token=result.get("access_token" if platform=="supabase" else "token")
     check(isinstance(token,str) and 1<=len(token)<=8192 and not re.search(r"[\r\n]",token),"invalid login token")
     auth=dict(headers,Authorization=("Bearer " if platform=="supabase" else "")+token)
+    own_path=own["path"].removeprefix("/rest/v1") if supabase_auth_origin else own["path"]
+    foreign_path=plan["foreign"]["path"].removeprefix("/rest/v1") if supabase_auth_origin else plan["foreign"]["path"]
     try:
         check(isinstance(identity,dict) and identity.get("email")==email,"login identity mismatch")
         if platform=="ruxbase":
             check(identity.get("id")==expected_user["id"] and identity.get("collectionName")=="bench_users","ordinary identity mismatch")
-        status,row,read_ms=request(origin,"GET",own["path"],auth)
+        status,row,read_ms=request(origin,"GET",own_path,auth)
         check(status==200 and matching(platform,row,own["expected"]),"authorized read failed")
         status,row,_=request(origin,"GET",foreign_path,auth)
         check(status in (401,403,404) or (platform=="supabase" and status==200 and row==[]),"cross-tenant read not denied")
-        status,row,_=request(origin,"GET",own["path"],headers)
+        status,row,_=request(origin,"GET",own_path,headers)
         check(status in (401,403,404) or (platform=="supabase" and status==200 and row==[]),"anonymous read not denied")
     finally:
         if platform=="supabase":
