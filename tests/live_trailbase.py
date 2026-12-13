@@ -72,6 +72,7 @@ def run(binary,out,archive):
         # Same CI-only canonical 4000-post fixture as Ruxbase and Supabase.
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
             manifest=dataset.generate(out/"fixture")
+        result["fixture"]=manifest
         users=fixtures.canonical_users(manifest)
         mapping={u["id"]:uuid.uuid4().hex for u in users}
         passwords={u["id"]:secrets.token_urlsafe(24) for u in users}
