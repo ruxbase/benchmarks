@@ -111,11 +111,10 @@ def run(binary,out):
         entries=[]
         for table in dataset.TABLES:
             if table=="users":
-                pred="_ROW_.auth_id = _USER_.id"
-            else:
-                col="logical_id" if table=="tenants" else "tenant_id"
-                pred=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
-            entries.append('{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: [READ] read_access_rule: '+json.dumps(pred)+(' excluded_columns: ["auth_id"]' if table=="users" else '')+' }')
+                continue
+            col="logical_id" if table=="tenants" else "tenant_id"
+            pred=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+            entries.append('{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: [READ] read_access_rule: '+json.dumps(pred)+' }')
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
         server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
@@ -158,7 +157,9 @@ def run(binary,out):
                 queries+=1
         status,_=request("GET","/api/records/v1/bench_posts/1")
         require(status in (401,403,404),"anonymous read not denied")
-        result.update(status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
+        status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
+        require(status in (401,403,404),"private auth map API exposed")
+        result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
         result["failed_stage"]=stage

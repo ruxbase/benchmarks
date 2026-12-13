@@ -97,14 +97,12 @@ def trailbase_export(directory, manifest, mapping):
     with private_file(directory / "record-apis.textproto") as out:
         out.write("# Merge these read-only entries into the fresh stack's actual config; not a complete config.\n")
         for table in TABLES:
+            # Keep the private auth mapping table off the Record API entirely.
             if table == "users":
-                predicate = "_ROW_.auth_id = _USER_.id"
-            else:
-                col = "logical_id" if table == "tenants" else "tenant_id"
-                predicate = f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+                continue
+            col = "logical_id" if table == "tenants" else "tenant_id"
+            predicate = f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
             out.write(f'record_apis {{\n name: "bench_{table}"\n table_name: "bench_{table}"\n acl_authenticated: READ\n read_access_rule: "{predicate}"\n')
-            if table == "users":
-                out.write(' excluded_columns: "auth_id"\n')
             out.write("}\n")
 
 

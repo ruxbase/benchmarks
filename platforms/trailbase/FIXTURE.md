@@ -12,3 +12,7 @@ References: https://trailbase.io/documentation/apis_record/ and pinned crates/co
 ## Actual release diagnostic
 
 Live TrailBase CI downloads the pinned v0.37.5 official Linux release archive and verifies its SHA-256 against GitHub release asset metadata. A fresh depot is initialized using the native migration CLI; the private user fixture uses the upstream SQL hash_password function and creates only synthetic non-admin accounts. The 1,100-row fixture is imported and checked in SQLite before starting the actual loopback server. Two ordinary password logins, point reads, ordered queries and cross-tenant/anonymous denials are exercised using the real HTTP API. This is a bounded five-minute CI diagnostic, not a verified Docker topology, a load benchmark, or production readiness. No private files or credentials are published. Candidate live results pending.
+
+### Record API compatibility correction
+
+The pinned crates/core/src/records/validate.rs rejects excluding a NOT NULL column without a DEFAULT. Keep bench_users (the private auth mapping) entirely off the Record API rather than weaken its constraint or expose auth_id. Four read-only Record APIs remain. The canonical user rows are still verified in SQLite; user-profile API parity is pending. The live diagnostic explicitly checks that the mapping API is unavailable. This is a source-backed correction to the startup schema failure; live verification is required.
