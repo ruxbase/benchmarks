@@ -322,8 +322,14 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
         if storage:
             stage="native protected file diagnostic"
             import appwrite_storage
-            receipt["storage"]={}
-            appwrite_storage.probe(client,key,users[0]["id"],ordinary_tokens[0],ordinary_tokens[2],receipt["storage"])
+            import storage_repeat
+            check(client.deadline-time.monotonic()>storage_repeat.CAP+5,"insufficient setup deadline for repeated storage")
+            receipt["repeated_storage"]={}
+            def storage_round(round_receipt,deadline):
+                scoped=Client(client.port,client.project,min(client.deadline,deadline)-time.monotonic())
+                appwrite_storage.probe(scoped,key,users[0]["id"],ordinary_tokens[0],ordinary_tokens[2],round_receipt)
+            storage_repeat.run("appwrite",storage_round,receipt["repeated_storage"])
+            receipt["storage"]=receipt["repeated_storage"]["rounds"][0]["receipt"]
         if pagination:
             stage="ordered tenant pagination"
             import query_pages

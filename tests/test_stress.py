@@ -79,3 +79,30 @@ class StressTests(unittest.TestCase):
                 self.assertEqual(result["topology"],"native_api")
                 with self.assertRaises(ValueError):
                     stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"bad",confirmed=True,stage_runner=stage,topology="direct_rest")
+
+    def test_classified_invalid_never_becomes_capacity_pass(self):
+        import read_bench
+        for kind,expected in (("semantic_mismatch","SEMANTIC_FAILURE"),
+                              ("transport_timeout","HTTP_OR_TRANSPORT_FAILURE"),
+                              ("http_5xx","HTTP_OR_TRANSPORT_FAILURE")):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as tmp:
+                def child(args,deadline,output):
+                    state,code=self.fake("invalid")(args,deadline,output)
+                    folder=Path(args[args.index("--out")+1])
+                    summary=folder/"trial-1.json"
+                    raw=json.loads(summary.read_text())
+                    counts=dict.fromkeys(read_bench.FAILURE_KEYS,0)
+                    counts[kind]=raw["invalid"]
+                    raw["failure_counts"]=counts
+                    summary.write_text(json.dumps(raw))
+                    path=folder/"receipt.json"
+                    receipt=json.loads(path.read_text())
+                    receipt["trials"][0]["failure_counts"]=counts
+                    path.write_text(json.dumps(receipt))
+                    return state,code
+                with patch.object(stress.dataset,"verify",return_value=self.manifest),patch.object(stress.campaign,"child",side_effect=child):
+                    result=stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"out",confirmed=True)
+                self.assertEqual(result["status"],"INCOMPLETE")
+                self.assertEqual([x["state"] for x in result["steps"]],["STEP_PASS",expected,"NOT_RUN"])
+                self.assertEqual(result["steps"][1]["measurement"]["failure_counts"][kind],1)
+                self.assertEqual(result["highest_passing_tested_rate"],10)

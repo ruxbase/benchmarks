@@ -13,7 +13,14 @@ from bench import RANKED
 from read_bench import validate_summary, validate_mode, MIXED_RESPONSE
 
 KINDS={"POINT_READ_DIAGNOSTIC":"read","QUERY_DIAGNOSTIC":"query","MIXED_DIAGNOSTIC":"mixed"}
-COLUMNS=("platform","mode","status","rate","seconds","trial","valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction","receipt_sha256")
+COLUMNS=("platform","mode","status","rate","seconds","trial","valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction","receipt_sha256","failure_counts")
+
+
+def csv_rows(rows):
+    """Serialize structured counters without losing historical missingness."""
+    for row in rows:
+        yield dict(row, failure_counts=json.dumps(row["failure_counts"],sort_keys=True,separators=(",",":"))
+                   if "failure_counts" in row else "")
 
 
 def finite(value):
@@ -61,7 +68,11 @@ def extract(path):
         row=dict(platform=r["platform"],mode=mode,status=t["status"],rate=rate,seconds=seconds,trial=i,receipt_sha256=digest)
         if "counts" in t:
             summary=dict(t["counts"],latency_ms=t["latency_ms"])
+            if "failure_counts" in t:
+                summary["failure_counts"]=t["failure_counts"]
             result=validate_summary(summary,rate,seconds)
+            if "failure_counts" in result:
+                row["failure_counts"]=result["failure_counts"]
             if mode=="mixed":
                 summary.update(t["mutation_counts"])
                 result=validate_mode(summary,result,mode,{"write_percent":group["write_percent"]})
@@ -128,7 +139,7 @@ def main():
         with (out/"trials.csv").open("x",encoding="utf-8",newline="") as f:
             w=csv.DictWriter(f,fieldnames=COLUMNS)
             w.writeheader()
-            w.writerows(result["rows"])
+            w.writerows(csv_rows(result["rows"]))
         print(json.dumps({"status":"DIAGNOSTIC_REPORT_WRITTEN","receipt_count":result["receipt_count"],"ranked_ready":False}))
         return 0
     except (ValueError,OSError,KeyError,TypeError,AttributeError):

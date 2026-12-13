@@ -220,7 +220,7 @@ def run(out):
             dataset.verify(out/"fixture")
         result["fixture"]=manifest
         result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
-        app.seed(app.Client(PORT,PROJECT,720),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True,pagination=True,timed_fixture=out/"fixture")
+        app.seed(app.Client(PORT,PROJECT,840),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True,pagination=True,timed_fixture=out/"fixture")
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
         stage="runtime image identity observation"
         import runtime_inventory
