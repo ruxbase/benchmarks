@@ -283,7 +283,7 @@ def provision_native_memberships(deployment):
                         "label=com.docker.compose.service=postgres","--format","{{.ID}}"],
                        capture_output=True,text=True,check=True,timeout=10).stdout.splitlines()
     require(len(ids)==1 and re.fullmatch(r"[a-f0-9]{12,64}",ids[0]),"native IAM database identity mismatch")
-    sql="""BEGIN;
+    sql="""\n\\set VERBOSITY sqlstate\n\\echo IAM_SCHEMA\nBEGIN;
 SET LOCAL statement_timeout='5s';
 CREATE TABLE IF NOT EXISTS _tenants (
  id VARCHAR(15) PRIMARY KEY, name VARCHAR(255) NOT NULL, slug VARCHAR(255) NOT NULL UNIQUE,
@@ -303,9 +303,11 @@ DO $ BEGIN
  IF (SELECT count(*) FROM bench_users WHERE (id='u00000000000000' AND tenant_id='t00000000000000') OR (id='u00000000000002' AND tenant_id='t00000000000001'))<>2
  THEN RAISE EXCEPTION 'canonical users missing'; END IF;
 END $;
+\\echo IAM_TENANT_INSERT
 INSERT INTO _tenants(id,name,slug,status) VALUES
  ('t00000000000000','Benchmark tenant A','bench-native-a','active'),
  ('t00000000000001','Benchmark tenant B','bench-native-b','active');
+\\echo IAM_MEMBERSHIP_INSERT
 INSERT INTO _tenant_memberships(id,tenant_id,user_id,role,status) VALUES
  ('m00000000000000','t00000000000000','u00000000000000','member','active'),
  ('m00000000000001','t00000000000001','u00000000000002','member','active');
@@ -315,7 +317,10 @@ COMMIT;
     p=subprocess.run(["docker","--host","unix:///var/run/docker.sock","exec","-i",ids[0],
                       "psql","-X","-q","-v","ON_ERROR_STOP=1","-U","bench_owner","-d","ruxbase"],
                      input=sql,text=True,capture_output=True,timeout=15,check=False)
-    require(p.returncode==0,"native IAM fixture transaction failed")
+    if p.returncode!=0:
+        markers=[line for line in p.stdout.splitlines() if line in ("IAM_SCHEMA","IAM_CANONICAL_USERS","IAM_TENANT_INSERT","IAM_MEMBERSHIP_INSERT")]
+        codes=re.findall(r"\b[0-9A-Z]{5}\b",p.stderr)
+        raise seed.SeedError("native IAM fixture transaction failed at "+(markers[-1] if markers else "PSQL_START")+" SQLSTATE="+(codes[-1] if codes else "UNKNOWN"))
     return {"tenants":2,"ordinary_memberships":2,"mode":"disposable_sql_fixture"}
 
 
