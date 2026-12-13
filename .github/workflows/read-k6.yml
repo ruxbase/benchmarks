@@ -1,4 +1,4 @@
-name: k6 point-read protocol diagnostic
+name: k6 point-read query and mixed diagnostics
 on:
   pull_request:
   push:
@@ -22,6 +22,8 @@ jobs:
       - name: Run real k6 against local protocol double
         env:
           BENCH_USER_TOKEN: synthetic-ci-token
+          BENCH_USER_EMAIL: bench000@example.invalid
+          BENCH_USER_PASSWORD: synthetic-ci-password
         run: |
           set -euo pipefail
           python3 dataset.py generate --profile small --seed 42 --out datasets/generated
@@ -33,10 +35,17 @@ jobs:
             sleep 0.1
           done
           port=$(cat "$RUNNER_TEMP/read-port")
-          python3 read_bench.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --rate 10 --seconds 10 --confirm-disposable
+          for mode in read query mixed; do
+            python3 read_bench.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --rate 10 --seconds 10 --mode "$mode" --confirm-disposable
+          done
+          python3 auth_probe.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --confirm-disposable
+          receipts=()
+          for f in results/*-diagnostic-*/receipt.json; do receipts+=(--receipt "$f"); done
+          python3 report.py "${receipts[@]}" --out "$RUNNER_TEMP/diagnostic-report"
+          cat "$RUNNER_TEMP/diagnostic-report/trials.csv"
       - name: Print sanitized diagnostic evidence even on failure
         if: always()
         run: |
-          for f in results/point-read-*/receipt.json results/point-read-*/trial-*.json; do
+          for f in results/*-diagnostic-*/receipt.json results/*-diagnostic-*/trial-*.json; do
             if test -f "$f"; then cat "$f"; fi
           done

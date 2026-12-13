@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 
 import dataset
 from bench import RANKED, ROOT
@@ -67,6 +67,88 @@ def plan(platform, origin, manifest, tenant, rate, seconds):
             "records":rows,"foreign":foreign,"slo_ms":20,"ranked_ready":False}
 
 
+
+def query_path(platform, threshold, limit):
+    if platform == "ruxbase":
+        return "/api/collections/bench_posts/records?" + urlencode({"filter":f"n >= {threshold}","sort":"n,id","page":1,"perPage":limit})
+    if platform == "supabase":
+        return "/rest/v1/bench_posts?" + urlencode({"n":f"gte.{threshold}","order":"n.asc,id.asc","limit":limit,"select":",".join(FIELDS)})
+    if platform == "appwrite":
+        queries=[{"method":"greaterThanEqual","column":"n","values":[threshold]},
+                 {"method":"orderAsc","column":"n"},{"method":"orderAsc","column":"$id"},
+                 {"method":"limit","values":[limit]}]
+        return "/v1/tablesdb/bench/tables/bench_posts/rows?" + urlencode([(f"queries[{i}]",json.dumps(q,separators=(",",":"))) for i,q in enumerate(queries)])
+    if platform == "trailbase":
+        return "/api/records/v1/bench_posts?" + urlencode({"filter[n][$gte]":threshold,"order":"n,logical_id","limit":limit})
+    raise ValueError("unsupported platform")
+
+
+def extend_plan(workload, mode, write_percent=20, owner=0):
+    workload["mode"]=mode
+    if mode=="read":
+        return workload
+    if mode=="query":
+        # Compare full ordered results, without supplying a tenant filter:
+        # the ordinary user's server-side authorization must constrain them.
+        rows=[i["expected"] for i in workload["records"]]
+        queries=[]
+        for threshold in (0,250000,500000,750000):
+            expected=sorted((r for r in rows if r["n"]>=threshold),key=lambda r:(r["n"],r["id"]))[:10]
+            queries.append({"path":query_path(workload["platform"],threshold,10),"expected":expected})
+        if not queries[0]["expected"]:
+            raise ValueError("empty tenant fixture")
+        workload["queries"]=queries
+        workload["slo_ms"]=50
+        return workload
+    if mode!="mixed" or workload["platform"] not in ("ruxbase","supabase"):
+        raise ValueError("mixed diagnostic requires the existing Ruxbase/Supabase owner-update contract")
+    if write_percent not in (5,20,50) or owner not in (0,1):
+        raise ValueError("invalid mix or owner")
+    # Keep the mutation trial bounded and assign a unique row to every possible
+    # write including the extra terminal scheduler tick. Reads use disjoint rows.
+    if workload["rate"] != 10 or workload["seconds"]>15:
+        raise ValueError("mixed diagnostic limited to 10 RPS and 10..15 seconds")
+    max_writes=((workload["rate"]*workload["seconds"]+1)*write_percent)//100
+    owner_id=dataset.record_id("u",workload["tenant"]*2+owner)
+    owned=[i for i in workload["records"] if i["expected"]["author_id"]==owner_id]
+    if max_writes<1 or len(owned)<max_writes:
+        raise ValueError("insufficient distinct owned records for this mix")
+    writes=[]
+    for i,item in enumerate(owned[:max_writes]):
+        original=item["expected"]
+        replacement=dict(original,title=f"Bench mixed update {i:010d}")
+        if replacement["title"]==original["title"]:
+            raise ValueError("mutation must change data")
+        writes.append({"path":item["path"],"expected":original,"updated":replacement})
+    reserved={i["expected"]["id"] for i in writes}
+    workload["reads"]=[i for i in workload["records"] if i["expected"]["id"] not in reserved]
+    if not workload["reads"]:
+        raise ValueError("no disjoint read records")
+    workload["writes"]=writes
+    workload["write_percent"]=write_percent
+    workload["owner"]=owner
+    workload["slo_ms"]=50
+    return workload
+
+
+def validate_mode(summary, result, mode, workload):
+    if mode!="mixed":
+        return result
+    names=("write_attempts","valid_writes","persisted_writes","restored_writes","restore_failures")
+    if any(type(summary.get(k)) is not int or summary[k]<0 for k in names):
+        raise ValueError("missing mutation evidence")
+    counts=result["counts"]
+    expected=counts["iterations"]*workload["write_percent"]//100
+    if summary["write_attempts"]!=expected or summary["valid_writes"]>summary["write_attempts"]:
+        raise ValueError("write accounting mismatch")
+    if summary["valid_writes"]>counts["valid"]:
+        raise ValueError("write successes exceed successes")
+    result["mutation_counts"]={k:summary[k] for k in names}
+    result["mutation_verified"]=(summary["write_attempts"]==summary["valid_writes"]==
+        summary["persisted_writes"]==summary["restored_writes"] and summary["restore_failures"]==0)
+    return result
+
+
 def credentials(platform):
     names = ["BENCH_USER_TOKEN"]
     if platform=="supabase":
@@ -118,11 +200,13 @@ def validate_summary(summary, rate, seconds):
             "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed):
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
-    workload=plan(platform,origin,manifest,tenant,rate,seconds)
+    workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if mode=="mixed" and repeat!=1:
+        raise ValueError("mixed diagnostic requires one repetition; verify restoration before another")
     env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","SYSTEMROOT","TMPDIR","SSL_CERT_FILE","SSL_CERT_DIR")}
     env.update(credentials(platform))
     exe=shutil.which("k6")
@@ -130,12 +214,12 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed):
         raise ValueError("k6 not installed")
     root=ROOT/"results"
     root.mkdir(mode=0o700,exist_ok=True)
-    out=Path(tempfile.mkdtemp(prefix="point-read-",dir=root))
+    out=Path(tempfile.mkdtemp(prefix=mode+"-diagnostic-",dir=root))
     plan_file=out/"plan.json"
     plan_file.write_text(json.dumps(workload,separators=(",",":")))
     env["BENCH_READ_PLAN"]=str(plan_file)
-    receipt={"status":"INCOMPLETE","kind":"POINT_READ_DIAGNOSTIC","ranked_ready":False,
-             "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"repeat":repeat,
+    receipt={"status":"INCOMPLETE","kind":{"read":"POINT_READ_DIAGNOSTIC","query":"QUERY_DIAGNOSTIC","mixed":"MIXED_DIAGNOSTIC"}[mode], "mode":mode,"write_percent":write_percent if mode=="mixed" else None,"slo_ms":workload["slo_ms"],"ranked_ready":False,
+             "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
              "fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
@@ -146,11 +230,12 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed):
         trial={"trial":i+1,"status":"FAIL"}
         try:
             proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
-                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20,check=False)
+                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+(65 if mode=='mixed' else 35),check=False)
             trial["exit_code"]=proc.returncode
             if summary.is_file():
-                trial.update(validate_summary(json.loads(summary.read_text()),rate,seconds))
-                if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0:
+                raw=json.loads(summary.read_text())
+                trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
+                if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"
         except subprocess.TimeoutExpired:
             trial["status"]="TIMEOUT"
@@ -158,6 +243,8 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed):
             trial["status"]="INVALID_EVIDENCE"
         receipt["trials"].append(trial)
         save()
+        if mode=="mixed" and trial["status"]!="DIAGNOSTIC_PASS":
+            break
     receipt["status"]="DIAGNOSTIC_PASS" if all(t["status"]=="DIAGNOSTIC_PASS" for t in receipt["trials"]) else "FAIL"
     save()
     print(f"{receipt['status']}: {out}")
@@ -174,9 +261,12 @@ def main():
     p.add_argument("--seconds",type=int,default=10)
     p.add_argument("--repeat",type=int,default=1)
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--mode",choices=("read","query","mixed"),default="read")
+    p.add_argument("--write-percent",type=int,choices=(5,20,50),default=20)
+    p.add_argument("--owner",type=int,choices=(0,1),default=0)
     a=p.parse_args()
     try:
-        return run(a.platform,a.origin,a.dataset,a.tenant,a.rate,a.seconds,a.repeat,a.confirm_disposable)
+        return run(a.platform,a.origin,a.dataset,a.tenant,a.rate,a.seconds,a.repeat,a.confirm_disposable,a.mode,a.write_percent,a.owner)
     except (ValueError,OSError,TypeError,KeyError):
         print("Point-read diagnostic input/environment failure; no credentials printed.",file=sys.stderr)
         return 2
