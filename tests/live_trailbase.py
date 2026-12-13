@@ -1,0 +1,185 @@
+"""Actual pinned TrailBase binary diagnostic, fresh local depot only."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+import uuid
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import dataset
+import competitor_fixtures as fixtures
+import read_bench
+
+PORT=18400
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def command(binary,depot,*args,timeout=120):
+    p=subprocess.run([str(binary),"--depot",str(depot),*args],
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
+    require(p.returncode==0,"TrailBase CLI command failed: "+args[0])
+
+
+def request(method,path,token=None,body=None):
+    headers={"Content-Type":"application/json","Accept":"application/json"}
+    if token:
+        headers["Authorization"]="Bearer "+token
+    conn=http.client.HTTPConnection("127.0.0.1",PORT,timeout=5)
+    try:
+        conn.request(method,path,body=json.dumps(body).encode() if body is not None else None,headers=headers)
+        response=conn.getresponse()
+        raw=response.read(2*1024*1024+1)
+        require(len(raw)<=2*1024*1024,"oversized response")
+        return response.status,json.loads(raw) if raw and response.status==200 and method!="POST_LOGOUT" else None
+    finally:
+        conn.close()
+
+
+def normalize(row):
+    require(isinstance(row,dict) and row.get("published") in (0,1,False,True),"invalid record")
+    return {k:(row["logical_id"] if k=="id" else bool(row[k]) if k=="published" else row[k]) for k in read_bench.FIELDS}
+
+
+def run(binary,out):
+    out=Path(out).resolve()
+    out.mkdir(mode=0o700,exist_ok=False)
+    depot=out/"depot"
+    result={"kind":"LIVE_TRAILBASE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False,"release":"v0.37.5"}
+    stage="initialize"
+    server=None
+    try:
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+            manifest=dataset.generate(out/"fixture")
+            users=fixtures.canonical_users(manifest)
+            mapping={u["id"]:uuid.uuid4().hex for u in users}
+            passwords={u["id"]:secrets.token_urlsafe(24) for u in users}
+            with fixtures.private_file(out/"map.json") as f:
+                json.dump(mapping,f)
+            fixtures.export("trailbase",out/"fixture",out/"map.json",out/"export",True)
+        command(binary,depot,"migration","apply",timeout=60)
+        stage="create verified native users"
+        # Pinned upstream test fixture uses hash_password() in a migration.
+        # The current schema stores a verified address in email, not a verified flag.
+        migration=depot/"migrations/main/U1799999999__benchmark_users.sql"
+        with fixtures.private_file(migration) as f:
+            for u in users:
+                values=[bytes.fromhex(mapping[u["id"]]),u["email"],u["username"]]
+                f.write("INSERT INTO _user(id,email,username,password_hash,admin) VALUES ("+
+                        ",".join(fixtures.sql_value(v) for v in values)+
+                        ",hash_password("+fixtures.sql_value(passwords[u["id"]])+"),0);\n")
+        command(binary,depot,"migration","apply",timeout=150)
+        # The migration is private synthetic setup; remove its plaintext passwords after apply.
+        migration.unlink()
+        stage="load and verify fixture"
+        dbpath=depot/"data/main.db"
+        require(dbpath.is_file(),"native database missing")
+        db=sqlite3.connect(dbpath)
+        try:
+            db.executescript((out/"export/seed.sql").read_text())
+            db.row_factory=sqlite3.Row
+            counts={}
+            for table in dataset.TABLES:
+                rows=db.execute("SELECT * FROM bench_"+table+" ORDER BY id")
+                n=0
+                for i,want in enumerate(dataset.rows(table,200,42),1):
+                    got=rows.fetchone()
+                    require(got is not None and got["id"]==i and got["logical_id"]==want["id"],"persisted identity mismatch")
+                    require(all(got[k]==v for k,v in want.items() if k!="id"),"persisted field mismatch")
+                    n+=1
+                require(rows.fetchone() is None,"extra persisted records")
+                counts[table]=n
+            result["verified_rows"]=counts
+        finally:
+            db.close()
+        stage="configure and start actual API"
+        config='email {}\nserver { application_name: "Benchmark" site_url: "http://127.0.0.1:18400" }\nauth { user_identifier: REQUIRE_EMAIL }\njobs {}\n'
+        # Use the upstream list representation; no public ACL.
+        entries=[]
+        for table in dataset.TABLES:
+            if table=="users":
+                pred="_ROW_.auth_id = _USER_.id"
+            else:
+                col="logical_id" if table=="tenants" else "tenant_id"
+                pred=f"_ROW_.{col} = (SELECT tenant_id FROM bench_users WHERE auth_id = _USER_.id)"
+            entries.append('{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: [READ] read_access_rule: '+json.dumps(pred)+(' excluded_columns: ["auth_id"]' if table=="users" else '')+' }')
+        (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
+        server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
+                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            require(server.poll() is None,"TrailBase process exited during startup")
+            try:
+                conn=http.client.HTTPConnection("127.0.0.1",PORT,timeout=1)
+                conn.request("GET","/api/records/v1/bench_posts/1")
+                conn.getresponse().read()
+                conn.close()
+                break
+            except OSError:
+                time.sleep(0.25)
+        else:
+            raise ValueError("TrailBase API not ready")
+        stage="ordinary-user login and access probes"
+        tokens=[]
+        for i in (0,2):
+            u=users[i]
+            status,body=request("POST","/api/auth/v1/login",body={"email":u["email"],"password":passwords[u["id"]]})
+            require(status==200 and isinstance(body,dict) and isinstance(body.get("auth_token"),str) and body["auth_token"],"native password login failed")
+            tokens.append(body["auth_token"])
+        rows=list(dataset.rows("posts",200,42))
+        positive=negative=queries=0
+        for tenant,token in enumerate(tokens):
+            own=[r for r in rows if r["tenant_id"]==dataset.record_id("t",tenant)]
+            for r in own:
+                status,body=request("GET",read_bench.record_path("trailbase",r),token)
+                require(status==200 and normalize(body)==r,"point-read mismatch")
+                positive+=1
+            foreign=rows[1-tenant]
+            status,_=request("GET",read_bench.record_path("trailbase",foreign),token)
+            require(status in (401,403,404),"foreign read not denied")
+            negative+=1
+            for threshold in (0,250000,500000,750000):
+                expected=sorted((r for r in own if r["n"]>=threshold),key=lambda r:(r["n"],r["id"]))[:10]
+                status,body=request("GET",read_bench.query_path("trailbase",threshold,10),token)
+                require(status==200 and isinstance(body,dict) and isinstance(body.get("records"),list) and [normalize(r) for r in body["records"]]==expected,"ordered query mismatch")
+                queries+=1
+        status,_=request("GET","/api/records/v1/bench_posts/1")
+        require(status in (401,403,404),"anonymous read not denied")
+        result.update(status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
+                      foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
+    except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
+        result["failed_stage"]=stage
+        result["failure_reason"]=str(e) if type(e) is ValueError and str(e) in (
+            "TrailBase CLI command failed: migration","point-read mismatch","ordered query mismatch",
+            "native password login failed","TrailBase process exited during startup","foreign read not denied",
+            "anonymous read not denied","TrailBase API not ready") else type(e).__name__
+    finally:
+        if server is not None and server.poll() is None:
+            server.terminate()
+            try: server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+        (out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+        print(json.dumps(result,indent=2))
+    return 0 if result["status"]=="DIAGNOSTIC_PASS" else 2
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--binary",required=True)
+    p.add_argument("--out",required=True)
+    p.add_argument("--confirm-disposable",action="store_true")
+    a=p.parse_args()
+    if not a.confirm_disposable:
+        raise SystemExit(2)
+    raise SystemExit(run(Path(a.binary).resolve(strict=True),a.out))

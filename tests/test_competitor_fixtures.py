@@ -48,8 +48,8 @@ class ExportTests(unittest.TestCase):
         c.export("trailbase",self.root/"fixture",path,self.root/"out",True)
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
-        db.execute("CREATE TABLE _user(id BLOB PRIMARY KEY,email TEXT NOT NULL,admin INTEGER,verified INTEGER)")
-        db.executemany("INSERT INTO _user VALUES(?,?,0,1)",[(bytes.fromhex(m[u["id"]]),u["email"]) for u in self.users])
+        db.execute("CREATE TABLE _user(id BLOB PRIMARY KEY,email TEXT,admin INTEGER NOT NULL)")
+        db.executemany("INSERT INTO _user VALUES(?,?,0)",[(bytes.fromhex(m[u["id"]]),u["email"]) for u in self.users])
         db.commit()
         db.executescript((self.root/"out"/"seed.sql").read_text())
         db.row_factory = sqlite3.Row
@@ -76,8 +76,8 @@ class ExportTests(unittest.TestCase):
         c.export("trailbase",self.root/"fixture",path,self.root/"out",True)
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
-        db.execute("CREATE TABLE _user(id BLOB PRIMARY KEY,email TEXT NOT NULL,admin INTEGER,verified INTEGER)")
-        db.executemany("INSERT INTO _user VALUES(?,?,0,1)",[(bytes.fromhex(m[u["id"]]),"wrong@example.invalid") for u in self.users])
+        db.execute("CREATE TABLE _user(id BLOB PRIMARY KEY,email TEXT,admin INTEGER NOT NULL)")
+        db.executemany("INSERT INTO _user VALUES(?,?,0)",[(bytes.fromhex(m[u["id"]]),"wrong@example.invalid") for u in self.users])
         db.commit()
         with self.assertRaises(sqlite3.IntegrityError):
             db.executescript((self.root/"out"/"seed.sql").read_text())
