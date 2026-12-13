@@ -179,13 +179,13 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False):
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False,timed_fixture=None):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
     ordinary_cookies={}
     try:
-        if write_contract or realtime or storage or auth_concurrency or pagination:
+        if write_contract or realtime or storage or auth_concurrency or pagination or timed_fixture is not None:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
@@ -345,6 +345,13 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             auth_load.run("appwrite",f"http://127.0.0.1:{client.port}",manifest,
                           {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
                           receipt["auth_concurrency"],appwrite_project=client.project)
+        if timed_fixture is not None:
+            stage="actual stack timed read and query"
+            import live_timed
+            check(client.deadline-time.monotonic()>125,"insufficient setup deadline for timed read/query")
+            receipt["timed"]={}
+            live_timed.run("appwrite",f"http://127.0.0.1:{client.port}",timed_fixture,manifest,ordinary_tokens[0],
+                           Path(timed_fixture).parent/"timed",receipt["timed"],appwrite_project=client.project)
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage

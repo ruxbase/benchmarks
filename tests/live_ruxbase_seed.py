@@ -40,6 +40,14 @@ def main():
                       json.loads((out/"seed/users.local.json").read_text()),auth)
     finally:
         print(json.dumps({"auth_concurrency":auth},indent=2,allow_nan=False))
+    import live_timed
+    timed={}
+    entry=json.loads((out/"seed/users.local.json").read_text())[dataset.record_id("u",0)]
+    token=seed.auth(seed.Client(port,20),"bench_users",entry["email"],entry["password"],dataset.record_id("u",0))
+    try:
+        live_timed.run("ruxbase",f"http://127.0.0.1:{port}",out/"fixture",manifest,token,out/"timed",timed)
+    finally:
+        print(json.dumps({"timed":timed},indent=2,allow_nan=False))
     print(json.dumps({"status":"LIVE_RUXBASE_DIAGNOSTIC_PASS","rows":1100,"verified_rows":result["verified_rows"],"probes":result["probes"],"ranked_ready":False},indent=2))
     return 0
 

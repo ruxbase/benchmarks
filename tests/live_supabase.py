@@ -227,6 +227,11 @@ def run(source,out):
                       {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
                       result["auth_concurrency"],anon_key=values["ANON_KEY"],
                       supabase_auth_origin=f"http://127.0.0.1:{AUTH_PORT}")
+        stage="actual stack timed read and query"
+        import live_timed
+        result["timed"]={}
+        live_timed.run("supabase",f"http://127.0.0.1:{REST_PORT}",out/"fixture",manifest,tokens[0],
+                       out/"timed",result["timed"],anon_key=values["ANON_KEY"],direct_rest=True)
         stage="independent fixture verification after Realtime and Storage"
         for table in dataset.TABLES:
             cols=[c for c in seed_supabase.COLUMNS[table] if c!="auth_id"]
