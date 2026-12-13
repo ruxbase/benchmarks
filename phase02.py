@@ -39,12 +39,38 @@ def passed(obj,platform=None):
         exact(obj,platform=platform)
 
 
-def rounds(obj,n):
+def rounds(obj,n,*,round_status="PASS"):
     exact(obj,completed_rounds=n)
     need(len(obj["rounds"])==n)
     for i,row in enumerate(obj["rounds"],1):
-        exact(row,round=i,status="PASS")
+        exact(row,round=i,status=round_status)
     return obj["rounds"]
+
+
+def crud_summary(obj,platform):
+    """CRUD rounds are full diagnostic receipts, not wrapper PASS records."""
+    passed(obj,platform)
+    exact(obj,kind="REPEATED_CREATE_READ_DELETE_DIAGNOSTIC",cleanup="PASS",cap_seconds=120)
+    need(finite(obj["elapsed_seconds"]) and obj["elapsed_seconds"]<=120)
+    seen=set()
+    for row in rounds(obj,4,round_status="DIAGNOSTIC_PASS"):
+        passed(row,platform)
+        exact(row,kind="ORDINARY_CREATE_READ_DELETE_DIAGNOSTIC",created=1,read_verified=2,deleted=1,
+              create_denied=4,read_denied=2,delete_denied=3,cleanup="PASS")
+        ident=row["synthetic_record_id"]
+        need(isinstance(ident,str) and re.fullmatch(r"x[0-9a-f]{14}",ident) is not None and ident not in seen)
+        seen.add(ident)
+        checks=row["checks"]
+        expected={"forbidden_create":4,"owner_create":1,"authorized_read":2,
+                  "forbidden_read":2,"forbidden_delete":3,"owner_delete":1}
+        observed={}
+        for check in checks:
+            exact(check,status="PASS")
+            name=check["kind"]
+            need(name in expected)
+            observed[name]=observed.get(name,0)+1
+        need(observed==expected)
+    return {"state":"DIAGNOSTIC_PASS","rounds":4}
 
 
 def finite(v):
@@ -94,12 +120,7 @@ def summary(platform,data):
             exact(a,disposition="NOT_EQUIVALENT",native_crud_enabled=False,cleanup="PASS")
             need(any(x.get("outcome")=="ACCEPTED_PERSISTED" for x in a["probes"].values()))
             return {"state":"NOT_EQUIVALENT"}
-        a=f["repeated_crud"]
-        passed(a,platform)
-        exact(a,cleanup="PASS")
-        for row in rounds(a,4):
-            exact(row,created=1,read_verified=2,deleted=1,create_denied=4,read_denied=2,delete_denied=3,cleanup="PASS")
-        return {"state":"DIAGNOSTIC_PASS","rounds":4}
+        return crud_summary(f["repeated_crud"],platform)
     def b02():
         if platform=="appwrite":
             a=f["write_contract"]
@@ -247,6 +268,7 @@ def combine(root,out):
     entries=[]; complete=True
     for p in SOURCES:
         e=None
+        identity_verified=False
         path=root/("phase02-"+p)/("phase02-"+p+".json")
         try:
             raw=path.read_bytes()
@@ -255,18 +277,20 @@ def combine(root,out):
             need(e["identity"]==expected and e["job_status"]=="success" and jobs[p]["result"]=="success")
             need(set(e["input_sha256"])==set(KEYS[p]))
             for v in e["input_sha256"].values():digest(v)
+            identity_verified=True
             sc=e["scenarios"]
             need(set(sc)==({"B06"} if p=="resources" else set(SCENARIOS)))
             for k,v in sc.items():
                 state=v["state"]
                 allowed=("ENGINE_DIAGNOSTIC_ONLY",) if p=="resources" else ("NOT_MEASURED_NATIVE_STACK",) if k=="B06" else ("NOT_EQUIVALENT",) if p=="appwrite" and k in ("B01","B02") else ("DIAGNOSTIC_PASS","LIMIT_OBSERVED","OBSERVED_AVAILABILITY_FAILURE") if k=="B07" else ("DIAGNOSTIC_PASS",)
                 need(state in allowed)
-            entries.append(dict(e,envelope_sha256=hashlib.sha256(raw).hexdigest()))
+            entries.append(dict(e,admission="ACCEPTED",envelope_sha256=hashlib.sha256(raw).hexdigest()))
         except (OSError,ValueError,KeyError,TypeError,AttributeError):
             complete=False
             # Keep partial envelope for diagnosis without treating it as admitted.
             entries.append({"platform":p,"job_result":jobs[p].get("result"),"state":"INCOMPLETE",
-                            "partial_scenarios":e.get("scenarios",{}) if isinstance(e,dict) and e.get("platform")==p else {}})
+                            "admission":"PARTIAL" if identity_verified else "REJECTED",
+                            "partial_scenarios":e.get("scenarios",{}) if identity_verified else {}})
     result={"schema":1,"kind":"UNIFIED_PHASE02_DIAGNOSTIC_REPORT","identity":expected,"ranked_ready":False,
             "status":"DIAGNOSTIC_EVIDENCE_COMPLETE" if complete else "INCOMPLETE",
             "phase02_owner_review":"REQUIRED","competitive_execution":"NOT_RUN","entries":entries,
@@ -276,12 +300,16 @@ def combine(root,out):
                            "no rankings, saturation extrapolation or production qualification"]}
     (out/"report.json").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
     with (out/"coverage.csv").open("x",newline="") as f:
-        w=csv.writer(f);w.writerow(("platform","scenario","state"))
+        w=csv.writer(f);w.writerow(("platform","scenario","state","admission"))
         for e in entries:
             for k in (("B06",) if e["platform"]=="resources" else SCENARIOS):
-                v=e.get("scenarios",{}).get(k,{})
-                w.writerow((e["platform"],k,v.get("state","INCOMPLETE")))
-    print(json.dumps({"status":result["status"],"ranked_ready":False}))
+                v=e.get("scenarios",e.get("partial_scenarios",{})).get(k,{})
+                w.writerow((e["platform"],k,v.get("state","INCOMPLETE"),e["admission"]))
+    print(json.dumps({"status":result["status"],"ranked_ready":False,
+                      "coverage":{e["platform"]:{"admission":e["admission"],
+                                  "scenarios":{k:v["state"] for k,v in
+                                   e.get("scenarios",e.get("partial_scenarios",{})).items()}}
+                                  for e in entries}},sort_keys=True))
     return 0 if complete else 1
 
 
