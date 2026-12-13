@@ -70,7 +70,9 @@ def normalize(ids,expected,cpu_budget,memory_budget):
                       "cpu_limit":str(count.normalize()) if count is not None else None,"memory_bytes":mem}
     if total_cpu>cpu_budget or total_memory>memory_budget:
         issues.append("STACK_BUDGET_EXCEEDED")
-    return result,issues,{"cpu_limit_sum":str(total_cpu.normalize()),"memory_limit_sum_bytes":total_memory}
+    return result,issues,{"cpu_limit_sum":str(total_cpu.normalize()),"memory_limit_sum_bytes":total_memory,
+                          "cpu_limits_complete":all(e["cpu_limit"] is not None for e in result.values()),
+                          "memory_limits_complete":all(e["memory_bytes"]>0 for e in result.values())}
 
 
 def lock_view(services):
@@ -176,6 +178,17 @@ def capture(project,services,origin,out,cpu_budget,memory_budget,expected_lock=N
     return result
 
 
+def canonical_pinned_reference(ref):
+    """Docker RepoDigests contain repository@digest, never repository:tag@digest."""
+    require(isinstance(ref,str) and re.fullmatch(DIGEST,ref),"invalid pinned reference")
+    name,digest=ref.split("@",1)
+    # A registry port is not a tag: only remove a colon in the final path segment.
+    prefix,sep,leaf=name.rpartition("/")
+    repository=prefix+sep+leaf.split(":",1)[0]
+    require(bool(repository) and not repository.endswith("/"),"invalid pinned repository")
+    return repository+"@"+digest
+
+
 def observe_ci(platform,project,origin,model,out,evidence):
     """Attach an observed (never approved) service lock to a real live CI receipt."""
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
@@ -203,7 +216,7 @@ def observe_ci(platform,project,origin,model,out,evidence):
         resolved=resources.docker(deadline,"image","inspect","--format","{{.Id}}",ref)
         require(actual==ref and resolved==entry["image_id"],"declared image reference differs from running image")
         if "@sha256:" in ref:
-            require(ref in entry["repo_digests"],"requested digest not observed")
+            require(canonical_pinned_reference(ref) in entry["repo_digests"],"requested digest not observed")
     ids=resources.identify(project,deadline)
     require(set(ids)=={e["container_id"] for e in snapshot["services"].values()},"runtime membership changed after capture")
     for name,entry in snapshot["services"].items():
@@ -212,6 +225,9 @@ def observe_ci(platform,project,origin,model,out,evidence):
                 sorted(actual["repo_digests"])==entry["repo_digests"] and
                 isolation(entry["container_id"],deadline)==entry["isolation"],
                 "runtime generation changed after reference verification")
+    # A locally built image can have RepoDigests; that is not a registry or
+    # source-to-image attestation. Keep provenance unresolved explicitly.
+    evidence["local_build_services"]=sorted(name for name,svc in model.items() if svc.get("build"))
     evidence["reference_identity_verified"]=True
     evidence["status"]="OBSERVED_REVIEW_REQUIRED"
     return evidence
