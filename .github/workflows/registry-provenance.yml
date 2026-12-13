@@ -1,0 +1,37 @@
+name: Registry provenance verification
+on:
+  pull_request:
+    paths:
+      - 'registry_provenance.py'
+      - 'tests/test_registry_provenance.py'
+      - 'configs/runtime-observations-phase03.json'
+      - '.github/workflows/registry-provenance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  registry-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Ensure registry inspection tool available
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null; then
+            timeout 90s sudo apt-get update -qq
+            timeout 120s sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          skopeo --version
+      - name: Verify exact registry chains and observed identities
+        run: timeout 450s python3 registry_provenance.py --out "$RUNNER_TEMP/registry-provenance/receipt.json"
+      - name: Upload sanitized receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: registry-provenance-receipt
+          path: ${{ runner.temp }}/registry-provenance/receipt.json
+          if-no-files-found: error
+          retention-days: 14
