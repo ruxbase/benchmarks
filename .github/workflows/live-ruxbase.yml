@@ -1,0 +1,59 @@
+name: Live Ruxbase diagnostic
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-ruxbase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Checkout pinned public Ruxbase source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: AbdullahZaher/ruxbase
+          ref: 45184bc3ee5eb05ea30e58bac8374c1bd958febf
+          path: ruxbase-source
+          persist-credentials: false
+      - name: Prepare and build fresh disposable stack
+        run: |
+          set -euo pipefail
+          python3 deployment.py prepare-ruxbase --checkout "$GITHUB_WORKSPACE/ruxbase-source" --out "$RUNNER_TEMP/rb-deployment" --confirm-disposable
+          cd "$RUNNER_TEMP/rb-deployment"
+          docker compose --env-file .env -f compose.json config --quiet
+          timeout 300s docker compose --env-file .env -f compose.json build app
+          timeout 90s docker compose --env-file .env -f compose.json up -d --wait --wait-timeout 60 postgres
+      - name: Initialize and start API
+        run: |
+          set -euo pipefail
+          password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+          echo "::add-mask::$password"
+          echo "BENCH_ADMIN_EMAIL=benchadmin@example.invalid" >> "$GITHUB_ENV"
+          echo "BENCH_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP/rb-deployment"
+          timeout 60s docker compose --env-file .env -f compose.json run --rm --no-deps app superuser create benchadmin@example.invalid "$password" --dir=/app/ruxbase_data
+          timeout 60s docker compose --env-file .env -f compose.json up -d --no-build app
+          for i in $(seq 1 30); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:18090/api/health >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Real API seed and authorization probes (CI-only 1100 rows)
+        run: |
+          set -euo pipefail
+          timeout 210s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable
+      - name: Print sanitized receipt
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/rb-live/seed/receipt.json"; then cat "$RUNNER_TEMP/rb-live/seed/receipt.json"; fi
+      - name: Stop disposable project
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/rb-deployment/compose.json"; then
+            cd "$RUNNER_TEMP/rb-deployment"
+            timeout 30s docker compose --env-file .env -f compose.json down
+          fi

@@ -20,3 +20,4 @@ jobs:
           python3 dataset.py generate --profile small --seed 42 --out datasets/generated
           python3 dataset.py verify --dir datasets/generated
       - run: python3 deployment.py --help
+      - run: python3 seed_ruxbase.py --help
