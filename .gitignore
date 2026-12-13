@@ -6,3 +6,5 @@ results/
 *.local.json
 
 /datasets/generated*/
+
+/deployments/

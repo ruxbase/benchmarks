@@ -2,12 +2,12 @@
 
 | Stage | State |
 |---|---|
-| 01 Foundation | Merged PR #1; post-merge CI passed on 503f02d38a291ec4b4f4a63583716371754fdbe8 |
-| 02A Engine fixtures and source pins | Implemented deterministic synthetic JSONL generator/verification and proposed exact source lock; CI pending on candidate |
-| 02B Platform adapters | Pending: official disposable deployments, image digests, seeding, ordinary-user access, API contracts |
+| 01 Foundation | Merged PR #1; post-merge CI passed |
+| 02A Engine fixtures and source pins | Merged PR #2; post-merge CI 49087903725 passed on 47e06a69aaae0669f6c0b212277b0e2ad1c94d05 |
+| 02B Platform adapters | Partial: Ruxbase diagnostic Compose preparation and static inventory; source-backed deployment notes for other targets. Live setup, digest resolution, seeding, restricted ordinary-user access and runtime parity pending |
 | 02C Workloads and evidence | Partial: existing read smoke; CRUD/mixed/query/auth/realtime/storage/resource/pgbench/report pending |
-| 03 Validation | Foundation unit CI passed; actual k6 and live platform integration pending |
+| 03 Validation | Offline CI passed on 02A; actual k6 and live platform integration pending |
 | 04 Competitive execution | NOT RUN; dedicated SUT and generator required |
 | 05 Publication | NOT RUN; no performance claims |
 
-Next bounded delivery: pin effective image digests and build disposable deployment/seeding adapters using the verified fixture, starting with Ruxbase and Supabase Self-Hosted. Add Appwrite and TrailBase with equivalent permissions. No long qualification campaigns. Source verification is not runtime verification; the fixture manifest does not prove successful seeding.
+Next bounded delivery: validate the disposable Ruxbase deployment on a real Docker host, implement fixture seeding and user/tenant probes, then complete the official Supabase, Appwrite and TrailBase adapters with runtime pins and matched budgets. No production traffic or long qualification campaigns.
