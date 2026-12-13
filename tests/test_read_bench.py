@@ -58,6 +58,22 @@ class ReadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate_summary(dict(summary,failure_counts=bad),10,10)
 
+    def test_failure_counts_csv_compatibility(self):
+        import csv
+        import io
+        import json
+        import report
+        counts=dict.fromkeys(r.FAILURE_KEYS,0)
+        counts["transport_timeout"]=1
+        out=io.StringIO()
+        writer=csv.DictWriter(out,fieldnames=report.COLUMNS)
+        writer.writeheader()
+        writer.writerows(report.csv_rows([{"platform":"appwrite","failure_counts":counts},
+                                         {"platform":"ruxbase"}]))
+        rows=list(csv.DictReader(io.StringIO(out.getvalue())))
+        self.assertEqual(json.loads(rows[0]["failure_counts"]),counts)
+        self.assertEqual(rows[1]["failure_counts"],"")
+
     def test_missing_credentials(self):
         with patch.dict("os.environ",{"BENCH_USER_TOKEN":"synthetic"},clear=True):
             self.assertEqual(r.credentials("ruxbase"),{"BENCH_USER_TOKEN":"synthetic"})

@@ -149,7 +149,7 @@ def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,
                 with (out/"trials.csv").open("x",newline="",encoding="utf-8") as f:
                     w=csv.DictWriter(f,fieldnames=report.COLUMNS)
                     w.writeheader()
-                    w.writerows(combined["rows"])
+                    w.writerows(report.csv_rows(combined["rows"]))
             except (ValueError,OSError,KeyError,TypeError,AttributeError):
                 result["report_error"]="INVALID_EVIDENCE"
                 failed=True
