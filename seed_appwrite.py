@@ -292,7 +292,7 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
         if realtime:
             stage="native Appwrite Realtime ACL fanout"
             check(client.project=="rbbench-appwrite-ci" and client.port==18080,"isolated official CI project required")
-            check(client.deadline-time.monotonic()>65,"insufficient setup deadline for Realtime")
+            check(client.deadline-time.monotonic()>185,"insufficient setup deadline for repeated Realtime")
             # Pass ordinary sessions and scoped producer key through private stdin,
             # never command-line arguments, environment, URL query or receipts.
             rows=posts[:2]
@@ -300,10 +300,11 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
                      "sessions":[realtime_session(ordinary_cookies[i],client.project,users[i]["id"]) for i in (0,1,2)],
                      "key":key,"permissions":[p["permissions"] for p in list(fixtures.appwrite_rows("posts",manifest,mapping))[:2]]}
             script=Path(__file__).resolve().parent/"workloads/appwrite-realtime.mjs"
-            process=subprocess.run(["node",str(script)],input=json.dumps(payload),text=True,capture_output=True,timeout=60,check=False)
-            check(len(process.stdout)<65536,"oversized Realtime receipt")
-            receipt["realtime"]=json.loads(process.stdout)
-            check(process.returncode==0 and receipt["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
+            import realtime_repeat
+            receipt["repeated_realtime"]={}
+            realtime_repeat.run("appwrite",lambda result,deadline: realtime_repeat.node_round(script,payload,result,deadline,60),
+                                receipt["repeated_realtime"])
+            receipt["realtime"]=receipt["repeated_realtime"]["rounds"][0]["receipt"]
             stage="post-Realtime row and ACL verification"
             count=0
             for table in dataset.TABLES:

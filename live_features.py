@@ -166,6 +166,7 @@ class Subscriber:
         self.name = name
         self.events = events
         self.stop = threading.Event()
+        self.failed = threading.Event()
         self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
         self.thread = None
         try:
@@ -186,10 +187,10 @@ class Subscriber:
         try:
             while not self.stop.is_set():
                 event, data = read_frame(self.response)
-                self.events.put((self.name, event, data, time.monotonic()))
+                self.events.put_nowait((self.name, event, data, time.monotonic()))
         except Exception:
             if not self.stop.is_set():
-                self.events.put((self.name, "STREAM_ERROR", None, time.monotonic()))
+                self.failed.set()
 
     def close(self):
         self.stop.set()
@@ -198,9 +199,12 @@ class Subscriber:
                 self.conn.sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        if self.thread:
-            self.thread.join(1)
-        self.conn.close()
+        try:
+            if self.thread:
+                self.thread.join(2)
+                require(not self.thread.is_alive(),"SSE reader did not stop")
+        finally:
+            self.conn.close()
 
 
 def reconcile(events, expected, starts):
@@ -254,18 +258,29 @@ def realtime(port,client,a,b,manifest):
                 collected.append(events.get(timeout=max(0.001,deadline-time.monotonic())))
             except queue.Empty:
                 break
+        require(not any(sub.failed.is_set() for sub in subscribers),"SSE reader failure")
         result=reconcile(collected,expected,starts)
+        result["frames_by_subscriber"]={sub.name:sum(name==sub.name for name,_,_,_ in collected) for sub in subscribers}
         result["subscribers"]=3
         result["acknowledged_mutations"]=4
     finally:
+        failures=[]
         for sub in subscribers:
-            sub.close()
+            try:
+                sub.close()
+            except Exception:
+                failures.append("close")
         # Restore known seeded values after closing observation streams.
         for tenant in sorted(changed):
             row=originals[tenant]
             path=seed.path_for("posts")+"/"+row["id"]
-            seed.ok(client,"PATCH",path,tokens[tenant],{"title":row["title"]})
-            require(seed.same_row(seed.ok(client,"GET",path,tokens[tenant]),row),"SSE restore failed")
+            try:
+                seed.ok(client,"PATCH",path,tokens[tenant],{"title":row["title"]})
+                require(seed.same_row(seed.ok(client,"GET",path,tokens[tenant]),row),"SSE restore failed")
+            except Exception:
+                failures.append("restore")
+        require(not failures,"SSE close or restore failed")
+    result["restored_posts"]=len(changed)
     return result
 
 
@@ -375,7 +390,18 @@ def run(deployment,seed_dir,out,confirmed):
             result["serial_mixed"]["independently_verified_posts"]=seed.verify_table(client,"posts",previous["fixture"],admin)
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
-        result["realtime"]=realtime(port,client,*tokens,previous["fixture"])
+        if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
+            import realtime_repeat
+            result["repeated_realtime"]={}
+            def realtime_round(receipt,deadline):
+                remaining=deadline-time.monotonic()
+                require(remaining>=30,"insufficient Realtime budget")
+                receipt.update(realtime(port,seed.Client(port,min(remaining,70)),*tokens,previous["fixture"]))
+            realtime_repeat.run("ruxbase",realtime_round,result["repeated_realtime"])
+            result["realtime"]=result["repeated_realtime"]["rounds"][0]["receipt"]
+            result["repeated_realtime"]["independently_verified_posts"]=seed.verify_table(seed.Client(port,70),"posts",previous["fixture"],admin)
+        else:
+            result["realtime"]=realtime(port,client,*tokens,previous["fixture"])
         if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
             import runtime_inventory
             deployment_receipt=json.loads((Path(deployment)/"receipt.json").read_text())

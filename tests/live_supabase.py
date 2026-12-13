@@ -206,10 +206,11 @@ def run(source,out):
         peer_token=body["access_token"]
         node_input={"rows":posts[:2],"tokens":[tokens[0],peer_token,tokens[1]],"anon":values["ANON_KEY"]}
         script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
-        process=subprocess.run(["node",str(script)],input=json.dumps(node_input),text=True,capture_output=True,timeout=85,check=False)
-        check(len(process.stdout)<65536,"oversized Realtime diagnostic receipt")
-        result["realtime"]=json.loads(process.stdout)
-        check(process.returncode==0 and result["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
+        import realtime_repeat
+        result["repeated_realtime"]={}
+        realtime_repeat.run("supabase",lambda receipt,deadline: realtime_repeat.node_round(script,node_input,receipt,deadline,85),
+                            result["repeated_realtime"])
+        result["realtime"]=result["repeated_realtime"]["rounds"][0]["receipt"]
         stage="ordinary create read delete contract"
         def scan_crud():
             return [json.loads(line) for line in persisted(stack,compose,"SELECT row_to_json(q) FROM public.bench_crud q ORDER BY id;").splitlines() if line]
