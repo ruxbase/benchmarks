@@ -18,6 +18,7 @@ import competitor_fixtures as fixtures
 import read_bench
 import report
 import auth_probe
+import trailbase_realtime
 
 PORT=18400
 
@@ -117,7 +118,7 @@ def run(binary,out):
             pred,update=fixtures.trailbase_rules(table)
             entry='{ name: "bench_'+table+'" table_name: "bench_'+table+'" acl_authenticated: '+('[READ, UPDATE]' if update else '[READ]')+' read_access_rule: '+json.dumps(pred)
             if update:
-                entry+=' update_access_rule: '+json.dumps(update)
+                entry+=' update_access_rule: '+json.dumps(update)+' enable_subscriptions: true'
             entries.append(entry+' }')
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
@@ -233,6 +234,8 @@ def run(binary,out):
         require(group["write_response_contract"]=="empty_ack_then_readback","mixed response contract mismatch")
         require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
                 "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
+        stage="real TrailBase realtime fanout"
+        result["realtime"]=trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1])
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:

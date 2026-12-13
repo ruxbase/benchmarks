@@ -1,0 +1,30 @@
+import io
+import unittest
+import dataset
+import trailbase_realtime as t
+
+
+class TrailbaseRealtimeTests(unittest.TestCase):
+    def test_ping_frame_and_limits(self):
+        stream=io.BytesIO(b': ping\n\n data-invalid\n\n')
+        self.assertEqual(t.frame(stream),("comment",b"ping"))
+        with self.assertRaises(ValueError):
+            t.frame(stream)
+        self.assertEqual(t.frame(io.BytesIO(b'data: {"seq":0}\n\n')),("data",{"seq":0}))
+        with self.assertRaises(ValueError):
+            t.frame(io.BytesIO(b'x'*65537+b'\n'))
+
+    def test_exact_delivery_sequence_and_foreign_denial(self):
+        row=next(dataset.rows("posts",200,42))
+        body={"Update":dict(row,id=1,logical_id=row["id"],published=int(row["published"])),"seq":0}
+        key=("A1",row["id"],row["title"])
+        expected={key:row}
+        starts={key[1:]:1.0}
+        good=("A1",body,1.01)
+        self.assertEqual(t.reconcile([good],expected,starts)["received_pairs"],1)
+        for events in ([],[good,good],[("B1",body,1.01)],
+                       [("A1",dict(body,seq=1),1.01)],
+                       [("A1",dict(body,Update=dict(body["Update"],id=2)),1.01)],
+                       [("A1",{"Error":{"status":2},"seq":0},1.01)]):
+            with self.assertRaises(ValueError):
+                t.reconcile(events,expected,starts)
