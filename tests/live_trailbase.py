@@ -21,6 +21,7 @@ import auth_probe
 import trailbase_realtime
 import trailbase_storage
 import auth_load
+import native_runtime
 
 PORT=18400
 
@@ -56,7 +57,7 @@ def normalize(row):
     return {k:(row["logical_id"] if k=="id" else bool(row[k]) if k=="published" else row[k]) for k in read_bench.FIELDS}
 
 
-def run(binary,out):
+def run(binary,out,archive):
     out=Path(out).resolve()
     out.mkdir(mode=0o700,exist_ok=False)
     depot=out/"depot"
@@ -145,6 +146,11 @@ def run(binary,out):
                 time.sleep(0.25)
         else:
             raise ValueError("TrailBase API not ready")
+        stage="native runtime identity"
+        result["native_runtime"]={}
+        native_runtime.capture(server.pid,binary,archive,PORT,result["native_runtime"],confirmed=True)
+        require(result["native_runtime"]["status"]=="REVIEW_REQUIRED" and result["native_runtime"].get("archive_binary_match") is True
+                and result["native_runtime"].get("stable_snapshot") is True,"native runtime identity incomplete")
         stage="ordinary-user login and access probes"
         tokens=[]
         for i in (0,2):
@@ -314,9 +320,10 @@ def run(binary,out):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary",required=True)
+    p.add_argument("--archive",required=True)
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
     a=p.parse_args()
     if not a.confirm_disposable:
         raise SystemExit(2)
-    raise SystemExit(run(Path(a.binary).resolve(strict=True),a.out))
+    raise SystemExit(run(Path(a.binary).resolve(strict=True),a.out,Path(a.archive).resolve(strict=True)))

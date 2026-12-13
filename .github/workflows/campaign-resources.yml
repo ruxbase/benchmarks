@@ -33,10 +33,17 @@ jobs:
             if curl --silent --max-time 1 -o /dev/null "$origin/api/collections/bench_posts/records/p00000000000000"; then break; fi
             sleep 0.2
           done
+          set +e
+          python3 runtime_inventory.py --project rbbench-aligned-ci --services api --origin "$origin" --cpu-budget 1 --memory-budget 512m --out "$RUNNER_TEMP/runtime-inventory" --confirm-disposable
+          rc=$?
+          set -e
+          test "$rc" = 1
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="REVIEW_REQUIRED" and r["stable_snapshot"] and r["services"]["api"]["cpu_limit"]=="1" and r["services"]["api"]["memory_bytes"]==536870912 and r["lock_candidate"]["services"]["api"]["repo_digests"] and not r["ranked_ready"]' "$RUNNER_TEMP/runtime-inventory/runtime.json"
           python3 campaign.py --platform ruxbase --origin "$origin" --dataset datasets/generated --out "$RUNNER_TEMP/aligned" --allow-mutations --resource-project rbbench-aligned-ci --resource-services api --confirm-disposable
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="DIAGNOSTIC_PASS"; assert all(s["resources"]["samples_in_window"]>=2 for s in r["stages"] if s["name"] in ("read","query","mixed"))' "$RUNNER_TEMP/aligned/campaign.json"
       - name: Print sanitized evidence
         if: always()
         run: |
+          if test -f "$RUNNER_TEMP/runtime-inventory/runtime.json"; then cat "$RUNNER_TEMP/runtime-inventory/runtime.json"; fi
           if test -f "$RUNNER_TEMP/aligned/campaign.json"; then cat "$RUNNER_TEMP/aligned/campaign.json"; fi
           for f in "$RUNNER_TEMP"/aligned/*.resources.jsonl; do if test -f "$f"; then cat "$f"; fi; done
