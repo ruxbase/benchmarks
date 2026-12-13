@@ -1,4 +1,7 @@
 import unittest
+import base64
+import json
+from urllib.parse import quote
 from unittest.mock import patch
 import seed_appwrite as a
 import dataset
@@ -32,6 +35,25 @@ class AppwriteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.guard("http://example.com:8080","rbbench-test","rbbench-test")
             run.assert_not_called()
+
+    def test_realtime_session_decodes_cookie_transport_once(self):
+        project="rbbench-test"
+        user="u00000000000000"
+        token=base64.b64encode(json.dumps({"id":user,"secret":"synthetic"},separators=(",",":")).encode()).decode()
+        # Exercise an explicitly padded token, as emitted by Store::encode.
+        if not token.endswith("="):
+            token=base64.b64encode(json.dumps({"id":user,"secret":"syntheticx"},separators=(",",":")).encode()).decode()
+        self.assertTrue(token.endswith("="))
+        encoded=quote(token,safe="")
+        self.assertNotEqual(token,encoded)
+        for value in (token,encoded,'"'+encoded+'"'):
+            cookie="a_session_"+project+"="+value
+            self.assertEqual(a.realtime_session(cookie,project,user),token)
+        for value in (quote(encoded,safe=""),"not-base64",quote(token,safe="")+"%ZZ"):
+            with self.assertRaisesRegex(ValueError,"invalid Realtime session encoding or identity"):
+                a.realtime_session("a_session_"+project+"="+value,project,user)
+        with self.assertRaises(ValueError):
+            a.realtime_session("a_session_"+project+"="+encoded,project,"different-user")
 
     def test_credential_classes_never_mixed(self):
         c=a.Client(18080,"rbbench-test",60)

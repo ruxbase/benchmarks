@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Live Appwrite 2.8 diagnostic on a fresh, local, operator-provisioned project."""
 import argparse
+import base64
+import binascii
 import http.client
 from http.cookies import SimpleCookie
 import json
@@ -12,7 +14,7 @@ import subprocess
 import sys
 import time
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 import competitor_fixtures as fixtures
 import dataset
@@ -140,6 +142,31 @@ def session_cookie(headers,project):
     raise ValueError("session cookie missing")
 
 
+def realtime_session(cookie,project,user_id):
+    """Convert the HTTP cookie wire representation to the native Store token.
+
+    The HTTP adapter URL-encodes the base64 Store value; the WebSocket
+    Authentication handler decodes base64 directly. Keep HTTP cookies intact.
+    Never include the decoded token or its fields in errors or receipts.
+    """
+    name="a_session_"+project
+    jar=SimpleCookie()
+    try:
+        jar.load(cookie)
+        check(name in jar,"Realtime session cookie missing")
+        token=unquote(jar[name].value,encoding="ascii",errors="strict")
+        check(0<len(token)<=2048,"invalid Realtime session encoding")
+        raw=base64.b64decode(token,validate=True)
+        check(base64.b64encode(raw).decode("ascii")==token,"invalid Realtime session encoding")
+        decoded=json.loads(raw)
+        check(isinstance(decoded,dict) and decoded.get("id")==user_id
+              and isinstance(decoded.get("secret"),str) and bool(decoded["secret"]),
+              "Realtime session identity mismatch")
+    except (ValueError,TypeError,KeyError,UnicodeError,binascii.Error):
+        raise ValueError("invalid Realtime session encoding or identity") from None
+    return token
+
+
 def login(client,user,password):
     code,body,headers=client.request("POST","/v1/account/sessions/email",
                                      {"email":user["email"],"password":password})
@@ -265,7 +292,7 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False):
             # never command-line arguments, environment, URL query or receipts.
             rows=posts[:2]
             payload={"rows":rows,"users":[users[i]["id"] for i in (0,1,2)],
-                     "sessions":[ordinary_cookies[i].split("=",1)[1] for i in (0,1,2)],
+                     "sessions":[realtime_session(ordinary_cookies[i],client.project,users[i]["id"]) for i in (0,1,2)],
                      "key":key,"permissions":[p["permissions"] for p in list(fixtures.appwrite_rows("posts",manifest,mapping))[:2]]}
             script=Path(__file__).resolve().parent/"workloads/appwrite-realtime.mjs"
             process=subprocess.run(["node",str(script)],input=json.dumps(payload),text=True,capture_output=True,timeout=60,check=False)

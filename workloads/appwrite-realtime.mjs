@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 const project='rbbench-appwrite-ci', channel='databases.bench.tables.bench_posts.rows';
 const fields=['tenant_id','author_id','category_id','title','body','n','published'];
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const SAFE_REASONS=new Set(['invalid frame','unexpected initial identity','authentication rejected',
+  'subscription rejected','event queue overflow','unexpected message','native session rejected','native protocol error']);
 function check(ok,reason){if(!ok)throw new Error(reason);}
 function match(row,want){return row && row.$id===want.id&&fields.every(k=>Object.hasOwn(row,k)&&row[k]===want[k]);}
 function acl(row,want){return Array.isArray(row.$permissions)&&JSON.stringify([...row.$permissions].sort())===JSON.stringify([...want].sort());}
@@ -36,7 +38,10 @@ class Subscriber{
       try{
         check(typeof e.data==='string'&&e.data.length<=131072,'invalid frame');
         const m=JSON.parse(e.data);
-        if(m.type==='connected'&&this.phase==='connect'){
+        if(m.type==='error'){
+          // Only fixed categories, never raw server text or credential material.
+          check(false,this.phase==='authenticate'?'native session rejected':'native protocol error');
+        }else if(m.type==='connected'&&this.phase==='connect'){
           check(m.data?.user===null,'unexpected initial identity');
           if(user){
             this.phase='authenticate';
@@ -54,7 +59,7 @@ class Subscriber{
           check(events.length<128,'event queue overflow');
           events.push({name,data:m.data,received:performance.now()});
         }else check(false,'unexpected message');
-      }catch{this.failure='protocol assertion at '+this.phase;}
+      }catch(err){this.failure=SAFE_REASONS.has(err?.message)?err.message:'protocol assertion at '+this.phase;}
     });
     this.socket.addEventListener('error',()=>{if(!this.closing)this.failure='socket error';});
     this.socket.addEventListener('close',()=>{if(!this.closing)this.failure='unexpected close';});
