@@ -10,6 +10,7 @@ import auth_probe
 import dataset
 import read_bench
 import report
+import stress
 
 CAP=120
 RATE=10
@@ -82,5 +83,24 @@ def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appw
         evidence["status"]="DIAGNOSTIC_PASS"
     finally:
         evidence["elapsed_seconds"]=time.monotonic()-start
+        (out/"live-timed.json").write_text(json.dumps(evidence,indent=2,allow_nan=False)+"\n")
+    # Separate B07 budget; the read/query smoke receipt retains its own elapsed
+    # time and status. No competitive rank, even if the ladder reaches 500.
+    evidence["ladder"]={"status":"INCOMPLETE","ranked_ready":False}
+    try:
+        with patch.object(dataset,"load_profiles",return_value=profiles),patch.dict(os.environ,env):
+            def stage(rate,folder,deadline):
+                # read_bench caps the k6 child at 45s for a 10s read trial.
+                # Allow the same stage cap as stress.py and check elapsed
+                # after returning; this path is not a hard process-group kill.
+                require(deadline-time.monotonic()>=45,"insufficient stage budget")
+                rc=read_bench.run(platform,origin,fixture,0,rate,stress.SECONDS,1,True,
+                                  mode="read",output=folder,direct_rest=direct_rest)
+                return ("COMPLETED" if rc==0 else "FAIL"),rc
+            ladder=stress.run(platform,origin,fixture,out/"ladder",confirmed=True,stage_runner=stage,
+                              topology=evidence["topology"])
+            evidence["ladder"]=ladder
+            require(ladder["status"] in ("DIAGNOSTIC_PASS","LIMIT_OBSERVED"),"actual ladder incomplete")
+    finally:
         (out/"live-timed.json").write_text(json.dumps(evidence,indent=2,allow_nan=False)+"\n")
     return evidence

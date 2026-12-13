@@ -25,16 +25,19 @@ def require(ok,message):
         raise ValueError(message)
 
 
-def inspect(path,platform,manifest,tenant,rate,child_state,exit_code):
+def inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology="native_api"):
     group,rows=report.extract(path)
     raw=json.loads(path.read_text())
     require(group["platform"]==platform and group["mode"]=="read" and group["rate"]==rate and
-            group["seconds"]==SECONDS and group["tenant"]==tenant and group["slo_ms"]==P95_MS and
+            group["seconds"]==SECONDS and group["tenant"]==tenant and group["slo_ms"]==P95_MS and group["topology"]==topology and
             raw["fixture"]==manifest and raw["repeat"]==1 and len(rows)==1 and len(raw["trials"])==1,
             "mismatched step receipt")
     row=rows[0]
     trial=raw["trials"][0]
-    require(child_state in ("COMPLETED","FAIL") and exit_code==trial.get("exit_code"),"child status mismatch")
+    # The Python CLI exits 1 for a failed diagnostic; k6 itself can exit
+    # with a different nonzero threshold code (e.g. 99). Do not equate them.
+    require((child_state,exit_code,raw["status"]) in
+            (("COMPLETED",0,"DIAGNOSTIC_PASS"),("FAIL",1,"FAIL")),"child status mismatch")
     plan=path.parent/"plan.json"
     summary=path.parent/"trial-1.json"
     require(plan.is_file() and summary.is_file() and
@@ -56,7 +59,10 @@ def inspect(path,platform,manifest,tenant,rate,child_state,exit_code):
     return state,evidence
 
 
-def run(platform,origin,fixture,out,tenant=0,confirmed=False):
+def run(platform,origin,fixture,out,tenant=0,confirmed=False,*,stage_runner=None,topology="native_api"):
+    require(topology in ("native_api","direct_rest") and
+            (topology=="native_api" or (platform=="supabase" and stage_runner is not None)),
+            "invalid ladder topology")
     require(confirmed and platform in read_bench.RANKED and type(tenant) is int and 0<=tenant<100,"disposable confirmation required")
     read_bench.target_origin(origin)
     fixture=Path(fixture).resolve(strict=True)
@@ -66,7 +72,7 @@ def run(platform,origin,fixture,out,tenant=0,confirmed=False):
     start=time.monotonic()
     deadline=start+CAP
     result={"kind":"BOUNDED_READ_LADDER","ranked_ready":False,"status":"INCOMPLETE",
-            "platform":platform,"tenant":tenant,"fixture":manifest,"cap_seconds":CAP,
+            "platform":platform,"tenant":tenant,"fixture":manifest,"cap_seconds":CAP,"topology":topology,
             "p95_slo_ms":P95_MS,"steps":[{"rate":r,"seconds":SECONDS,"state":"NOT_RUN"} for r in RATES],
             "highest_passing_tested_rate":None,"saturation_rate":None}
     def save():
@@ -88,14 +94,20 @@ def run(platform,origin,fixture,out,tenant=0,confirmed=False):
             step["state"]="RUNNING"
             save()
             try:
-                child_state,exit_code=campaign.child(args,min(deadline,time.monotonic()+STAGE_CAP),out/(str(rate)+".stdout"))
+                stage_deadline=min(deadline,time.monotonic()+STAGE_CAP)
+                if stage_runner is None:
+                    child_state,exit_code=campaign.child(args,stage_deadline,out/(str(rate)+".stdout"))
+                else:
+                    child_state,exit_code=stage_runner(rate,folder,stage_deadline)
+                if time.monotonic()>stage_deadline:
+                    child_state,exit_code="TIMEOUT",None
                 step["child_state"]=child_state
                 step["exit_code"]=exit_code
                 if child_state=="TIMEOUT":
                     step["state"]="TIMEOUT"
                     break
                 path=folder/"receipt.json"
-                step["state"],step["measurement"]=inspect(path,platform,manifest,tenant,rate,child_state,exit_code)
+                step["state"],step["measurement"]=inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology)
                 step["receipt"]=str(path.relative_to(out))
             except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
                 step["state"]="INVALID_EVIDENCE"
