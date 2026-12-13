@@ -1,0 +1,176 @@
+"""Official Appwrite 2.8.0 installer and API diagnostic on a fresh hosted CI runner.
+
+Never run on a shared Docker host. No development env, no security relaxation,
+no service exclusion. Installation/setup is not a measurement.
+"""
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import dataset
+import seed_appwrite as app
+
+PROJECT="rbbench-appwrite-ci"
+ORIGIN="http://127.0.0.1:18080"
+PORT=18080
+IMAGE="appwrite/appwrite:2.8.0"
+SCOPES=["health.read","users.read","users.write","databases.read","databases.write",
+        "tables.read","tables.write","columns.read","columns.write","indexes.read",
+        "indexes.write","rows.read","rows.write"]
+DOCKER=["docker","--host","unix:///var/run/docker.sock"]
+
+
+def check(ok,reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def cmd(args,timeout=30,cwd=None):
+    p=subprocess.run(args,cwd=cwd,text=True,capture_output=True,timeout=timeout,check=False)
+    if p.returncode:
+        raise ValueError("command failed: "+args[0]+" (exit "+str(p.returncode)+")")
+    return p.stdout
+
+
+def installer_args(folder):
+    return DOCKER+["run","--rm","--name",PROJECT+"-installer",
+                   "-e","DO_NOT_TRACK=1","-v","/var/run/docker.sock:/var/run/docker.sock",
+                   "-v",str(folder)+":/usr/src/code/appwrite:rw","--entrypoint","install",IMAGE,
+                   "--interactive=N","--no-start=true","--database=postgresql","--topology=combined",
+                   "--http-port=127.0.0.1:18080","--https-port=127.0.0.1:18443","--domain=localhost"]
+
+
+def validate_compose(model):
+    services=model["services"]
+    check(isinstance(services,dict) and "appwrite" in services and "traefik" in services,"official service inventory absent")
+    check(services["appwrite"].get("image")==IMAGE,"official image tag mismatch")
+    check(services["appwrite"].get("environment",{}).get("_APP_DB_ADAPTER")=="postgresql","unexpected DB adapter")
+    check(services["appwrite"].get("environment",{}).get("_APP_ENV")=="production","nonproduction configuration refused")
+    check(all(s.get("network_mode")!="host" for s in services.values()),"host networking refused")
+    ports=[]
+    for name,service in services.items():
+        for p in service.get("ports",[]):
+            check(isinstance(p,dict) and p.get("host_ip")=="127.0.0.1","non-loopback published port")
+            ports.append((name,str(p.get("published")),p.get("target")))
+    check(("traefik","18080",80) in ports and ("traefik","18443",443) in ports,"expected gateway ports absent")
+    return {name:{"image":s.get("image")} for name,s in services.items()}
+
+
+def bootstrap():
+    # Pinned upstream ProjectCustom.php uses a console account/session, team,
+    # project, scoped project API key and localhost platform.
+    client=app.Client(PORT,"console",90)
+    email="benchmark-admin@example.invalid"
+    password=secrets.token_urlsafe(30)
+    admin=app.ok(client,"POST","/v1/account",(201,),{"userId":"rbbench-admin","email":email,"password":password,"name":"Benchmark Admin"})
+    check(admin.get("$id")=="rbbench-admin","console account mismatch")
+    status,body,headers=client.request("POST","/v1/account/sessions/email",{"email":email,"password":password})
+    check(status==201 and isinstance(body,dict) and body.get("userId")=="rbbench-admin","console login failed")
+    cookie=app.session_cookie(headers,"console")
+    try:
+        team=app.ok(client,"POST","/v1/teams",(200,201),{"teamId":"rbbench-team","name":"Benchmark Team"},cookie=cookie)
+        check(team.get("$id")=="rbbench-team","console team mismatch")
+        project=app.ok(client,"POST","/v1/projects",(201,),{"projectId":PROJECT,"name":"Benchmark","teamId":team["$id"]},cookie=cookie)
+        check(project.get("$id")==PROJECT,"console project mismatch")
+        # Legacy project-scoped route used by the pinned upstream E2E fixture.
+        key=app.ok(client,"POST","/v1/projects/"+PROJECT+"/keys",(201,),
+                   {"keyId":"rbbench-setup","name":"Disposable setup","scopes":SCOPES+["platforms.write"]},cookie=cookie)
+        secret=key.get("secret")
+        check(isinstance(secret,str) and bool(secret),"setup key missing")
+        scoped=app.Client(PORT,PROJECT,60)
+        platform=app.ok(scoped,"POST","/v1/project/platforms/web",(201,),
+                        {"platformId":"bench-web","name":"Benchmark local","hostname":"localhost"},key=secret)
+        check(platform.get("hostname")=="localhost","localhost platform mismatch")
+        return secret
+    finally:
+        status,_,_=client.request("DELETE","/v1/account/sessions/current",cookie=cookie)
+        check(status==204,"console session cleanup failed")
+
+
+def run(out):
+    check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+          "fresh GitHub-hosted runner required")
+    check(not cmd(DOCKER+["ps","-aq"]).strip(),"Docker host must have no existing containers")
+    out=Path(out).resolve()
+    out.mkdir(mode=0o700,exist_ok=False)
+    folder=out/"appwrite"
+    folder.mkdir(mode=0o700)
+    result={"kind":"OFFICIAL_APPWRITE_LIVE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False,
+            "release":"2.8.0","database":"postgresql","topology":"official combined",
+            "source_commit":"24e14b4b584fcd0c765b469f4d6b605fe260b316"}
+    stage="official installer generate"
+    compose=None
+    start=time.monotonic()
+    try:
+        cmd(installer_args(folder),timeout=110)
+        for name in (".env","docker-compose.yml","clickhouse-config.xml","clickhouse-init.sh"):
+            check((folder/name).is_file(),"official generated file missing")
+        (folder/".env").chmod(0o600)
+        compose=DOCKER+["compose","-p",PROJECT,"--env-file",str(folder/".env"),"-f",str(folder/"docker-compose.yml")]
+        model=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
+        result["declared_services"]=validate_compose(model)
+        result["compose_sha256"]=hashlib.sha256((folder/"docker-compose.yml").read_bytes()).hexdigest()
+        stage="start official full topology"
+        cmd(compose+["up","-d"],timeout=300,cwd=folder)
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            try:
+                c=app.Client(PORT,"console",5)
+                status,body,_=c.request("GET","/v1/health/version")
+                if status==200 and isinstance(body,dict) and body.get("version")==app.RELEASE:
+                    break
+            except (ValueError,OSError,http.client.HTTPException):
+                pass
+            time.sleep(2)
+        else:
+            raise ValueError("official API readiness deadline exceeded")
+        app.guard(ORIGIN,PROJECT,PROJECT)
+        result["setup_elapsed_seconds"]=round(time.monotonic()-start,3)
+        stage="console project and scoped key"
+        secret=bootstrap()
+        stage="native synthetic account and row probes"
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+            manifest=dataset.generate(out/"fixture")
+            dataset.verify(out/"fixture")
+        result["fixture"]=manifest
+        result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
+        app.seed(app.Client(PORT,PROJECT,300),manifest,secret,result["seed"])
+        check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
+        result["status"]="DIAGNOSTIC_PASS"
+    except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
+        result["failed_stage"]=stage
+        result["failure_class"]=type(e).__name__
+        # Only fixed assertions/status, never raw process output or API bodies.
+        if type(e) is ValueError and str(e).startswith(("command failed: docker","GET request failed","POST request failed","PATCH request failed")):
+            result["failure_reason"]=str(e)
+    finally:
+        if compose is not None:
+            try:
+                cmd(compose+["down","--volumes"],timeout=45,cwd=folder)
+                result["cleanup"]="PASS"
+            except (ValueError,OSError,subprocess.SubprocessError):
+                result["cleanup"]="FAIL"
+                result["status"]="INCOMPLETE"
+        result["elapsed_seconds"]=round(time.monotonic()-start,3)
+        (out/"receipt.json").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
+        print(json.dumps(result,indent=2))
+    return 0 if result["status"]=="DIAGNOSTIC_PASS" else 2
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out",required=True)
+    p.add_argument("--confirm-disposable",action="store_true")
+    a=p.parse_args()
+    if not a.confirm_disposable:
+        raise SystemExit(2)
+    raise SystemExit(run(a.out))

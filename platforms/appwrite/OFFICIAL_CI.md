@@ -1,0 +1,9 @@
+# Official Appwrite full-stack diagnostic
+
+The dedicated GitHub-hosted runner starts with no existing containers. The official 2.8.0 installer generates the installation files in a new private directory using its source-supported noninteractive/no-start mode, PostgreSQL backend, combined topology, and loopback ports. DO_NOT_TRACK=1 disables installer reporting. Validate the generated production configuration and all published ports, then start the complete generated Compose service set without removing services or disabling security controls.
+
+The console API creates a fresh synthetic admin account, team, project and setup key with explicit minimal data/health/platform scopes, registers localhost, then closes the console session. Reuse seed_appwrite.py for real ordinary-user login/JWT, persisted canonical values and ACL/read/query/denial checks. No raw logs, passwords, API keys or private configuration are published. The project and volumes are removed only inside the dedicated runner. No production or cloud access.
+
+The 15-minute CI limit includes installer image download, full stack image pulls/startup, provisioning, 300-second seed deadline and cleanup; there is no timed load in this job. No official image digest lock or competitive resource budget asserted. If GitHub runner resources or installation/API contracts fail, retain the sanitized stage receipt and keep live Appwrite unverified; do not weaken topology or controls to obtain a pass.
+
+Source: Appwrite 2.8.0 commit 24e14b4b584fcd0c765b469f4d6b605fe260b316, src/Appwrite/Platform/Tasks/Install.php, tests/e2e/Scopes/ProjectCustom.php, app/config/scopes/project.php, src/Appwrite/Platform/Modules/Project/Http/Project/Platforms/Web/Create.php. Official install reference: https://appwrite.io/docs/advanced/self-hosting/installation.

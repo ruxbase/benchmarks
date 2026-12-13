@@ -1,0 +1,20 @@
+name: Live official Appwrite diagnostic
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  official-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Official installer and bounded native API validation
+        run: timeout 830s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable
+      - name: Print sanitized receipt
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/appwrite-live/receipt.json"; then cat "$RUNNER_TEMP/appwrite-live/receipt.json"; fi
