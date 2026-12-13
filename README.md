@@ -46,7 +46,7 @@ See the [local seeding procedure](platforms/ruxbase/README.md#diagnostic-fixture
 
 ## Platform diagnostics and shared workload
 
-- [Ruxbase live seed and authorization](platforms/ruxbase/LIVE_CI.md)
+- [Ruxbase live seed and authorization](platforms/ruxbase/LIVE_CI.md) and [CRUD, protected storage and SSE](platforms/ruxbase/LIVE_FEATURES.md)
 - [Supabase fixture export](platforms/supabase/FIXTURE.md) and [live core](platforms/supabase/LIVE_CORE.md)
 - [Appwrite fixture export](platforms/appwrite/FIXTURE.md) and [live adapter prerequisites](platforms/appwrite/LIVE.md)
 - [TrailBase fixture export and live diagnostic](platforms/trailbase/FIXTURE.md)

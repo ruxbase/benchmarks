@@ -12,6 +12,6 @@ Evidence below refers to the exact historical candidates and runs, not a fresh c
 | 04 Competitive execution | NOT RUN; dedicated SUT and independent generator required |
 | 05 Publication | NOT RUN; no performance claims |
 
-PR #6 integration reconciles main and the competitor branch without discarding either side's changes. Historical PR #9 passed actual Ruxbase CRUD/protected storage and 6/6 SSE deliveries (49092363350), but was merged into the PR #4 branch after its main merge; its exact four-file delta must be carried into the integrated candidate before closure.
+PR #6 integration reconciles main and the competitor branch without discarding either side's changes. Historical PR #9 passed actual Ruxbase CRUD/protected storage and 6/6 SSE deliveries (49092363350), but was merged into the PR #4 branch after its main merge; its exact four-file delta is restored in this candidate, with source commit a0e395c1d58d3a8b13caef46f6b75698664633f0 and historical merge 4f990ab7b10ff42ee1ec260b4f455f4384671759. Fresh integrated CI is required.
 
-Next: integrate the missing PR #9 delta, run all integrated checks, obtain independent review, provision the official disposable Appwrite instance, and finish equivalent workload/runtime admission. No engine edits, production traffic or long qualification campaigns. Do not rank unavailable/unverified scenarios.
+Next: run all integrated checks, obtain independent review, provision the official disposable Appwrite instance, and finish equivalent workload/runtime admission. No engine edits, production traffic or long qualification campaigns. Do not rank unavailable/unverified scenarios.
