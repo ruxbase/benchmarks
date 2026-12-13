@@ -22,6 +22,57 @@ def require(ok,reason):
         raise ValueError(reason)
 
 
+def availability_failure_candidate(ladder):
+    """Recognize a measured failed stage, never a passing rate or saturation result."""
+    if ladder.get("status")!="INCOMPLETE" or ladder.get("ranked_ready") is not False:
+        return False
+    steps=ladder.get("steps",[])
+    if [s.get("rate") for s in steps]!=list(stress.RATES):
+        return False
+    if any(s.get("seconds")!=stress.SECONDS for s in steps):
+        return False
+    failed=[i for i,s in enumerate(steps) if s.get("state")=="HTTP_OR_TRANSPORT_FAILURE"]
+    if len(failed)!=1 or failed[0]==0:
+        return False
+    i=failed[0]
+    if any(s.get("state")!="STEP_PASS" for s in steps[:i]) or any(
+            s.get("state")!="NOT_RUN" for s in steps[i+1:]):
+        return False
+    if ladder.get("highest_passing_tested_rate")!=steps[i-1]["rate"] or ladder.get("saturation_rate") is not None:
+        return False
+    step=steps[i]
+    if step.get("child_state")!="FAIL" or step.get("exit_code")!=1:
+        return False
+    m=step.get("measurement",{})
+    invalid=m.get("invalid")
+    valid=m.get("valid")
+    if type(invalid) is not int or invalid<=0 or type(valid) is not int or valid<=0:
+        return False
+    try:
+        counts=read_bench.validate_failures(m,required=True)
+    except (ValueError,TypeError,KeyError):
+        return False
+    return counts["transport_timeout"]+counts["http_5xx"]==invalid
+
+
+def verify_after_availability_failure(ladder,stage,folder,platform,manifest,topology,deadline,evidence):
+    """Hosted CI evidence gate only; preserve the original strict failed ladder."""
+    evidence.update(status="INCOMPLETE",ranked_ready=False,rate=stress.RATES[0],
+                    seconds=stress.SECONDS,original_ladder_status=ladder.get("status"))
+    require(availability_failure_candidate(ladder),"unclassified or non-availability ladder failure")
+    stage_deadline=min(deadline,time.monotonic()+stress.STAGE_CAP)
+    require(stage_deadline-time.monotonic()>=45,"insufficient post-limit verification budget")
+    state,code=stage(stress.RATES[0],folder,stage_deadline)
+    require(time.monotonic()<=stage_deadline,"post-limit verification deadline exceeded")
+    result,measurement=stress.inspect(folder/"receipt.json",platform,manifest,0,stress.RATES[0],
+                                      state,code,topology)
+    evidence.update(step_state=result,child_state=state,exit_code=code,measurement=measurement)
+    counts=measurement.get("failure_counts")
+    require(result=="STEP_PASS" and counts is not None and not any(counts.values()),
+            "post-limit read or isolation verification failed")
+    evidence["status"]="OBSERVED_AVAILABILITY_FAILURE"
+
+
 def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appwrite_project=None,direct_rest=False):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
@@ -89,6 +140,8 @@ def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appw
     # Separate B07 budget; the read/query smoke receipt retains its own elapsed
     # time and status. No competitive rank, even if the ladder reaches 500.
     evidence["ladder"]={"status":"INCOMPLETE","ranked_ready":False}
+    evidence["ladder_evidence_status"]="INCOMPLETE"
+    ladder_deadline=time.monotonic()+stress.CAP
     try:
         with patch.object(dataset,"load_profiles",return_value=profiles),patch.dict(os.environ,env):
             def stage(rate,folder,deadline):
@@ -102,7 +155,15 @@ def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appw
             ladder=stress.run(platform,origin,fixture,out/"ladder",confirmed=True,stage_runner=stage,
                               topology=evidence["topology"])
             evidence["ladder"]=ladder
-            require(ladder["status"] in ("DIAGNOSTIC_PASS","LIMIT_OBSERVED"),"actual ladder incomplete")
+            if ladder["status"] in ("DIAGNOSTIC_PASS","LIMIT_OBSERVED"):
+                evidence["ladder_evidence_status"]=ladder["status"]
+            else:
+                evidence["post_limit_verification"]={}
+                verify_after_availability_failure(ladder,stage,out/"post-limit",platform,manifest,
+                                                  evidence["topology"],ladder_deadline,
+                                                  evidence["post_limit_verification"])
+                evidence["ladder_evidence_status"]="OBSERVED_AVAILABILITY_FAILURE"
+            require(time.monotonic()<=ladder_deadline,"actual ladder accounting deadline exceeded")
     finally:
         (out/"live-timed.json").write_text(json.dumps(evidence,indent=2,allow_nan=False)+"\n")
     return evidence

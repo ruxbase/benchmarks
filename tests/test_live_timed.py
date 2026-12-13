@@ -66,3 +66,74 @@ class LiveTimedTests(unittest.TestCase):
             self.assertFalse(result["ranked_ready"])
             self.assertEqual(ladder.call_args.kwargs["topology"],"native_api")
             self.assertEqual(json.loads((root/"out/live-timed.json").read_text())["ladder"],limit)
+
+    def failed_availability_ladder(self):
+        import stress
+        counts=dict.fromkeys(r.FAILURE_KEYS,0)
+        counts.update(transport_timeout=1188,http_5xx=686)
+        return {"status":"INCOMPLETE","ranked_ready":False,"highest_passing_tested_rate":100,
+                "saturation_rate":None,"steps":[
+                    {"rate":10,"seconds":stress.SECONDS,"state":"STEP_PASS"},
+                    {"rate":100,"seconds":stress.SECONDS,"state":"STEP_PASS"},
+                    {"rate":500,"seconds":stress.SECONDS,"state":"HTTP_OR_TRANSPORT_FAILURE",
+                     "child_state":"FAIL","exit_code":1,
+                     "measurement":{"valid":1680,"invalid":1874,"dropped":1447,"failure_counts":counts}}]}
+
+    def test_availability_evidence_candidate_fail_closed(self):
+        import copy
+        ladder=self.failed_availability_ladder()
+        self.assertTrue(l.availability_failure_candidate(ladder))
+        for kind in ("semantic_mismatch","transport_other","http_429","http_other"):
+            bad=copy.deepcopy(ladder)
+            c=bad["steps"][2]["measurement"]["failure_counts"]
+            c["transport_timeout"]-=1
+            c[kind]+=1
+            self.assertFalse(l.availability_failure_candidate(bad))
+        for change in ("unknown","bad_sum","all_failed","no_lower_pass","deadline","bad_exit","wrong_rate"):
+            bad=copy.deepcopy(ladder)
+            if change=="unknown":
+                bad["steps"][2]["measurement"].pop("failure_counts")
+            elif change=="bad_sum":
+                bad["steps"][2]["measurement"]["invalid"]+=1
+            elif change=="all_failed":
+                bad["steps"][2]["measurement"]["valid"]=0
+            elif change=="no_lower_pass":
+                bad["steps"][1]["state"]="TIMEOUT"
+            elif change=="deadline":
+                bad["steps"][2]["state"]="TIMEOUT"
+            elif change=="bad_exit":
+                bad["steps"][2]["exit_code"]=0
+            else:
+                bad["highest_passing_tested_rate"]=500
+            self.assertFalse(l.availability_failure_candidate(bad),change)
+
+    def test_post_limit_verification_preserves_failure_and_requires_fresh_pass(self):
+        import copy
+        import time
+        import stress
+        ladder=self.failed_availability_ladder()
+        original=copy.deepcopy(ladder)
+        zero=dict.fromkeys(r.FAILURE_KEYS,0)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/"post-limit"
+            for step,counts,accepted in (("STEP_PASS",zero,True),
+                                         ("SLO_NOT_MET",zero,False),
+                                         ("STEP_PASS",None,False),
+                                         ("HTTP_OR_TRANSPORT_FAILURE",zero,False)):
+                evidence={}
+                with patch.object(stress,"inspect",return_value=(step,{"failure_counts":counts})):
+                    stage=unittest.mock.Mock(return_value=("COMPLETED",0))
+                    if accepted:
+                        l.verify_after_availability_failure(ladder,stage,folder,"appwrite",{},"native_api",
+                                                           time.monotonic()+60,evidence)
+                        self.assertEqual(evidence["status"],"OBSERVED_AVAILABILITY_FAILURE")
+                    else:
+                        with self.assertRaises(ValueError):
+                            l.verify_after_availability_failure(ladder,stage,folder,"appwrite",{},"native_api",
+                                                               time.monotonic()+60,evidence)
+                        self.assertEqual(evidence["status"],"INCOMPLETE")
+                    self.assertEqual(stage.call_args.args[0],10)
+            self.assertEqual(ladder,original)
+            with self.assertRaises(ValueError):
+                l.verify_after_availability_failure(ladder,lambda *a:self.fail("must not run"),folder,
+                                                   "appwrite",{},"native_api",time.monotonic()+1,{})

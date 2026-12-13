@@ -23,3 +23,7 @@ Use the verified [fixture contract](datasets/README.md) and [source lock](config
 ## Initial shared point-read slice
 
 The [point-read diagnostic](workloads/README.md) is the first common executable load workload. It uses deterministic round-robin posts in one tenant, canonical field equality and a positive/foreign/anonymous preflight. The fixed offered-rate window is used as the denominator for achieved goodput; custom latency counts only semantically valid responses. Results are diagnostic only, and differences in response metadata, native ID types, DB engines, resource topology and permissions must be recorded. Appwrite and TrailBase exports are read-only at this stage; do not score unsupported or unverified mutations.
+
+## Hosted diagnostic evidence versus workload success (proposed review)
+
+A hosted CI B07 capacity observation may be fully documented even when the high-rate read stage fails. Preserve the strict ladder INCOMPLETE result and all failed offers; never promote that rate to PASS. A separate OBSERVED_AVAILABILITY_FAILURE disposition requires exact timeout/HTTP 5xx-only classification, some valid responses, passing lower steps and a fresh successful low-rate ordinary-user read and denial probe within the existing ladder budget. Other failures stay blocking. This is CI evidence collection only, not a change to competitive SLO, acceptance, operator CLI, resource admission or production qualification. Subject to owner methodology review before merge.
