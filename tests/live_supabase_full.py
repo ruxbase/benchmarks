@@ -28,6 +28,7 @@ PORT=18080
 ORIGIN=f"http://127.0.0.1:{PORT}"
 POSTS=4000
 CAP=900
+POOLER_NOFILE=100000  # upstream v2.10.2 image RLIMIT_NOFILE
 
 
 def require(ok,reason):
@@ -51,6 +52,8 @@ def override_text():
             lines.extend(["    ports: !override",f'      - "127.0.0.1:{PORT}:8000/tcp"'])
         else:
             lines.append("    ports: !reset []")
+        if name=="supavisor":
+            lines.extend(["    ulimits:",f"      nofile: {{soft: {POOLER_NOFILE}, hard: {POOLER_NOFILE}}}"])
     return "\n".join(lines)+"\n"
 
 
@@ -70,6 +73,9 @@ def validate_isolation(model,stack):
         else:
             require(not ports,"backend host publication refused")
         require(svc.get("restart")=="no","unexpected restart policy")
+        if name=="supavisor":
+            require(svc.get("ulimits",{}).get("nofile")=={"soft":POOLER_NOFILE,"hard":POOLER_NOFILE},
+                    "pooler image file-descriptor requirement not configured")
         for mount in svc.get("volumes",[]):
             require(isinstance(mount,dict),"unresolved volume declaration")
             if mount.get("type")=="bind":
@@ -134,6 +140,10 @@ def collect_startup_state(compose,stack):
 
 POOLER_COMMAND='/app/bin/migrate && /app/bin/supavisor eval "$(cat /etc/pooler/pooler.exs)" && /app/bin/server'
 POOLER_PATTERNS={
+    "NOFILE_LIMIT_REQUESTED":r"Setting RLIMIT_NOFILE to 100000",
+    "NOFILE_LIMIT_APPLY_FAILED":r"ulimit:.*(?:cannot modify limit|Operation not permitted|Invalid argument)",
+    "BEAM_THREAD_FAILURE":r"Failed to create (?:dirty |aux )?(?:cpu |io )?(?:scheduler |aux )?thread",
+    "RELEASE_BOOT_FAILURE":r"init terminating in do_boot|Failed to start Erlang|could not start kernel",
     "DB_AUTH_FAILURE":r"\b28P01\b|invalid_password|password authentication failed",
     "DB_CONNECTION_FAILURE":r"DBConnection\.ConnectionError|connection refused|\bECONNREFUSED\b|\bNXDOMAIN\b|could not translate host name",
     "DB_DATABASE_MISSING":r"\b3D000\b|invalid_catalog_name",
@@ -169,7 +179,7 @@ def pooler_log_evidence(raw):
 def pooler_command_state(command):
     if command==["/bin/sh","-c",POOLER_COMMAND]:
         return "EXPECTED_RUNTIME_COMMAND"
-    if command==["/bin/sh","-c",POOLER_COMMAND.replace("$(cat","$(cat")]:
+    if command==["/bin/sh","-c",POOLER_COMMAND.replace("$(cat",chr(36)+"$(cat")]:
         return "UNEXPANDED_COMPOSE_ESCAPE"
     return "UNEXPECTED_COMMAND"
 
@@ -181,13 +191,28 @@ def pooler_db_flags(raw):
     return dict(zip(POOLER_DB_FIELDS,(x=="t" for x in parts)))
 
 
+def capture_pooler_logs(compose,stack):
+    # Compose may forward service stderr separately. Keep both streams in memory only.
+    process=subprocess.run(compose+["logs","--no-color","--tail","160","supavisor"],
+                           cwd=stack,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                           timeout=15,check=False)
+    require(process.returncode==0,"pooler log capture failed")
+    raw=process.stdout+"\n"+process.stderr
+    require(len(raw)<=1024*1024,"pooler log too large")
+    return pooler_log_evidence(raw)
+
+
+def parse_nofile(raw):
+    values=raw.split()
+    require(values==[str(POOLER_NOFILE)]*2,"effective pooler nofile differs from upstream requirement")
+    return {"soft":POOLER_NOFILE,"hard":POOLER_NOFILE}
+
+
 def collect_pooler_failure(compose,stack):
     result={"status":"CAPTURED","log_status":"NOT_CAPTURED","command_status":"NOT_CAPTURED",
             "db_status":"NOT_CAPTURED"}
     try:
-        raw=cmd(compose+["logs","--no-color","--tail","160","supavisor"],stack,timeout=15)
-        require(len(raw)<=1024*1024,"pooler log too large")
-        result["log_evidence"]=pooler_log_evidence(raw)
+        result["log_evidence"]=capture_pooler_logs(compose,stack)
         result["log_status"]="CAPTURED"
     except (ValueError,OSError,TypeError,subprocess.SubprocessError):
         result["log_status"]="INCOMPLETE"
@@ -367,6 +392,8 @@ def run(source,out):
         result["startup"]={}
         start_full(compose,stack,result["startup"])
         result["setup_seconds"]=time.monotonic()-setup
+        stage="verify effective upstream pooler file descriptor requirement"
+        result["pooler_nofile"]=parse_nofile(cmd(compose+["exec","-T","supavisor","/bin/sh","-c","ulimit -Sn; ulimit -Hn"],stack,timeout=10))
         stage="capture full runtime identity before gateway probes"
         result["runtime_before"]={}
         runtime_inventory.observe_ci("supabase",project,ORIGIN,model["services"],out/"runtime-before",result["runtime_before"])

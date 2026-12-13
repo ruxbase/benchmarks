@@ -12,6 +12,7 @@ class FullSupabaseTests(unittest.TestCase):
         self.model["services"]["api-gw"]["ports"]=[{"host_ip":"127.0.0.1","published":str(full.PORT),
                                                     "target":8000,"protocol":"tcp"}]
         self.model["services"]["db"]["volumes"]=[{"type":"bind","source":str(self.root/"data")}]
+        self.model["services"]["supavisor"]["ulimits"]={"nofile":{"soft":100000,"hard":100000}}
 
     def test_gateway_only_and_all_services(self):
         full.validate_isolation(self.model,self.root)
@@ -116,3 +117,32 @@ class FullSupabaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 full.start_full(["docker","compose"],self.root,evidence)
         self.assertEqual(evidence["status"],"INCOMPLETE")
+
+    def test_pooler_nofile_matches_image_requirement(self):
+        self.assertIn("nofile: {soft: 100000, hard: 100000}",full.override_text())
+        self.model["services"]["supavisor"]["ulimits"]={"nofile":{"soft":100000,"hard":100000}}
+        full.validate_isolation(self.model,self.root)
+        for bad in ({"soft":65536,"hard":65536},{"soft":100000,"hard":200000},100000):
+            self.model["services"]["supavisor"]["ulimits"]["nofile"]=bad
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                full.validate_isolation(self.model,self.root)
+
+    def test_pooler_nofile_log_categories(self):
+        result=full.pooler_log_evidence("Setting RLIMIT_NOFILE to 100000\n/app/limits.sh: line 6: ulimit: open files: cannot modify limit: Operation not permitted")
+        self.assertEqual(result["categories"],["NOFILE_LIMIT_APPLY_FAILED","NOFILE_LIMIT_REQUESTED"])
+        self.assertNotIn("Operation not permitted",str(result))
+
+    def test_pooler_logs_include_stderr_without_exposing_raw_text(self):
+        from unittest.mock import patch
+        import subprocess
+        proc=subprocess.CompletedProcess([],0,"Setting RLIMIT_NOFILE to 100000\n","ulimit: open files: cannot modify limit: Operation not permitted private-value")
+        with patch.object(full.subprocess,"run",return_value=proc):
+            result=full.capture_pooler_logs(["docker","compose"],self.root)
+        self.assertEqual(result["categories"],["NOFILE_LIMIT_APPLY_FAILED","NOFILE_LIMIT_REQUESTED"])
+        self.assertNotIn("private-value",str(result))
+
+    def test_effective_nofile_requires_exact_limit(self):
+        self.assertEqual(full.parse_nofile("100000\n100000\n"),{"soft":100000,"hard":100000})
+        for raw in ("65536\n65536","100000\nunlimited","100000\n200000","100000"):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                full.parse_nofile(raw)
