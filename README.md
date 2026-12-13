@@ -2,11 +2,11 @@
 
 Independent, bounded, reproducible self-hosted BaaS benchmarks. Ruxbase, Supabase Self-Hosted, Appwrite Self-Hosted and TrailBase are the only ranked platforms. PostgreSQL is an unranked engine reference. PocketBase is excluded.
 
-**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. A local Ruxbase diagnostic Compose generator and static deployment inventory are available; offline Supabase, Appwrite and TrailBase fixture adapters and a shared point-read diagnostic are available. Ranked deployment, real seeding/auth verification, full CRUD, Realtime, resource capture, pgbench and comparative reports remain pending. Do not present a smoke run as comparative evidence.
+**Status: diagnostic integration / not competitive-ready.** No published performance results or production certification. The planner, source lock, canonical datasets, deployment inventory, platform fixture adapters, bounded point-read/query/mixed diagnostics, authentication probes, resource sampler, raw PostgreSQL reference and JSON/CSV reports are implemented to the extent described in [STATUS.md](STATUS.md). Do not present diagnostic runs as comparative evidence.
 
 ## Run
 
-Python 3.10+; k6 must be installed for the smoke probe. Docker Compose is planned for the platform stacks. No Python dependencies.
+Python 3.10+; k6 must be installed for the smoke probe. Docker Compose is required for the containerized diagnostics. No Python dependencies.
 
 ```sh
 python3 bench.py doctor
@@ -34,17 +34,23 @@ python3 sources.py list
 python3 sources.py verify --platform ruxbase --checkout /path/to/clean/ruxbase
 ```
 
-The profiles count posts, with one comment per post and 700 additional tenant/user/category records. Use a new output directory per dataset. See [dataset contract](datasets/README.md) and [source lock](configs/sources.lock.json). Source commit/tree verification is implemented; runtime image verification, live deployment validation and seeding are not yet implemented. No platform performance results are implied.
+The profiles count posts, with one comment per post and 700 additional tenant/user/category records. Use a new output directory per dataset. See [dataset contract](datasets/README.md) and [source lock](configs/sources.lock.json). Source commit/tree verification is implemented; complete runtime image admission and matched topology verification remain pending. See the platform-specific evidence in STATUS.md. No platform performance results are implied.
 
 ## Prepare a diagnostic deployment
 
 See [Ruxbase deployment](platforms/ruxbase/README.md) and [platform inventory](platforms/README.md). The initial shared comparison budget proposal is 5 CPU / 6 GiB per stack (leaving headroom on the owner's 8-vCPU / 24-GiB test host). This is a provisional resource profile, not a performance result. The Ruxbase generator only prepares files; it never starts Docker itself. Its bootstrap profile is diagnostic only; other official platform deployments and ranked access/seed validation remain pending.
 
-## Competitor fixture adapters and shared workload
+### Ruxbase diagnostic seeding
 
-- [Supabase fixture export](platforms/supabase/FIXTURE.md)
-- [Appwrite fixture export](platforms/appwrite/FIXTURE.md)
-- [TrailBase fixture export](platforms/trailbase/FIXTURE.md)
-- [Shared point-read diagnostic](workloads/README.md)
+See the [local seeding procedure](platforms/ruxbase/README.md#diagnostic-fixture-seeding). It requires a fresh receipt-bound Linux Docker stack, verified fixture, manually enabled batch API and a disposable confirmation. It is deliberately not ranked-ready. Do not use the private credentials as report artifacts.
 
-Exports are not deployments. The k6 job measures the harness against a local protocol double; no actual BaaS comparison has been executed. Do not publish scores until runtime admission, equivalent access/persistence checks and independent review pass.
+## Platform diagnostics and shared workload
+
+- [Ruxbase live seed and authorization](platforms/ruxbase/LIVE_CI.md)
+- [Supabase fixture export](platforms/supabase/FIXTURE.md) and [live core](platforms/supabase/LIVE_CORE.md)
+- [Appwrite fixture export](platforms/appwrite/FIXTURE.md) and [live adapter prerequisites](platforms/appwrite/LIVE.md)
+- [TrailBase fixture export and live diagnostic](platforms/trailbase/FIXTURE.md)
+- [Read, query and mixed workloads](workloads/README.md), [authentication and reporting](workloads/AUTH_REPORT.md), [quick campaign](workloads/CAMPAIGN.md)
+- [Resource telemetry](workloads/RESOURCES.md) and [unranked PostgreSQL reference](platforms/postgresql/REFERENCE.md)
+
+Run only on dedicated disposable hosts. CI exercises real platform subsets and a separate k6 protocol double; it does not establish comparable performance, whole-stack resource parity, or production readiness. The quick diagnostic cap remains 300 seconds; the complete competitive measurement cap remains 120 minutes, with setup recorded separately. No long qualification campaigns or engine changes.
