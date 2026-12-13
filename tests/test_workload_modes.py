@@ -1,4 +1,5 @@
 import unittest
+import json
 from urllib.parse import urlsplit,parse_qs
 import read_bench as r
 
@@ -16,6 +17,15 @@ class WorkloadTests(unittest.TestCase):
                 self.assertLessEqual(len(q["expected"]),10)
                 self.assertTrue(all(x["tenant_id"]=="t00000000000000" and x["n"]>=i*250000 for x in q["expected"]))
                 self.assertEqual(q["expected"],sorted(q["expected"],key=lambda x:(x["n"],x["id"])))
+
+    def test_appwrite_native_query_wire_contract(self):
+        qs=parse_qs(urlsplit(r.query_path("appwrite",250000,10)).query)
+        self.assertEqual(set(qs),{f"queries[{i}]" for i in range(4)})
+        self.assertEqual([json.loads(qs[f"queries[{i}]"][0]) for i in range(4)],[
+            {"method":"greaterThanEqual","attribute":"n","values":[250000]},
+            {"method":"orderAsc","attribute":"n","values":[]},
+            {"method":"orderAsc","attribute":"$id","values":[]},
+            {"method":"limit","values":[10]}])
 
     def test_unique_owned_mutations(self):
         for platform in ("ruxbase","supabase"):
