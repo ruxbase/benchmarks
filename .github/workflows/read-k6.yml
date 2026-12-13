@@ -1,0 +1,37 @@
+name: k6 point-read protocol diagnostic
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  protocol-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install verified k6 release archive
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --max-time 90 -o "$RUNNER_TEMP/k6.tar.gz" https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
+          echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
+      - name: Run real k6 against local protocol double
+        env:
+          BENCH_USER_TOKEN: synthetic-ci-token
+        run: |
+          set -euo pipefail
+          python3 dataset.py generate --profile small --seed 42 --out datasets/generated
+          python3 tests/read_http_double.py "$RUNNER_TEMP/read-port" &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            test -s "$RUNNER_TEMP/read-port" && break
+            sleep 0.1
+          done
+          port=$(cat "$RUNNER_TEMP/read-port")
+          python3 read_bench.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --rate 10 --seconds 10 --confirm-disposable
+          cat results/point-read-*/receipt.json

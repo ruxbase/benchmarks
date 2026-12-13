@@ -2,7 +2,7 @@
 
 Independent, bounded, reproducible self-hosted BaaS benchmarks. Ruxbase, Supabase Self-Hosted, Appwrite Self-Hosted and TrailBase are the only ranked platforms. PostgreSQL is an unranked engine reference. PocketBase is excluded.
 
-**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. A local Ruxbase diagnostic Compose generator and static deployment inventory are available; ranked deployment, seeding, equivalent auth/CRUD adapters, Realtime, resource capture, pgbench and comparative reports remain to be implemented. Do not present a smoke run as comparative evidence.
+**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. A local Ruxbase diagnostic Compose generator and static deployment inventory are available; offline Supabase, Appwrite and TrailBase fixture adapters and a shared point-read diagnostic are available. Ranked deployment, real seeding/auth verification, full CRUD, Realtime, resource capture, pgbench and comparative reports remain pending. Do not present a smoke run as comparative evidence.
 
 ## Run
 
@@ -39,3 +39,12 @@ The profiles count posts, with one comment per post and 700 additional tenant/us
 ## Prepare a diagnostic deployment
 
 See [Ruxbase deployment](platforms/ruxbase/README.md) and [platform inventory](platforms/README.md). The initial shared comparison budget proposal is 5 CPU / 6 GiB per stack (leaving headroom on the owner's 8-vCPU / 24-GiB test host). This is a provisional resource profile, not a performance result. The Ruxbase generator only prepares files; it never starts Docker itself. Its bootstrap profile is diagnostic only; other official platform deployments and ranked access/seed validation remain pending.
+
+## Competitor fixture adapters and shared workload
+
+- [Supabase fixture export](platforms/supabase/FIXTURE.md)
+- [Appwrite fixture export](platforms/appwrite/FIXTURE.md)
+- [TrailBase fixture export](platforms/trailbase/FIXTURE.md)
+- [Shared point-read diagnostic](workloads/README.md)
+
+Exports are not deployments. The k6 job measures the harness against a local protocol double; no actual BaaS comparison has been executed. Do not publish scores until runtime admission, equivalent access/persistence checks and independent review pass.

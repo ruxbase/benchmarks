@@ -2,12 +2,12 @@
 
 | Stage | State |
 |---|---|
-| 01 Foundation | Merged PR #1; post-merge CI passed |
-| 02A Engine fixtures and source pins | Merged PR #2; post-merge CI 49087903725 passed on 47e06a69aaae0669f6c0b212277b0e2ad1c94d05 |
-| 02B Platform adapters | Partial: Ruxbase diagnostic Compose preparation and static inventory; source-backed deployment notes for other targets. Live setup, digest resolution, seeding, restricted ordinary-user access and runtime parity pending |
-| 02C Workloads and evidence | Partial: existing read smoke; CRUD/mixed/query/auth/realtime/storage/resource/pgbench/report pending |
-| 03 Validation | Offline CI passed on 02A; actual k6 and live platform integration pending |
-| 04 Competitive execution | NOT RUN; dedicated SUT and generator required |
+| 01 Foundation | Merged PR #1; CI passed |
+| 02A Engine fixtures and source pins | Merged PR #2; CI passed |
+| 02B Platform adapters | PR #3 merged. PR #4 Ruxbase diagnostic seeder separately pending owner merge at time of branching; corrected CI passed. PR #5 merged Supabase SQL export and real PostgreSQL diagnostic with Auth shim; post-merge CI 49089633211 and 49089633277 passed. Appwrite read-only row payloads and TrailBase SQLite/ACL export implemented in this candidate; live deployment/import/login/authorization not verified |
+| 02C Workloads and evidence | Shared bounded point-read k6 diagnostic implemented for four API shapes, with preflight and semantic checks; CI pending. Full CRUD/mixed/query/auth/realtime/storage/resource/pgbench/report pending |
+| 03 Validation | Offline CI and Supabase SQL shim passed through PR #5; full stack validation pending |
+| 04 Competitive execution | NOT RUN; isolated SUT and generator required |
 | 05 Publication | NOT RUN; no performance claims |
 
-Next bounded delivery: validate the disposable Ruxbase deployment on a real Docker host, implement fixture seeding and user/tenant probes, then complete the official Supabase, Appwrite and TrailBase adapters with runtime pins and matched budgets. No production traffic or long qualification campaigns.
+Next: complete actual platform provisioning, image/runtime identity, ordinary-user account mapping and seed verification on disposable stacks. Run the shared diagnostic against each real platform. Implement equivalent mutations before mixed/CRUD measurement; add resource and report evidence. No long-running qualification, engine edits or production traffic.
