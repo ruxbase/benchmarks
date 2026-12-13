@@ -18,6 +18,8 @@ import read_bench
 import supabase_storage
 import auth_load
 import live_mixed
+import phase03_topology
+import sources
 
 PIN="d65dacdb74d173f73839c98c09d74ddcc88a6502"
 SERVICES=("db","auth","rest","realtime","storage","imgproxy")
@@ -68,6 +70,7 @@ def run(source,out):
     source=Path(source).resolve(strict=True)
     check(cmd(["git","rev-parse","HEAD"],source).strip()==PIN,"wrong upstream commit")
     check(not cmd(["git","status","--porcelain"],source).strip(),"source checkout not clean")
+    source_receipt=sources.verify_source("supabase",source)
     stack=source/"docker"
     check(not (stack/".env").exists() and not (stack/"volumes/db/data").exists(),"fresh checkout required")
     out=Path(out).resolve()
@@ -89,6 +92,8 @@ def run(source,out):
         for key in ("ANON_KEY","SERVICE_ROLE_KEY","JWT_SECRET","POSTGRES_PASSWORD"):
             check(bool(values.get(key)),"missing generated key")
         full=json.loads(cmd(["docker","compose","--env-file",str(envfile),"-f","docker-compose.yml","config","--format","json"],stack))
+        stage="verify pinned official default topology declaration"
+        result["official_topology_source_inventory"]=phase03_topology.inspect_supabase(full,source_receipt,SERVICES)
         selected={k:full["services"][k] for k in SERVICES}
         for k,s in selected.items():
             s.pop("container_name",None)
