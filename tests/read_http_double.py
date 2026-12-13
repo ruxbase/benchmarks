@@ -55,6 +55,7 @@ class Handler(BaseHTTPRequestHandler):
             row.update(data)
             return self.reply(200,row)
 
-server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
-Path(sys.argv[1]).write_text(str(server.server_port))
+server=ThreadingHTTPServer(("0.0.0.0",8080) if sys.argv[1]=="--container-ci" else ("127.0.0.1",0),Handler)
+if sys.argv[1]!="--container-ci":
+    Path(sys.argv[1]).write_text(str(server.server_port))
 server.serve_forever()

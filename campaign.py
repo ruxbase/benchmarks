@@ -13,6 +13,7 @@ import time
 from bench import RANKED, ROOT
 import read_bench
 import report
+import stage_resources
 
 CAP = 300
 SUPPORTED_MUTATION = ("ruxbase", "supabase")
@@ -51,10 +52,14 @@ def child(args, deadline, output):
             return "TIMEOUT",None
 
 
-def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,confirmed=False):
+def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,confirmed=False,resource_project=None,resource_services=None):
     if not confirmed or not 0<=tenant<100 or owner not in (0,1):
         raise ValueError("disposable confirmation and canonical identity required")
     read_bench.target_origin(origin)
+    if (resource_project is None)!=(resource_services is None):
+        raise ValueError('resource project and service inventory must be supplied together')
+    if resource_project is not None:
+        stage_resources.validate_config(resource_project,resource_services,origin)
     fixture=Path(fixture).resolve(strict=True)
     out=Path(out).resolve()
     plan=stages(platform,mutations,auth)
@@ -64,8 +69,10 @@ def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,
     result={"kind":"QUICK_DIAGNOSTIC_CAMPAIGN","platform":platform,"status":"INCOMPLETE",
             "ranked_ready":False,"cap_seconds":CAP,"stages":plan,
             "limitations":["one local pre-provisioned stack; setup excluded",
-                           "no timed CRUD create/delete, realtime, storage or resource integration",
+                           "no timed CRUD create/delete, realtime or storage",
+                           "resource sampling is diagnostic; not complete runtime admission",
                            "no competitive ranking or runtime admission"]}
+    result["resources_requested"]=resource_project is not None
     def save():
         result["elapsed_seconds"]=round(time.monotonic()-start,3)
         temp=out/"campaign.tmp"
@@ -89,7 +96,20 @@ def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,
                 args+=["--mode",name,"--rate","10","--seconds","10","--repeat","1","--out",str(out/name)]
             begin=time.monotonic()
             log=out/(name+".stdout")
-            s["state"],s["exit_code"]=child(args,min(deadline,begin+s["budget_seconds"]),log)
+            stage_deadline=min(deadline,begin+s["budget_seconds"])
+            sampler=None
+            try:
+                if resource_project is not None and name!="auth":
+                    sampler=stage_resources.Sampler(resource_project,resource_services,origin,out/(name+".resources.jsonl"),stage_deadline)
+                    sampler.start()
+                s["state"],s["exit_code"]=child(args,stage_deadline,log)
+            except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
+                s["state"]="INVALID_EVIDENCE"
+            finally:
+                if sampler is not None:
+                    sampler.stop()
+            if resource_project is not None:
+                s["resource_status"]="NOT_MEASURED_AUTH_ONE_SHOT" if name=="auth" else "INCOMPLETE"
             s["elapsed_seconds"]=round(time.monotonic()-begin,3)
             if name!="auth":
                 receipt=out/name/"receipt.json"
@@ -104,6 +124,10 @@ def run(platform,origin,fixture,out,tenant=0,owner=0,mutations=False,auth=False,
                             _,rows=report.extract(receipt)
                             if not rows or any(r["status"]!="DIAGNOSTIC_PASS" for r in rows):
                                 s["state"]="INVALID_EVIDENCE"
+                            if sampler is not None and s["state"]=="COMPLETED":
+                                trial=json.loads(receipt.read_text())["trials"][0]
+                                s["resources"]=sampler.summarize(trial["measurement_window"])
+                                s["resource_status"]="DIAGNOSTIC_CAPTURED"
                         except (ValueError,OSError,KeyError,TypeError,AttributeError):
                             s["state"]="INVALID_EVIDENCE"
             elif s["state"]=="COMPLETED":
@@ -148,9 +172,11 @@ def main():
     p.add_argument("--allow-mutations",action="store_true")
     p.add_argument("--include-auth",action="store_true")
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--resource-project",help="disposable Compose project")
+    p.add_argument("--resource-services",help="comma-separated full running service inventory")
     a=p.parse_args()
     try:
-        r=run(a.platform,a.origin,a.dataset,a.out,a.tenant,a.owner,a.allow_mutations,a.include_auth,a.confirm_disposable)
+        r=run(a.platform,a.origin,a.dataset,a.out,a.tenant,a.owner,a.allow_mutations,a.include_auth,a.confirm_disposable,a.resource_project,a.resource_services.split(",") if a.resource_services else None)
         print(json.dumps(r,indent=2))
         return 0 if r["status"]=="DIAGNOSTIC_PASS" else 1
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):

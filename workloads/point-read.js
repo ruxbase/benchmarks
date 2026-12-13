@@ -2,7 +2,7 @@ import http from 'k6/http';
 import { fail } from 'k6';
 import exec from 'k6/execution';
 import { SharedArray } from 'k6/data';
-import { Counter, Trend } from 'k6/metrics';
+import { Counter, Trend, Gauge } from 'k6/metrics';
 
 const plan = JSON.parse(open(__ENV.BENCH_READ_PLAN));
 const records = new SharedArray('canonical tenant posts', () => plan.records);
@@ -18,6 +18,7 @@ const restoreFailures = new Counter('restore_failures');
 const valid = new Counter('valid_records');
 const invalid = new Counter('invalid_records');
 const within = new Counter('within_slo');
+const scenarioStart = new Gauge('scenario_start_ms');
 const latency = new Trend('valid_latency', true);
 const base = {};
 if (plan.platform === 'supabase') base.apikey = __ENV.BENCH_SUPABASE_ANON_KEY;
@@ -97,6 +98,7 @@ export function setup() {
   }
 }
 export default function () {
+  scenarioStart.add(exec.scenario.startTime);
   const i=exec.scenario.iterationInTest;
   let response,ok;
   if(mode==='query') {
@@ -140,6 +142,7 @@ export function teardown() {
 export function handleSummary(data) {
   const count = name => data.metrics[name]?.values?.count ?? 0;
   return { [__ENV.BENCH_SUMMARY_PATH]: JSON.stringify({
+    scenario_start_ms:data.metrics.scenario_start_ms?.values?.value ?? null,
     valid:count('valid_records'),invalid:count('invalid_records'),dropped:count('dropped_iterations'),
     within_slo:count('within_slo'),iterations:count('iterations'),
     ...(mode==='mixed'?{write_attempts:count('write_attempts'),valid_writes:count('valid_writes'),persisted_writes:count('persisted_writes'),restored_writes:count('restored_writes'),restore_failures:count('restore_failures')}:{}),
