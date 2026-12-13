@@ -132,6 +132,85 @@ def collect_startup_state(compose,stack):
     return states
 
 
+POOLER_COMMAND='/app/bin/migrate && /app/bin/supavisor eval "$(cat /etc/pooler/pooler.exs)" && /app/bin/server'
+POOLER_PATTERNS={
+    "DB_AUTH_FAILURE":r"\b28P01\b|invalid_password|password authentication failed",
+    "DB_CONNECTION_FAILURE":r"DBConnection\.ConnectionError|connection refused|\bECONNREFUSED\b|\bNXDOMAIN\b|could not translate host name",
+    "DB_DATABASE_MISSING":r"\b3D000\b|invalid_catalog_name",
+    "DB_SCHEMA_MISSING":r"\b3F000\b|invalid_schema_name",
+    "DB_TABLE_MISSING":r"\b42P01\b|undefined_table",
+    "DB_PRIVILEGE_FAILURE":r"\b42501\b|insufficient_privilege",
+    "POSTGREX_ERROR":r"\bPostgrex\.Error\b",
+    "ECTO_CHANGESET_ERROR":r"Ecto\.InvalidChangesetError|%Ecto\.Changeset<.*valid\?: false",
+    "MATCH_ERROR":r"\bMatchError\b",
+    "CONFIG_KEY_ERROR":r"SECRET_KEY_BASE is missing|VAULT_ENC_KEY is missing|invalid key size|bad key length",
+    "SHELL_OR_FILE_ERROR":r"syntax error|command not found|No such file or directory|cannot open",
+    "ERLANG_NODE_ERROR":r"could not start kernel pid|failed to start child: net_kernel|nodistribution",
+    "MIGRATION_ERROR":r"migration.*failed|could not run migration|Ecto\.MigrationError",
+    "MIGRATIONS_UP_TO_DATE":r"migrations already up|migrations are up to date",
+}
+POOLER_DB_FIELDS=("supavisor_schema","migration_table","tenants_table","users_table","supabase_admin_role","pgbouncer_role")
+POOLER_DB_SQL="""SELECT
+to_regnamespace('_supavisor') IS NOT NULL,
+to_regclass('_supavisor.schema_migrations') IS NOT NULL,
+to_regclass('_supavisor.tenants') IS NOT NULL,
+to_regclass('_supavisor.users') IS NOT NULL,
+EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_admin'),
+EXISTS (SELECT 1 FROM pg_roles WHERE rolname='pgbouncer');"""
+
+
+def pooler_log_evidence(raw):
+    # The log may contain credentials; only fixed labels/counts can leave memory.
+    require(isinstance(raw,str),"invalid pooler log")
+    return {"categories":sorted(k for k,v in POOLER_PATTERNS.items() if re.search(v,raw,re.I)),
+            "lines_examined":len(raw.splitlines())}
+
+
+def pooler_command_state(command):
+    if command==["/bin/sh","-c",POOLER_COMMAND]:
+        return "EXPECTED_RUNTIME_COMMAND"
+    if command==["/bin/sh","-c",POOLER_COMMAND.replace("$(cat","$(cat")]:
+        return "UNEXPANDED_COMPOSE_ESCAPE"
+    return "UNEXPECTED_COMMAND"
+
+
+def pooler_db_flags(raw):
+    parts=raw.strip().split("|")
+    require(len(parts)==len(POOLER_DB_FIELDS) and all(x in ("t","f") for x in parts),
+            "invalid pooler database flag vector")
+    return dict(zip(POOLER_DB_FIELDS,(x=="t" for x in parts)))
+
+
+def collect_pooler_failure(compose,stack):
+    result={"status":"CAPTURED","log_status":"NOT_CAPTURED","command_status":"NOT_CAPTURED",
+            "db_status":"NOT_CAPTURED"}
+    try:
+        raw=cmd(compose+["logs","--no-color","--tail","160","supavisor"],stack,timeout=15)
+        require(len(raw)<=1024*1024,"pooler log too large")
+        result["log_evidence"]=pooler_log_evidence(raw)
+        result["log_status"]="CAPTURED"
+    except (ValueError,OSError,TypeError,subprocess.SubprocessError):
+        result["log_status"]="INCOMPLETE"
+    try:
+        cid=cmd(compose+["ps","-a","-q","supavisor"],stack,timeout=10).strip()
+        require(re.fullmatch(r"[a-f0-9]{12,64}",cid) is not None,"invalid pooler identity")
+        command=json.loads(cmd(["docker","inspect","--format","{{json .Config.Cmd}}",cid],stack,timeout=10))
+        result["command_status"]=pooler_command_state(command)
+    except (ValueError,OSError,TypeError,subprocess.SubprocessError):
+        result["command_status"]="INCOMPLETE"
+    try:
+        raw=cmd(compose+["exec","-T","db","psql","-X","-q","-A","-t","-v","ON_ERROR_STOP=1",
+                         "-U","postgres","-d","_supabase","-c","BEGIN READ ONLY; "+POOLER_DB_SQL+" COMMIT;"],
+                stack,timeout=15)
+        result["db_flags"]=pooler_db_flags(raw)
+        result["db_status"]="CAPTURED"
+    except (ValueError,OSError,TypeError,subprocess.SubprocessError):
+        result["db_status"]="INCOMPLETE"
+    if result["log_status"]!="CAPTURED" or result["command_status"]=="INCOMPLETE" or result["db_status"]!="CAPTURED":
+        result["status"]="PARTIAL"
+    return result
+
+
 def start_full(compose,stack,evidence):
     evidence.update(status="INCOMPLETE",return_code=None,categories=[],services={})
     try:
@@ -140,7 +219,6 @@ def start_full(compose,stack,evidence):
         evidence["return_code"]=process.returncode
         evidence["categories"]=startup_categories(process.stderr+"\n"+process.stdout)
         require(process.returncode==0,"full stack startup failed")
-        evidence["status"]="COMPOSE_WAIT_PASS"
     except subprocess.TimeoutExpired as exc:
         evidence["categories"]=["STARTUP_TIMEOUT"]
         raise
@@ -151,9 +229,17 @@ def start_full(compose,stack,evidence):
             evidence["state_capture"]="INCOMPLETE"
         else:
             evidence["state_capture"]="CAPTURED"
+            pooler=evidence["services"].get("supavisor",{})
+            if pooler.get("state") in ("exited","dead") or pooler.get("health")=="unhealthy":
+                try:
+                    evidence["pooler_failure"]=collect_pooler_failure(compose,stack)
+                except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
+                    evidence["pooler_failure"]={"status":"INCOMPLETE"}
     require(evidence["state_capture"]=="CAPTURED" and
-            all(x["state"]=="running" and x.get("health")!="unhealthy" for x in evidence["services"].values()),
+            set(evidence["services"])==topology.EXPECTED and
+            all(x["state"]=="running" and x.get("health")=="healthy" for x in evidence["services"].values()),
             "full startup state incomplete")
+    evidence["status"]="COMPOSE_WAIT_PASS"
 
 
 def api(method,path,key,token=None,body=None,prefer=None):

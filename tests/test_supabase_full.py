@@ -68,3 +68,51 @@ class FullSupabaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 full.start_full(["docker","compose"],self.root,evidence)
         self.assertEqual(evidence["services"]["api-gw"]["state"],"NOT_CREATED")
+
+    def test_pooler_failure_classification_is_allowlisted(self):
+        log="** (Postgrex.Error) ERROR 28P01 (invalid_password) secret_password\n** (MatchError) no match of right hand side value: private_token"
+        result=full.pooler_log_evidence(log)
+        self.assertEqual(result["categories"],["DB_AUTH_FAILURE","MATCH_ERROR","POSTGREX_ERROR"])
+        self.assertNotIn("secret_password",str(result))
+        self.assertNotIn("private_token",str(result))
+        self.assertEqual(full.pooler_log_evidence("arbitrary private URL")["categories"],[])
+
+    def test_pooler_command_classification(self):
+        expected=["/bin/sh","-c",full.POOLER_COMMAND]
+        self.assertEqual(full.pooler_command_state(expected),"EXPECTED_RUNTIME_COMMAND")
+        escaped=expected[:2]+[expected[2].replace("$(cat","$$(cat")]
+        self.assertEqual(full.pooler_command_state(escaped),"UNEXPANDED_COMPOSE_ESCAPE")
+        self.assertEqual(full.pooler_command_state(["/bin/sh","-c","private command"]),"UNEXPECTED_COMMAND")
+
+    def test_pooler_db_probe_only_accepts_boolean_vector(self):
+        self.assertEqual(full.pooler_db_flags("t|t|f|f|t|f"),{
+            "supavisor_schema":True,"migration_table":True,"tenants_table":False,
+            "users_table":False,"supabase_admin_role":True,"pgbouncer_role":False})
+        for raw in ("t|f","t|t|f|f|t|secret","t|t|f|f|t|f\nprivate"):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                full.pooler_db_flags(raw)
+
+    def test_failed_pooler_diagnostics_does_not_mask_startup_failure(self):
+        from unittest.mock import patch
+        import subprocess
+        states={k:{"state":"running","health":"starting"} for k in topology.EXPECTED}
+        states["supavisor"]={"state":"exited","exit_code":1}
+        evidence={}
+        failed=subprocess.CompletedProcess([],1,"","container supavisor exited")
+        with patch.object(full.subprocess,"run",return_value=failed),patch.object(full,"collect_startup_state",return_value=states),patch.object(full,"collect_pooler_failure",return_value={"status":"CAPTURED"}) as capture:
+            with self.assertRaises(ValueError):
+                full.start_full(["docker","compose"],self.root,evidence)
+            capture.assert_called_once()
+        self.assertEqual(evidence["status"],"INCOMPLETE")
+        self.assertEqual(evidence["pooler_failure"],{"status":"CAPTURED"})
+
+    def test_compose_success_with_starting_health_does_not_pass(self):
+        from unittest.mock import patch
+        import subprocess
+        states={k:{"state":"running","health":"healthy"} for k in topology.EXPECTED}
+        states["supavisor"]["health"]="starting"
+        evidence={}
+        with patch.object(full.subprocess,"run",return_value=subprocess.CompletedProcess([],0,"","")),patch.object(full,"collect_startup_state",return_value=states):
+            with self.assertRaises(ValueError):
+                full.start_full(["docker","compose"],self.root,evidence)
+        self.assertEqual(evidence["status"],"INCOMPLETE")
