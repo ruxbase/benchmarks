@@ -1,0 +1,34 @@
+name: Supabase fixture SQL diagnostic
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  sql-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+        env:
+          POSTGRES_PASSWORD: disposable-ci-only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Generate and load diagnostic fixture
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          python3 tests/supabase_sql_shim.py "$RUNNER_TEMP/bench-sql"
+          python3 seed_supabase.py --dataset "$RUNNER_TEMP/bench-sql/fixture" --auth-map "$RUNNER_TEMP/bench-sql/map.json" --out "$RUNNER_TEMP/bench-sql/seed.sql" --confirm-disposable
+          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$RUNNER_TEMP/bench-sql/shim.sql"
+          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$RUNNER_TEMP/bench-sql/seed.sql"
+          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < tests/supabase_sql_probe.sql
