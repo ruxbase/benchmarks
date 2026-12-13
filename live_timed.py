@@ -78,7 +78,7 @@ def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appw
             "fresh hosted CI required")
     require(platform in read_bench.RANKED and auth_probe.valid_token(token),"ordinary token required")
     read_bench.target_origin(origin)
-    require(manifest["profile"]=="small" and manifest["post_count"] in (200,10000),"unexpected CI fixture")
+    require(manifest["profile"]=="small" and manifest["post_count"] in (200,4000,10000),"unexpected CI fixture")
     require(not direct_rest or platform=="supabase","invalid direct REST mode")
     env={"BENCH_USER_TOKEN":token}
     if platform=="supabase":

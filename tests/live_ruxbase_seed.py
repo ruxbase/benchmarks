@@ -10,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import seed_ruxbase as seed
 import auth_load
+import live_mixed
 
 
 def main():
@@ -20,7 +21,7 @@ def main():
     a=p.parse_args()
     seed.require(a.confirm_disposable,"disposable confirmation required")
     port=seed.deployment_origin(a.deployment)
-    client=seed.Client(port,180)
+    client=seed.Client(port,300)
     email=os.environ["BENCH_ADMIN_EMAIL"]
     password=os.environ["BENCH_ADMIN_PASSWORD"]
     admin=seed.auth(client,"_superusers",email,password)
@@ -28,12 +29,12 @@ def main():
     seed.ok(client,"PATCH","/api/settings",admin,{"batch":{"enabled":True,"maxRequests":25,"timeout":30,"maxBodySize":2097152}})
     out=Path(a.out)
     out.mkdir(mode=0o700,exist_ok=False)
-    # CI-only 200-post dataset. Do not change the public benchmark profiles.
-    with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+    # Shared CI-only 4000-post dataset for distinct ordinary mixed updates.
+    with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
         dataset.generate(out/"fixture","small",42)
         manifest=dataset.verify(out/"fixture")
         result=seed.seed(client,manifest,email,password,out/"seed")
-    seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==1100,"live seed validation failed")
+    seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==manifest["total_rows"],"live seed validation failed")
     auth={}
     try:
         auth_load.run("ruxbase",f"http://127.0.0.1:{port}",manifest,
@@ -48,7 +49,13 @@ def main():
         live_timed.run("ruxbase",f"http://127.0.0.1:{port}",out/"fixture",manifest,token,out/"timed",timed)
     finally:
         print(json.dumps({"timed":timed},indent=2,allow_nan=False))
-    print(json.dumps({"status":"LIVE_RUXBASE_DIAGNOSTIC_PASS","rows":1100,"verified_rows":result["verified_rows"],"probes":result["probes"],"ranked_ready":False},indent=2))
+    mixed={}
+    try:
+        live_mixed.run("ruxbase",f"http://127.0.0.1:{port}",out/"fixture",manifest,token,out/"mixed",mixed,
+                       lambda:seed.verify_table(seed.Client(port,40),"posts",manifest,admin))
+    finally:
+        print(json.dumps({"timed_mixed":mixed},indent=2,allow_nan=False))
+    print(json.dumps({"status":"LIVE_RUXBASE_DIAGNOSTIC_PASS","rows":manifest["total_rows"],"verified_rows":result["verified_rows"],"probes":result["probes"],"ranked_ready":False},indent=2))
     return 0
 
 

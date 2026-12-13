@@ -14,8 +14,10 @@ from urllib.parse import urlencode
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import seed_supabase
+import read_bench
 import supabase_storage
 import auth_load
+import live_mixed
 
 PIN="d65dacdb74d173f73839c98c09d74ddcc88a6502"
 SERVICES=("db","auth","rest","realtime","storage","imgproxy")
@@ -116,9 +118,9 @@ def run(source,out):
         result["images"]={k:{"tag":selected[k]["image"],"image_id":cmd(["docker","inspect","--format","{{.Image}}",
                          cmd(compose+["ps","-q",k],stack).strip()]).strip()} for k in SERVICES}
         stage="create native users"
-        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
             manifest=dataset.generate(out/"fixture")
-            users=list(dataset.rows("users",200,42))
+            users=list(dataset.rows("users",manifest["post_count"],manifest["seed"]))
             mapping={}
             passwords={}
             for u in users:
@@ -142,7 +144,7 @@ def run(source,out):
             selected_columns=[c for c in columns if c!="auth_id"]
             query="SELECT row_to_json(q) FROM (SELECT "+",".join(selected_columns)+" FROM public.bench_"+table+" ORDER BY id) q;"
             rows=[json.loads(line) for line in persisted(stack,compose,query).splitlines() if line]
-            expected=list(dataset.rows(table,200,42))
+            expected=list(dataset.rows(table,manifest["post_count"],manifest["seed"]))
             check(rows==expected,"persisted canonical rows mismatch")
             counts[table]=len(rows)
         result["verified_rows"]=counts
@@ -154,7 +156,7 @@ def run(source,out):
                                 {"email":u["email"],"password":passwords[u["id"]]})
             check(status==200 and isinstance(body,dict) and body.get("user",{}).get("id")==mapping[u["id"]],"password login failed")
             tokens.append(body["access_token"])
-        posts=list(dataset.rows("posts",200,42))
+        posts=list(dataset.rows("posts",manifest["post_count"],manifest["seed"]))
         positive=foreign=queries=0
         for tenant,token in enumerate(tokens):
             own=[r for r in posts if r["tenant_id"]==dataset.record_id("t",tenant)]
@@ -245,12 +247,21 @@ def run(source,out):
         result["timed"]={}
         live_timed.run("supabase",f"http://127.0.0.1:{REST_PORT}",out/"fixture",manifest,tokens[0],
                        out/"timed",result["timed"],anon_key=values["ANON_KEY"],direct_rest=True)
-        stage="independent fixture verification after Realtime and Storage"
+        stage="actual stack timed mixed"
+        def scan_posts():
+            query="SELECT row_to_json(q) FROM (SELECT "+",".join(read_bench.FIELDS)+" FROM public.bench_posts ORDER BY id) q;"
+            rows=[json.loads(line) for line in persisted(stack,compose,query).splitlines() if line]
+            check(rows==posts,"mixed canonical post mismatch")
+            return len(rows)
+        result["timed_mixed"]={}
+        live_mixed.run("supabase",f"http://127.0.0.1:{REST_PORT}",out/"fixture",manifest,tokens[0],
+                       out/"mixed",result["timed_mixed"],scan_posts,anon_key=values["ANON_KEY"])
+        stage="independent fixture verification after Realtime, Storage and mixed"
         for table in dataset.TABLES:
             cols=[c for c in seed_supabase.COLUMNS[table] if c!="auth_id"]
             query="SELECT row_to_json(q) FROM (SELECT "+",".join(cols)+" FROM public.bench_"+table+" ORDER BY id) q;"
             rows=[json.loads(line) for line in persisted(stack,compose,query).splitlines() if line]
-            check(rows==list(dataset.rows(table,200,42)),"post-Realtime canonical mismatch")
+            check(rows==list(dataset.rows(table,manifest["post_count"],manifest["seed"])),"post-Realtime canonical mismatch")
         result["independently_restored_rows"]=counts
         stage="runtime image identity observation"
         import runtime_inventory

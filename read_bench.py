@@ -221,25 +221,37 @@ def validate_summary(summary, rate, seconds):
             "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
 
 
-def direct_rest_plan(workload):
+def direct_rest_plan(workload, *, allow_ci_mixed=False):
     """Hosted CI direct PostgREST only; gateway remains the normal contract."""
-    if workload["platform"]!="supabase" or workload["mode"] not in ("read","query") or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
-        raise ValueError("direct REST requires hosted CI and read-only Supabase")
-    for item in [*workload["records"],workload["foreign"],*workload.get("queries",[])]:
+    modes=("mixed",) if allow_ci_mixed is True else ("read","query")
+    if workload["platform"]!="supabase" or workload["mode"] not in modes or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
+        raise ValueError("direct REST requires hosted CI and explicit mode admission")
+    if allow_ci_mixed and (workload["rate"],workload["seconds"],workload["write_percent"],workload["tenant"],workload["owner"])!=(10,10,20,0,0):
+        raise ValueError("direct REST mixed requires bounded CI contract")
+    seen=set()
+    for item in [*workload["records"],workload["foreign"],*workload.get("queries",[]),
+                 *workload.get("reads",[]),*workload.get("writes",[])]:
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
         if not item["path"].startswith("/rest/v1/"):
             raise ValueError("invalid gateway path")
         item["path"]=item["path"].removeprefix("/rest/v1")
     workload["topology"]="direct_rest"
+    if allow_ci_mixed:
+        workload["ci_direct_mixed"]=True
     return workload
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False):
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
     workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if ci_direct_mixed and (not direct_rest or mode!="mixed" or manifest["post_count"]!=4000 or manifest["seed"]!=42):
+        raise ValueError("invalid CI-only mixed fixture or mode")
     if direct_rest:
-        direct_rest_plan(workload)
+        direct_rest_plan(workload,allow_ci_mixed=ci_direct_mixed)
     if mode=="mixed" and repeat!=1:
         raise ValueError("mixed diagnostic requires one repetition; verify restoration before another")
     env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","SYSTEMROOT","TMPDIR","SSL_CERT_FILE","SSL_CERT_DIR")}
@@ -261,6 +273,8 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
              "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
              "write_response_contract":workload.get("write_response_contract"),
              "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
+    if ci_direct_mixed:
+        receipt["ci_direct_mixed"]=True
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
     save()

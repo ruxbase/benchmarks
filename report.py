@@ -54,8 +54,15 @@ def extract(path):
         if expected is None or response_contract!=expected:
             raise ValueError("missing or mismatched mutation response contract")
     topology=r.get("topology","native_api")
-    if topology not in ("native_api","direct_rest") or (topology=="direct_rest" and (r["platform"]!="supabase" or mode=="mixed")):
+    direct_mixed=topology=="direct_rest" and mode=="mixed"
+    if topology not in ("native_api","direct_rest") or (topology=="direct_rest" and r["platform"]!="supabase"):
         raise ValueError("invalid receipt topology")
+    if direct_mixed:
+        if r.get("ci_direct_mixed") is not True or r["fixture"].get("post_count")!=4000 or r["fixture"].get("seed")!=42 or (
+                rate,seconds,repeat,r.get("write_percent"),r.get("tenant"),r.get("owner"))!=(10,10,1,20,0,0):
+            raise ValueError("invalid direct REST mixed receipt")
+    elif "ci_direct_mixed" in r:
+        raise ValueError("unexpected CI mixed marker")
     group={"topology":topology,"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
            "tenant":r["tenant"],"fixture_sha256":fixture,
            "write_percent":r.get("write_percent") if mode=="mixed" else None,
