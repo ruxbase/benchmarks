@@ -60,6 +60,12 @@ def run(platform,probe,evidence):
                 if platform in ("supabase","appwrite"):
                     require(receipt.get("ready_subscribers")==3 and receipt.get("ready_anonymous_observer")==1,
                             "Realtime subscription readiness incomplete")
+                if platform=="supabase":
+                    for key,value in (("restore_expected_pairs",3),("restore_received_frames",3),
+                                      ("restore_received_pairs",3),("closed_subscribers",4)):
+                        require(type(receipt.get(key)) is int and receipt[key]==value,
+                                "Supabase restore drain or close evidence incomplete")
+                    require(receipt.get("stream_failures")==[],"Supabase stream failure")
                 if platform=="appwrite":
                     require(receipt.get("producer")=="scoped_setup_key_diagnostic_only" and
                             receipt.get("native_mixed_enabled") is False,"Appwrite producer contract changed")

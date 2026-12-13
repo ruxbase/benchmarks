@@ -40,3 +40,23 @@ class RepeatRealtimeTests(unittest.TestCase):
         with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}):
             with self.assertRaises(ValueError):
                 r.run("appwrite",probe,{})
+
+    def test_supabase_requires_restore_drain_and_close(self):
+        def good(receipt,deadline):
+            self.good(receipt,deadline)
+            receipt.update(frames_by_subscriber={"A1":2,"A2":2,"B1":2,"anon":0},
+                           ready_subscribers=3,ready_anonymous_observer=1,
+                           restore_expected_pairs=3,restore_received_frames=3,
+                           restore_received_pairs=3,closed_subscribers=4,stream_failures=[])
+        with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}):
+            self.assertEqual(r.run("supabase",good,{})["completed_rounds"],3)
+            for field in ("restore_expected_pairs","restore_received_frames","restore_received_pairs",
+                          "closed_subscribers","stream_failures"):
+                evidence={}
+                def bad(receipt,deadline):
+                    good(receipt,deadline)
+                    receipt.pop(field)
+                with self.assertRaises(ValueError):
+                    r.run("supabase",bad,evidence)
+                self.assertEqual(evidence["completed_rounds"],0)
+                self.assertEqual(evidence["rounds"][1]["status"],"NOT_RUN")

@@ -28,6 +28,13 @@ export function reconcile(events,expected,starts){
     request_start_to_receive_ms:{min:Math.min(...latency),mean:latency.reduce((a,b)=>a+b,0)/latency.length,max:Math.max(...latency)}};
 }
 
+// Validate both generations without filtering unexpected or late measured frames.
+export function reconcileRestoration(events,boundary,expected,starts,restoreExpected,restoreStarts){
+  check(Number.isInteger(boundary)&&boundary>=0&&boundary<=events.length,'invalid observation boundary');
+  reconcile(events.slice(0,boundary),expected,starts);
+  return reconcile(events.slice(boundary),restoreExpected,restoreStarts);
+}
+
 class Subscriber {
   constructor(name,token,anon,events) {
     this.name=name; this.joined=false; this.subscribed=false; this.failure=null; this.closing=false; this.id=null;
@@ -62,14 +69,23 @@ class Subscriber {
     this.socket.addEventListener('close',()=>{if(!this.closing)this.failure='unexpected close';});
   }
   heartbeat(){if(this.socket.readyState===WebSocket.OPEN)this.socket.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'heartbeat'}));}
-  close(){this.closing=true;this.socket.close();}
+  async close(){
+    this.closing=true;
+    if(this.socket.readyState===WebSocket.CLOSED)return;
+    await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('socket close timeout')),3000);
+      this.socket.addEventListener('close',()=>{clearTimeout(timeout);resolve();},{once:true});
+      this.socket.close();
+    });
+  }
 }
 
 async function run(input,evidence) {
   check(Array.isArray(input.rows)&&input.rows.length===2&&input.rows[0].tenant_id!==input.rows[1].tenant_id,'invalid fixture');
   check(Array.isArray(input.tokens)&&input.tokens.length===3&&input.tokens.every(t=>typeof t==='string'&&t.length>0)&&typeof input.anon==='string','invalid credentials');
   const rows=input.rows,tokens=[input.tokens[0],input.tokens[2]],events=[],expected=new Map(),starts=new Map(),subs=[],changed=new Set();
-  let timer;
+  let timer, boundary=null;
+  const restoreExpected=new Map(),restoreStarts=new Map();
   const verifyStreams=()=>check(subs.every(s=>!s.failure),'subscription stream failure');
   async function api(method,row,token,title){
     const u=new URL('http://127.0.0.1:18300/bench_posts');
@@ -108,18 +124,42 @@ async function run(input,evidence) {
     evidence.expected_pairs=expected.size;evidence.received_frames=events.length;
     evidence.frames_by_subscriber=Object.fromEntries(subs.map(s=>[s.name,events.filter(e=>e.name===s.name).length]));
     Object.assign(evidence,reconcile(events,expected,starts));
+    boundary=events.length;
     evidence.phase='restore';
   } finally {
-    clearInterval(timer);
-    evidence.stream_failures=subs.filter(s=>s.failure).map(s=>s.name);
-    for(const sub of subs)sub.close();
     let failure=false;
-    for(const tenant of changed)try{
-      const row=rows[tenant],result=await api('PATCH',row,tokens[tenant],row.title);
-      check(Array.isArray(result)&&result.length===1&&exact(result[0],row),'restore mismatch');
-      await verify(row,tokens[tenant]);evidence.restored_posts++;
-    }catch{failure=true;}
-    check(!failure,'restoration failed');
+    try{
+      // Keep the old subscriptions alive until exact restore WAL events arrive.
+      // A successful REST readback alone does not prove Realtime has drained WAL.
+      for(const tenant of changed)try{
+        const row=rows[tenant];
+        restoreStarts.set(JSON.stringify([row.id,row.title]),performance.now());
+        for(const name of tenant===0?['A1','A2']:['B1'])restoreExpected.set(JSON.stringify([name,row.id,row.title]),row);
+        const result=await api('PATCH',row,tokens[tenant],row.title);
+        check(Array.isArray(result)&&result.length===1&&exact(result[0],row),'restore mismatch');
+        await verify(row,tokens[tenant]);evidence.restored_posts++;
+      }catch{failure=true;}
+      check(!failure,'restoration failed');
+      if(boundary!==null){
+        evidence.phase='restore_observe';
+        await sleep(4000);
+        verifyStreams();
+        evidence.restore_expected_pairs=restoreExpected.size;
+        evidence.restore_received_frames=events.length-boundary;
+        evidence.restore_received_pairs=reconcileRestoration(events,boundary,expected,starts,restoreExpected,restoreStarts).received_pairs;
+      }
+    }finally{
+      clearInterval(timer);
+      const closed=await Promise.allSettled(subs.map(sub=>sub.close()));
+      evidence.stream_failures=subs.filter(s=>s.failure).map(s=>s.name);
+      evidence.closed_subscribers=closed.filter(x=>x.status==='fulfilled').length;
+      check(closed.every(x=>x.status==='fulfilled'),'socket close failed');
+      if(boundary!==null){
+        verifyStreams();
+        // Also reject any late frame received during close.
+        reconcileRestoration(events,boundary,expected,starts,restoreExpected,restoreStarts);
+      }
+    }
   }
   check(evidence.restored_posts===2&&evidence.acknowledged_mutations===4,'incomplete mutations');
   evidence.status='DIAGNOSTIC_PASS';evidence.phase='complete';
