@@ -70,6 +70,21 @@ class ExportTests(unittest.TestCase):
         self.assertNotIn('table_name: "bench_users"',rules)
         self.assertNotIn("excluded_columns",rules)
         self.assertNotIn("acl_world",rules)
+        self.assertEqual(rules.count("acl_authenticated: UPDATE"),1)
+        self.assertEqual(rules.count("update_access_rule:"),1)
+        self.assertIn("_ROW_.author_id",rules)
+        for field in ("id","logical_id","tenant_id","author_id","category_id"):
+            self.assertIn("NOT (\'"+field+"\' IN _REQ_FIELDS_)",rules)
+        for statement in ("UPDATE bench_posts SET author_id=\'u00000000000001\' WHERE id=1",
+                          "UPDATE bench_posts SET category_id=\'g00000000000001\' WHERE id=1",
+                          "UPDATE bench_posts SET logical_id=\'p000000000fffff\' WHERE id=1",
+                          "UPDATE bench_posts SET id=999999 WHERE id=1"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"benchmark post identity immutable"):
+                db.execute(statement)
+        original=db.execute("SELECT title FROM bench_posts WHERE id=1").fetchone()[0]
+        db.execute("UPDATE bench_posts SET title=\'changed\' WHERE id=1")
+        self.assertEqual(db.execute("SELECT title FROM bench_posts WHERE id=1").fetchone()[0],"changed")
+        db.execute("UPDATE bench_posts SET title=? WHERE id=1",(original,))
 
     def test_trailbase_auth_mismatch_rollback(self):
         m=self.mapping("trailbase")
