@@ -47,9 +47,11 @@ def matching(platform,body,expected):
     if platform=="trailbase":
         if not isinstance(body,dict) or type(body.get("id")) is not int or body["id"]!=int(expected["id"][1:],16)+1:
             return False
-        if type(body.get("published")) not in (int,bool) or body["published"] not in (0,1):
-            return False
-        body=dict(body,id=body.get("logical_id"),published=bool(body["published"]))
+        body=dict(body,id=body.get("logical_id"))
+        if "published" in expected:
+            if type(body.get("published")) not in (int,bool) or body["published"] not in (0,1):
+                return False
+            body["published"]=bool(body["published"])
     return isinstance(body,dict) and all(k in body and type(body[k]) is type(v) and body[k]==v for k,v in expected.items())
 
 

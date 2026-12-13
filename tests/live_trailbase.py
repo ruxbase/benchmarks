@@ -20,6 +20,7 @@ import report
 import auth_probe
 import trailbase_realtime
 import trailbase_storage
+import crud_records
 import auth_load
 import native_runtime
 
@@ -115,7 +116,7 @@ def run(binary,out,archive):
         stage="initialize native file table"
         storage_migration=depot/"migrations/main/U1800000000__benchmark_files.sql"
         with fixtures.private_file(storage_migration) as f:
-            f.write(trailbase_storage.SCHEMA)
+            f.write(trailbase_storage.SCHEMA+"\n"+crud_records.SQLITE_SCHEMA)
         command(binary,depot,"migration","apply",timeout=60)
         stage="configure and start actual API"
         config='email {}\nserver { application_name: "Benchmark" site_url: "http://127.0.0.1:18400" }\nauth { user_identifier: REQUIRE_EMAIL }\njobs {}\n'
@@ -130,6 +131,7 @@ def run(binary,out,archive):
                 entry+=' update_access_rule: '+json.dumps(update)+' enable_subscriptions: true'
             entries.append(entry+' }')
         entries.append(trailbase_storage.config_entry())
+        entries.append(crud_records.trailbase_config())
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
         server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
@@ -260,6 +262,13 @@ def run(binary,out,archive):
         stage="real TrailBase realtime fanout"
         result["realtime"]={}
         trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1],result["realtime"])
+        stage="ordinary create read delete contract"
+        def scan_crud():
+            with sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True,timeout=3) as db:
+                db.row_factory=sqlite3.Row
+                return [dict(row) for row in db.execute("SELECT * FROM bench_crud ORDER BY id")]
+        result["create_read_delete"]={}
+        crud_records.run("trailbase",f"http://127.0.0.1:{PORT}",[owner,peer_token,tokens[1]],scan_crud,result["create_read_delete"])
         stage="native protected file diagnostic"
         result["storage"]={}
         trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],result["storage"])

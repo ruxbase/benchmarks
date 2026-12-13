@@ -51,3 +51,22 @@ class RelationTests(unittest.TestCase):
         row=next(dataset.rows("comments",200,42))
         with self.assertRaises(ValueError):
             r.canonical("ruxbase",dict(row,post_id="p00000000000001"),row)
+
+    def test_trailbase_non_post_records_and_strict_post_boolean(self):
+        for table in ("comments","categories","posts"):
+            row=next(dataset.rows(table,200,42))
+            native=dict(row,id=1,logical_id=row["id"])
+            if table=="posts":
+                native["published"]=int(row["published"])
+            self.assertEqual(r.canonical("trailbase",native,row),row)
+            for bad in (dict(native,id=2),dict(native,logical_id="wrong"),dict(native,tenant_id="wrong")):
+                with self.assertRaises(ValueError):
+                    r.canonical("trailbase",bad,row)
+            if table=="posts":
+                for bad_value in (None,2,"1",1.0):
+                    with self.assertRaises(ValueError):
+                        r.canonical("trailbase",dict(native,published=bad_value),row)
+                missing=dict(native)
+                del missing["published"]
+                with self.assertRaises(ValueError):
+                    r.canonical("trailbase",missing,row)
