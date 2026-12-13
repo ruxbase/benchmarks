@@ -34,4 +34,9 @@ jobs:
           done
           port=$(cat "$RUNNER_TEMP/read-port")
           python3 read_bench.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --rate 10 --seconds 10 --confirm-disposable
-          cat results/point-read-*/receipt.json
+      - name: Print sanitized diagnostic evidence even on failure
+        if: always()
+        run: |
+          for f in results/point-read-*/receipt.json results/point-read-*/trial-*.json; do
+            if test -f "$f"; then cat "$f"; fi
+          done

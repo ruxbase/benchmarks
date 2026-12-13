@@ -137,7 +137,7 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed):
         env["BENCH_SUMMARY_PATH"]=str(summary)
         trial={"trial":i+1,"status":"FAIL"}
         try:
-            proc=subprocess.run([exe,"run","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
+            proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
                                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20,check=False)
             trial["exit_code"]=proc.returncode
             if summary.is_file():
