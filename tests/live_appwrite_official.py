@@ -27,7 +27,7 @@ PORT=18080
 IMAGE="appwrite/appwrite:2.8.0"
 SCOPES=["health.read","users.read","users.write","databases.read","databases.write",
         "tables.read","tables.write","columns.read","columns.write","indexes.read",
-        "indexes.write","rows.read","rows.write"]
+        "indexes.write","rows.read","rows.write","buckets.read","buckets.write","files.read","files.write"]
 DOCKER=["docker","--host","unix:///var/run/docker.sock"]
 
 
@@ -220,7 +220,7 @@ def run(out):
             dataset.verify(out/"fixture")
         result["fixture"]=manifest
         result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
-        app.seed(app.Client(PORT,PROJECT,300),manifest,secret,result["seed"],write_contract=True)
+        app.seed(app.Client(PORT,PROJECT,360),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True)
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
         result["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
