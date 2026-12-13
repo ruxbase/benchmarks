@@ -21,6 +21,9 @@ import read_bench
 import report
 import runtime_inventory
 import seed_supabase
+import realtime_repeat
+import storage_repeat
+import supabase_storage
 import sources
 from live_supabase import cmd, persisted, point
 
@@ -457,6 +460,34 @@ def run(source,out):
         stage="gateway timed read and query"
         result["timed"]={}
         timed(out,out/"fixture",manifest,tokens[0],anon,result["timed"])
+        stage="gateway peer ordinary login"
+        peer=users[1]
+        code,body=api("POST","/auth/v1/token?grant_type=password",anon,
+                      body={"email":peer["email"],"password":passwords[peer["id"]]})
+        require(code==200 and body["user"]["id"]==mapping[peer["id"]],"gateway peer login failed")
+        peer_token=body["access_token"]
+        require(len(set(tokens+[peer_token,anon,service]))==5,"gateway peer identity mismatch")
+        stage="gateway Realtime exact repeated delivery"
+        persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
+        payload={"rows":[a,b],"tokens":[tokens[0],peer_token,tokens[1]],"anon":anon,
+                 "topology":"official_envoy_gateway"}
+        script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
+        result["gateway_realtime"]={}
+        def realtime_round(receipt,deadline):
+            realtime_repeat.node_round(script,payload,receipt,deadline,85)
+            require(receipt.get("topology")=="official_envoy_gateway","Realtime route evidence mismatch")
+        realtime_repeat.run("supabase",realtime_round,result["gateway_realtime"])
+        require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"Realtime restoration mismatch")
+        result["gateway_realtime_verified"]=True
+        stage="gateway protected Storage repeated lifecycle"
+        result["gateway_storage"]={}
+        def storage_round(receipt,deadline):
+            supabase_storage.probe(service,anon,tokens[0],peer_token,tokens[1],
+                mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
+                lambda sql:persisted(stack,compose,sql),receipt,gateway=True)
+            require(receipt.get("topology")=="official_envoy_gateway","Storage route evidence mismatch")
+        storage_repeat.run("supabase",storage_round,result["gateway_storage"])
+        result["gateway_storage_verified"]=True
         stage="verify final canonical rows and service identities"
         require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"final row scan mismatch")
         result["runtime_after"]={}
