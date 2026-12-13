@@ -83,3 +83,32 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(sum(len(v.get("services",{})) for v in ledger["platforms"].values()),33)
         self.assertEqual(sum(not e["local_build"] for v in ledger["platforms"].values()
                              for e in v.get("services",{}).values()),32)
+
+    def test_containerd_target_requires_selected_manifest(self):
+        repo,ref,root,manifest,cfg,m=fixture()
+        chain=p.resolve(ref,lambda ref,config=False:m[(ref,config)])
+        entry={"image_id":p.digest(root),"repo_digests":[repo+"@"+p.digest(root)]}
+        desc={"digest":p.digest(manifest),"mediaType":p.OCI_MANIFEST,"size":len(manifest),
+              "platform":{"os":"linux","architecture":"amd64"}}
+        self.assertFalse(p.matches(entry,chain))
+        self.assertEqual(p.runtime_binding(entry,chain,desc),"PLATFORM_MANIFEST_MATCH")
+        for bad in (None,dict(desc,digest=p.digest(root)),dict(desc,platform={"os":"linux","architecture":"arm64"}),
+                    dict(desc,mediaType=p.OCI_INDEX)):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                p.runtime_binding(entry,chain,bad)
+        with self.assertRaises(ValueError):
+            p.runtime_binding(dict(entry,repo_digests=["wrong/repo@"+p.digest(root)]),chain,desc)
+
+    def test_legacy_config_and_conflicting_descriptor(self):
+        repo,ref,root,manifest,cfg,m=fixture()
+        chain=p.resolve(ref,lambda ref,config=False:m[(ref,config)])
+        entry={"image_id":p.digest(cfg),"repo_digests":[repo+"@"+p.digest(root)]}
+        self.assertEqual(p.runtime_binding(entry,chain,None),"LEGACY_CONFIG_MATCH")
+        with self.assertRaises(ValueError):
+            p.runtime_binding(entry,chain,{"digest":p.digest(root),"mediaType":p.OCI_INDEX,"size":1})
+
+    def test_candidate_preserves_historical_mismatches(self):
+        value=p.load_chain_candidate()
+        self.assertEqual(len(value["services"]),32)
+        self.assertEqual(value["historical_mismatches"],32)
+        self.assertFalse(value["ranked_ready"])

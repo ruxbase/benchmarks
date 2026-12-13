@@ -8,6 +8,8 @@ permissions:
 jobs:
   live-core:
     runs-on: ubuntu-latest
+    env:
+      BENCH_VERIFY_REGISTRY: 'true'
     timeout-minutes: 23
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

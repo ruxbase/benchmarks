@@ -11,6 +11,7 @@ import time
 
 ROOT=Path(__file__).resolve().parent
 LEDGER=ROOT/"configs/runtime-observations-phase03.json"
+CHAIN_CANDIDATE=ROOT/"configs/registry-chains-phase03.json"
 CAP=420
 MAX_RAW=4*1024*1024
 DIGEST=re.compile(r"sha256:[a-f0-9]{64}")
@@ -108,6 +109,52 @@ def matches(observation,resolved):
         ref in digests for ref in (repo+"@"+resolved["root_digest"],repo+"@"+resolved["platform_manifest_digest"]))
 
 
+def runtime_binding(observation,chain,manifest_descriptor):
+    repo=chain["repository"]
+    require(any(repo+"@"+d in observation["repo_digests"] for d in
+                (chain["root_digest"],chain["platform_manifest_digest"])),"repository digest mismatch")
+    identity=observation["image_id"]
+    if manifest_descriptor is not None:
+        desc=descriptor(manifest_descriptor,{OCI_MANIFEST,DOCKER_MANIFEST})
+        require(desc["digest"]==chain["platform_manifest_digest"],"container platform manifest mismatch")
+        platform=desc.get("platform")
+        require(platform is None or (isinstance(platform,dict) and platform.get("os")=="linux"
+                and platform.get("architecture")=="amd64" and platform.get("variant") in (None,"","v1")),
+                "container platform mismatch")
+        require(identity in (chain["root_digest"],chain["platform_manifest_digest"],chain["config_digest"]),
+                "unknown runtime image identity")
+        return "PLATFORM_MANIFEST_MATCH"
+    require(matches(observation,chain),"platform descriptor required for non-config image identity")
+    return "LEGACY_CONFIG_MATCH"
+
+
+def load_chain_candidate():
+    value=json.loads(CHAIN_CANDIDATE.read_bytes())
+    require(value.get("schema")==1 and value.get("status")=="REGISTRY_CHAINS_OBSERVED_REVIEW_REQUIRED"
+            and value.get("ranked_ready") is False and value.get("historical_mismatches")==32
+            and value.get("historical_matches")==0 and value.get("registry_chain_verified")==32,
+            "invalid chain candidate")
+    require(value["ledger_sha256"]==hashlib.sha256(LEDGER.read_bytes()).hexdigest(),"chain candidate ledger mismatch")
+    ledger=load_ledger()
+    expected={name+"/"+svc:e for name,p in ledger["platforms"].items()
+              for svc,e in p.get("services",{}).items() if not e["local_build"]}
+    require(set(value["services"])==set(expected),"chain candidate service mismatch")
+    for key,row in value["services"].items():
+        e=expected[key]
+        chain=row["registry_chain"]
+        repo,tag,pinned=split_ref(e["requested_image"])
+        require(row["requested_image"]==e["requested_image"] and row["observed_image_id"]==e["image_id"]
+                and row["observed_repo_digests"]==e["repo_digests"] and row["status"]=="OBSERVATION_MISMATCH",
+                "historical observation modified")
+        require(chain["repository"]==repo and chain["platform"]=="linux/amd64"
+                and all(isinstance(chain[k],str) and DIGEST.fullmatch(chain[k])
+                        for k in ("root_digest","platform_manifest_digest","config_digest"))
+                and (pinned is None or pinned==chain["root_digest"])
+                and e["image_id"]==chain["root_digest"] and repo+"@"+chain["root_digest"] in e["repo_digests"],
+                "invalid registry chain")
+    return value
+
+
 def load_ledger():
     value=json.loads(LEDGER.read_bytes())
     require(value.get("schema")==1 and value.get("ranked_ready") is False
@@ -148,10 +195,11 @@ def fetcher(deadline):
     return fetch
 
 
-def run(out):
+def run(out,chain_only=False):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
     ledger=load_ledger()
+    chain_candidate=load_chain_candidate() if chain_only else None
     started=time.monotonic()
     fetch=fetcher(started+CAP)
     cache={}
@@ -183,6 +231,10 @@ def run(out):
                     result["unresolved"]+=1
                     continue
                 row["registry_chain"]=resolved
+                if chain_only and resolved!=chain_candidate["services"][key]["registry_chain"]:
+                    row["status"]="REGISTRY_CHAIN_CHANGED"
+                    result["unresolved"]+=1
+                    continue
                 result["registry_chain_verified"]+=1
                 if matches(entry,resolved):
                     row["status"]="MATCH"
@@ -194,6 +246,8 @@ def run(out):
                 ("observation_matches","observation_mismatches","unresolved"))==32,"incomplete accounting")
         if result["unresolved"]==0 and time.monotonic()-started<=CAP:
             result["status"]="OBSERVATIONS_MATCH_REVIEW_REQUIRED" if result["observation_mismatches"]==0 else "OBSERVATION_MISMATCH"
+            if chain_only and result["observation_mismatches"]==32:
+                result["status"]="REGISTRY_CHAINS_REVERIFIED_RUNTIME_REOBSERVATION_REQUIRED"
     finally:
         result["elapsed_seconds"]=time.monotonic()-started
         if result["elapsed_seconds"]>CAP:
@@ -204,11 +258,13 @@ def run(out):
             json.dump(result,f,indent=2,allow_nan=False)
         print(json.dumps(result,indent=2,allow_nan=False))
     # Mismatches and unresolved requests are a failed verification, not a ranking.
-    return 0 if result["status"]=="OBSERVATIONS_MATCH_REVIEW_REQUIRED" else 2
+    return 0 if result["status"]=="OBSERVATIONS_MATCH_REVIEW_REQUIRED" or (chain_only and
+        result["status"]=="REGISTRY_CHAINS_REVERIFIED_RUNTIME_REOBSERVATION_REQUIRED") else 2
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out",required=True)
+    parser.add_argument("--chain-only",action="store_true",help="Reverify chains only; retain historic mismatch")
     args=parser.parse_args()
-    raise SystemExit(run(args.out))
+    raise SystemExit(run(args.out,args.chain_only))

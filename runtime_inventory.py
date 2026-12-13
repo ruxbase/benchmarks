@@ -15,6 +15,7 @@ import deployment
 import resources
 import stage_resources
 import sources
+import registry_provenance
 
 CAP=120
 DIGEST=r"[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}"
@@ -225,6 +226,30 @@ def observe_ci(platform,project,origin,model,out,evidence):
                 sorted(actual["repo_digests"])==entry["repo_digests"] and
                 isolation(entry["container_id"],deadline)==entry["isolation"],
                 "runtime generation changed after reference verification")
+    if os.environ.get("BENCH_VERIFY_REGISTRY")=="true":
+        chains=registry_provenance.load_chain_candidate()["services"]
+        binding={}
+        evidence["registry_runtime_binding"]=binding
+        for name,ref in sorted(refs.items()):
+            if model[name].get("build"):
+                require(platform=="ruxbase" and name=="app","unexpected local build")
+                binding[name]={"status":"LOCAL_BUILD_PROVENANCE_REQUIRED"}
+                continue
+            expected=chains[platform+"/"+name]
+            require(ref==expected["requested_image"],"registry candidate requested reference differs")
+            entry=snapshot["services"][name]
+            row={"status":"INCOMPLETE"}
+            binding[name]=row
+            try:
+                desc=json.loads(resources.docker(deadline,"inspect","--format","{{json .ImageManifestDescriptor}}",entry["container_id"]))
+            except (ValueError,OSError,subprocess.SubprocessError):
+                desc=None
+            row["status"]=registry_provenance.runtime_binding(entry,expected["registry_chain"],desc)
+            row["manifest_digest"]=desc["digest"] if desc else None
+            row["registry_chain"]=expected["registry_chain"]
+        require(resources.identify(project,deadline)==ids and all(isolation(e["container_id"],deadline)==e["isolation"]
+                for e in snapshot["services"].values()),"runtime changed after registry binding")
+        evidence["registry_binding_status"]="EXTERNAL_IDENTITIES_VERIFIED_REVIEW_REQUIRED"
     # A locally built image can have RepoDigests; that is not a registry or
     # source-to-image attestation. Keep provenance unresolved explicitly.
     evidence["local_build_services"]=sorted(name for name,svc in model.items() if svc.get("build"))

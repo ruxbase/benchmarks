@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'registry_provenance.py'
+      - 'configs/registry-chains-phase03.json'
       - 'tests/test_registry_provenance.py'
       - 'configs/runtime-observations-phase03.json'
       - '.github/workflows/registry-provenance.yml'
@@ -25,8 +26,8 @@ jobs:
             timeout 120s sudo apt-get install -y --no-install-recommends skopeo
           fi
           skopeo --version
-      - name: Verify exact registry chains and observed identities
-        run: timeout 450s python3 registry_provenance.py --out "$RUNNER_TEMP/registry-provenance/receipt.json"
+      - name: Reverify registry chains only (historic runtime mismatch retained)
+        run: timeout 450s python3 registry_provenance.py --chain-only --out "$RUNNER_TEMP/registry-provenance/receipt.json"
       - name: Upload sanitized receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

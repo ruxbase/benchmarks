@@ -494,7 +494,8 @@ def run(source,out):
         runtime_inventory.observe_ci("supabase",project,ORIGIN,model["services"],out/"runtime-after",result["runtime_after"])
         before=result["runtime_before"]["inventory"]["services"]
         after=result["runtime_after"]["inventory"]["services"]
-        require(before==after,"full topology changed during gateway checks")
+        require(before==after and result["runtime_before"].get("registry_runtime_binding")==
+                result["runtime_after"].get("registry_runtime_binding"),"full topology changed during gateway checks")
         require(time.monotonic()-started<=CAP,"full diagnostic cap exceeded")
         result.update(status="DIAGNOSTIC_PASS",full_topology_runtime_verified=True,gateway_http_verified=True)
     except (ValueError,OSError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as e:

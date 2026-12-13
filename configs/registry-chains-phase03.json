@@ -1,0 +1,528 @@
+{
+  "schema": 1,
+  "status": "REGISTRY_CHAINS_OBSERVED_REVIEW_REQUIRED",
+  "ranked_ready": false,
+  "run_id": 49160747891,
+  "job_id": 151228805068,
+  "artifact_id": 16695637718,
+  "artifact_zip_sha256": "fc698cdd745a2be6c834fc817947a2ae058e20b20ad2030d87e80fd30b6ceed0",
+  "candidate": "a2f124d6fe9494035285a4de4a19986bf9815dbc",
+  "ledger_sha256": "77eccb67e042ca35c33d4d238bb4762a574e77f5363885bfddd364677650a746",
+  "registry_chain_verified": 32,
+  "historical_matches": 0,
+  "historical_mismatches": 32,
+  "services": {
+    "ruxbase/postgres": {
+      "requested_image": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      "observed_image_id": "sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      "observed_repo_digests": [
+        "pgvector/pgvector@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "pgvector/pgvector",
+        "root_digest": "sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+        "platform_manifest_digest": "sha256:a5b06db72c44033b10fde7f303aad2a543e87a314dd6c2a680848067defd3760",
+        "config_digest": "sha256:d18c959de3185bf6bea68e5995a6548ccbbf5e8ab7d77507fa34a94e01671d68",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/api-gw": {
+      "requested_image": "envoyproxy/envoy:v1.39.6",
+      "observed_image_id": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed",
+      "observed_repo_digests": [
+        "envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "envoyproxy/envoy",
+        "root_digest": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed",
+        "platform_manifest_digest": "sha256:9d117c1fbb4432621ed14603bc6e8da4fdf4602e702cc4ef8f40d59b7766489e",
+        "config_digest": "sha256:428234866d4d24ec1d40cc7e44858a5a07de40bf31f143dd86472485235c3d33",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/auth": {
+      "requested_image": "supabase/gotrue:v2.199.0",
+      "observed_image_id": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+      "observed_repo_digests": [
+        "supabase/gotrue@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/gotrue",
+        "root_digest": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+        "platform_manifest_digest": "sha256:142266ae24accd46cc211d17dae89efa763c0e954f10cb43ca5a31f3c91d30cc",
+        "config_digest": "sha256:e71d986b432eb396980d0f27e50a289e7bf3ff1a447e372f97b3e47d1ca2b3d8",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/db": {
+      "requested_image": "supabase/postgres:17.6.1.136",
+      "observed_image_id": "sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00",
+      "observed_repo_digests": [
+        "supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/postgres",
+        "root_digest": "sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00",
+        "platform_manifest_digest": "sha256:5a4314708484bec672de2c09653a5c01fb1c84a998564ac231b0325e2238ed5b",
+        "config_digest": "sha256:f519727303f0af6862882be2a30f420e28710d4209226e681aaddb2c01d12d9b",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/functions": {
+      "requested_image": "supabase/edge-runtime:v1.79.2",
+      "observed_image_id": "sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb",
+      "observed_repo_digests": [
+        "supabase/edge-runtime@sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/edge-runtime",
+        "root_digest": "sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb",
+        "platform_manifest_digest": "sha256:23766e9bd4c8f4883897e72bae42208d52924fa9002ee96797b93ea3d584929d",
+        "config_digest": "sha256:90ae561d609cc42b584dd1ca4c1671de151113e30d72c37e39696289753a7b9e",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/imgproxy": {
+      "requested_image": "ghcr.io/imgproxy/imgproxy:v4.0.25",
+      "observed_image_id": "sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb",
+      "observed_repo_digests": [
+        "ghcr.io/imgproxy/imgproxy@sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "ghcr.io/imgproxy/imgproxy",
+        "root_digest": "sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb",
+        "platform_manifest_digest": "sha256:405b563a1fe604ccdac7375b2bfd2286f1024dfe858785d4d185312dfaeeef26",
+        "config_digest": "sha256:b73fb6c944adecb18a209f232ca48c60ac377303466ee285014fa304d5f23931",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/meta": {
+      "requested_image": "supabase/postgres-meta:v0.100.1",
+      "observed_image_id": "sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025",
+      "observed_repo_digests": [
+        "supabase/postgres-meta@sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/postgres-meta",
+        "root_digest": "sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025",
+        "platform_manifest_digest": "sha256:e8c4a091fd505544cc5335abccb7e8555c65c16a78058f03269de8ee824bed2f",
+        "config_digest": "sha256:3ceccd238dc05e30a7412e26c553f7d92fea22adda430d4cf3a910e7f3e1e1ad",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/realtime": {
+      "requested_image": "supabase/realtime:v2.177.1",
+      "observed_image_id": "sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d",
+      "observed_repo_digests": [
+        "supabase/realtime@sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/realtime",
+        "root_digest": "sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d",
+        "platform_manifest_digest": "sha256:2474004957321cafbb5fb879590fec7f31b11047c9d509466f790dbf55884cdc",
+        "config_digest": "sha256:0191eabae3cbc830fc6e71e9d3afa2e0642f760f69d8c82810c673b0a6f65b3a",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/rest": {
+      "requested_image": "postgrest/postgrest:v14.18",
+      "observed_image_id": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+      "observed_repo_digests": [
+        "postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "postgrest/postgrest",
+        "root_digest": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+        "platform_manifest_digest": "sha256:c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0",
+        "config_digest": "sha256:455fe971661e8c8c2722aece9f1e40e15871fb350724ca5433d54e40f5ade3c8",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/storage": {
+      "requested_image": "supabase/storage-api:v1.98.7",
+      "observed_image_id": "sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f",
+      "observed_repo_digests": [
+        "supabase/storage-api@sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/storage-api",
+        "root_digest": "sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f",
+        "platform_manifest_digest": "sha256:57bb8e5ac1da1b4f2517dfafbcaa312a12cc6c8a4ccfead026252e98424202be",
+        "config_digest": "sha256:92f9e268888c2536e0c0c9c688582e13938bfb0795196ec7e9428401aee1df22",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/studio": {
+      "requested_image": "supabase/studio:2026.11.30-sha-2135b29",
+      "observed_image_id": "sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925",
+      "observed_repo_digests": [
+        "supabase/studio@sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/studio",
+        "root_digest": "sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925",
+        "platform_manifest_digest": "sha256:ce02239a80f6d29b5969da7ce9ef1e2ea0e4a0117620add15491f9926169fb3f",
+        "config_digest": "sha256:8b1a752ca176647c69827427ea729be4a27f1dd534fb5a5f1fce558b699b4b2f",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "supabase/supavisor": {
+      "requested_image": "supabase/supavisor:2.10.2",
+      "observed_image_id": "sha256:f3b520dbbb6cac7963d82a59c853346e69d0fe1d1900128cfe104a1a0b0832cf",
+      "observed_repo_digests": [
+        "supabase/supavisor@sha256:f3b520dbbb6cac7963d82a59c853346e69d0fe1d1900128cfe104a1a0b0832cf"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "supabase/supavisor",
+        "root_digest": "sha256:f3b520dbbb6cac7963d82a59c853346e69d0fe1d1900128cfe104a1a0b0832cf",
+        "platform_manifest_digest": "sha256:d78e1ed39b714a04625c78ffe25cf4e168101623d7f3bf165b01c1dc821f081e",
+        "config_digest": "sha256:2854b10863270547d0b1b20026cc5dcc2b1ca56775d21acfb8b0213ac5ec3688",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-autogravity": {
+      "requested_image": "ghcr.io/appwrite/autogravity:0.0.11",
+      "observed_image_id": "sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104",
+      "observed_repo_digests": [
+        "ghcr.io/appwrite/autogravity@sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "ghcr.io/appwrite/autogravity",
+        "root_digest": "sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104",
+        "platform_manifest_digest": "sha256:66cef54377f03a53391ac170433e800e6a54e9d8c4823a18505737d44b0325a7",
+        "config_digest": "sha256:e68e89642f24d690e4cffc3449b8fd08bf1a9493a076082f91dfbda65083c2c0",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-browser": {
+      "requested_image": "appwrite/browser:0.3.10",
+      "observed_image_id": "sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a",
+      "observed_repo_digests": [
+        "appwrite/browser@sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/browser",
+        "root_digest": "sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a",
+        "platform_manifest_digest": "sha256:4781cd6a366cfd356f6b9e5576ad57978c0bfae4d1e5032a2bae449537b7b613",
+        "config_digest": "sha256:fce30d6a5e87f097f2d45e66b410729a931e5c90934a526f08c8ba504e2fac7d",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-console": {
+      "requested_image": "appwrite/new:1.2.401-self-hosted",
+      "observed_image_id": "sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6",
+      "observed_repo_digests": [
+        "appwrite/new@sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/new",
+        "root_digest": "sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6",
+        "platform_manifest_digest": "sha256:c99a46f957187cbf8e645b82e698403e04d4e924f5ca242b2e4072d98693cd7d",
+        "config_digest": "sha256:e30ecc8d7660d6f6532b6fd95baec65dc17a765f88e42050134bbddedb3304ed",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-exiftool": {
+      "requested_image": "ghcr.io/appwrite/exiftool:0.1.1",
+      "observed_image_id": "sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9",
+      "observed_repo_digests": [
+        "ghcr.io/appwrite/exiftool@sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "ghcr.io/appwrite/exiftool",
+        "root_digest": "sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9",
+        "platform_manifest_digest": "sha256:eb99cf377c6e005ac6a85083021e4c4fc893653d521b24ea6d8e06f4df023363",
+        "config_digest": "sha256:8377ece320c7f0e407e6744d9404638f21a0929e635b60e062ffa0cff95388c9",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-geo": {
+      "requested_image": "appwrite/geo:0.3.2",
+      "observed_image_id": "sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb",
+      "observed_repo_digests": [
+        "appwrite/geo@sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/geo",
+        "root_digest": "sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb",
+        "platform_manifest_digest": "sha256:c9d402fb8597f4ed0e2197b23d190d8566835a248827a28ab83f23e29f048fc8",
+        "config_digest": "sha256:c829667f4cd6620721a962c9e29aeafd21dae88e2da34992b9e2e09903468373",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-mqtt": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-realtime": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-task-interval": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-task-maintenance": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-task-scheduler": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-worker": {
+      "requested_image": "appwrite/appwrite:2.8.0",
+      "observed_image_id": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+        "platform_manifest_digest": "sha256:11df4b989ca44f9905c6a9f6c22f28309279b97e7aba7332bac2cab12d6b3277",
+        "config_digest": "sha256:39b68242837057add7e7650b8ecc572deea95bbcaf97b454c33cb3f3c4a21e18",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-worker-executions": {
+      "requested_image": "appwrite/appwrite:2.8.0-worker-executions",
+      "observed_image_id": "sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d",
+        "platform_manifest_digest": "sha256:60a1bb0c3eb46bf161ea7f859a9c1bec3914349e302e0f358fd45bd2bcb8558d",
+        "config_digest": "sha256:95e2ab876fb44b83ed5f2b874f56c327c57db3cfd533d7f3c2a7e552fad69bfa",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/appwrite-worker-mails": {
+      "requested_image": "appwrite/appwrite:2.8.0-worker-mails",
+      "observed_image_id": "sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a",
+      "observed_repo_digests": [
+        "appwrite/appwrite@sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/appwrite",
+        "root_digest": "sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a",
+        "platform_manifest_digest": "sha256:940c5b01489728ca4edb7b905d0974398505773c16c8b720f7b14069658f5a50",
+        "config_digest": "sha256:7962e2b7f931d5ca879a9297f31c970d9ceb4301caa34d6cba5cead10971e95f",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/clickhouse": {
+      "requested_image": "clickhouse/clickhouse-server:26.4.3-alpine",
+      "observed_image_id": "sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b",
+      "observed_repo_digests": [
+        "clickhouse/clickhouse-server@sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "clickhouse/clickhouse-server",
+        "root_digest": "sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b",
+        "platform_manifest_digest": "sha256:2da1d099273c494b6ab3e273ea60dae65a95b29e2a4c48734919e6dffbf3188d",
+        "config_digest": "sha256:21d2f7bff4e875342273d6ece77ad3d9a5a0524300b40a58b5ed11b6ca573048",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/openruntimes-executor": {
+      "requested_image": "openruntimes/executor:1.3.10",
+      "observed_image_id": "sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81",
+      "observed_repo_digests": [
+        "openruntimes/executor@sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "openruntimes/executor",
+        "root_digest": "sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81",
+        "platform_manifest_digest": "sha256:8dbfe51f096abd48a4eb72a23116bde2db89f08977588bdb54245385489422a7",
+        "config_digest": "sha256:5772262b1b8095ee8cf717303d6187eb537772db09c403da9378c802deb10aeb",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/orchestrator": {
+      "requested_image": "ghcr.io/open-runtimes/orchestrator/orchestrator:5.0.0",
+      "observed_image_id": "sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527",
+      "observed_repo_digests": [
+        "ghcr.io/open-runtimes/orchestrator/orchestrator@sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "ghcr.io/open-runtimes/orchestrator/orchestrator",
+        "root_digest": "sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527",
+        "platform_manifest_digest": "sha256:1fc3fa117336b901e0b2dedcabbfb00830ee2f99aab734601b39240b86ab416e",
+        "config_digest": "sha256:985922e9f8a4f20f51a03b17ae3ed5bf679ecc96a5cc309a71ca1a9abb7d9555",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/postgresql": {
+      "requested_image": "appwrite/postgres:0.1.0",
+      "observed_image_id": "sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9",
+      "observed_repo_digests": [
+        "appwrite/postgres@sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "appwrite/postgres",
+        "root_digest": "sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9",
+        "platform_manifest_digest": "sha256:9b6ff41ecb56a51f48704466cfb34adc5ca910c7ab287287ec61809fb7661521",
+        "config_digest": "sha256:4f50e4e6c607cc7974a801ae213bbc1a3f8508445f4820796bc9b30681c3946d",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/redis": {
+      "requested_image": "redis:7.4.7-alpine",
+      "observed_image_id": "sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf",
+      "observed_repo_digests": [
+        "redis@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "redis",
+        "root_digest": "sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf",
+        "platform_manifest_digest": "sha256:b9f6cf0cab55fdd102fd2182deeae150457943d33439d18c6e2fc5666d3228c1",
+        "config_digest": "sha256:e08bd8d5a6774025cff22e5db8361f6a5d023811e84d77d0033e47d44970cc94",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    },
+    "appwrite/traefik": {
+      "requested_image": "traefik:3.8",
+      "observed_image_id": "sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267",
+      "observed_repo_digests": [
+        "traefik@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267"
+      ],
+      "status": "OBSERVATION_MISMATCH",
+      "registry_chain": {
+        "repository": "traefik",
+        "root_digest": "sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267",
+        "platform_manifest_digest": "sha256:46854f008e3e93eddbaaa5c8becee4e69cae62a019455f155a4c995e8263c429",
+        "config_digest": "sha256:3fb5b34b9ac920f74e1c3ea798a84077fe459721d037f020f7068c4e2ff9f231",
+        "platform": "linux/amd64",
+        "root_media_type": "application/vnd.oci.image.index.v1+json"
+      }
+    }
+  }
+}
