@@ -1,4 +1,7 @@
 import copy
+import os
+import stat
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -30,6 +33,47 @@ class OfficialTests(unittest.TestCase):
             if mutation=="host": m["services"]["worker"]["network_mode"]="host"
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):
                 a.validate_compose(m)
+
+    def test_prepare_private_files_preserves_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            for name in a.GENERATED_FILES:
+                (folder/name).write_text("synthetic")
+            (folder/"clickhouse-init.sh").chmod(0o755)
+            with patch.object(a,"cmd") as cmd:
+                result=a.prepare_generated_files(folder)
+                cmd.assert_not_called()
+            self.assertEqual(result["files_verified"],4)
+            self.assertEqual(stat.S_IMODE((folder/".env").stat().st_mode),0o600)
+            self.assertEqual(stat.S_IMODE((folder/"clickhouse-init.sh").stat().st_mode),0o755)
+
+    def test_refuse_symlink_hardlink_and_public_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/"install"
+            folder.mkdir(mode=0o700)
+            for name in a.GENERATED_FILES:
+                (folder/name).write_text("synthetic")
+            target=Path(tmp)/"outside"
+            target.write_text("preserve")
+            env=folder/".env"
+            env.unlink()
+            env.symlink_to(target)
+            with patch.object(a,"cmd") as cmd:
+                with self.assertRaises(ValueError):
+                    a.prepare_generated_files(folder)
+                cmd.assert_not_called()
+                env.unlink()
+                os.link(target,env)
+                with self.assertRaises(ValueError):
+                    a.prepare_generated_files(folder)
+                cmd.assert_not_called()
+                env.unlink()
+                env.write_text("synthetic")
+                folder.chmod(0o755)
+                with self.assertRaises(ValueError):
+                    a.prepare_generated_files(folder)
+                cmd.assert_not_called()
+            self.assertEqual(target.read_text(),"preserve")
 
     def test_refuse_non_ci_before_docker(self):
         with patch.dict("os.environ",{},clear=True),patch.object(a,"cmd") as cmd:

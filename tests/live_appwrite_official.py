@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -47,6 +48,35 @@ def installer_args(folder):
                    "-v",str(folder)+":/usr/src/code/appwrite:rw","--entrypoint","install",IMAGE,
                    "--interactive=N","--no-start=true","--database=postgresql","--topology=combined",
                    "--http-port=127.0.0.1:18080","--https-port=127.0.0.1:18443","--domain=localhost"]
+
+
+GENERATED_FILES=(".env","docker-compose.yml","clickhouse-config.xml","clickhouse-init.sh")
+
+
+def prepare_generated_files(folder):
+    """Transfer only installer outputs to the private runner user.
+
+    Official installer runs as container root. Do not chmod/chown the
+    checkout, Docker socket, or any service volumes.
+    """
+    folder=Path(folder)
+    root=folder.lstat()
+    check(stat.S_ISDIR(root.st_mode) and root.st_uid==os.getuid()
+          and stat.S_IMODE(root.st_mode)==0o700,"private installer directory required")
+    paths=[folder/name for name in GENERATED_FILES]
+    for path in paths:
+        info=path.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink==1,"unsafe generated file")
+        check(info.st_uid in (0,os.getuid()),"unexpected generated owner")
+    foreign=[str(path) for path in paths if path.lstat().st_uid!=os.getuid()]
+    if foreign:
+        cmd(["sudo","-n","chown","--no-dereference",f"{os.getuid()}:{os.getgid()}","--",*foreign],timeout=10)
+    for path in paths:
+        info=path.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.getuid(),
+              "generated file ownership verification failed")
+    (folder/".env").chmod(0o600)
+    return {"files_verified":len(paths),"ownership_transfers":len(foreign),"env_mode":"0600"}
 
 
 def validate_compose(model):
@@ -112,9 +142,9 @@ def run(out):
     start=time.monotonic()
     try:
         cmd(installer_args(folder),timeout=110)
-        for name in (".env","docker-compose.yml","clickhouse-config.xml","clickhouse-init.sh"):
-            check((folder/name).is_file(),"official generated file missing")
-        (folder/".env").chmod(0o600)
+        stage="prepare private installer outputs"
+        result["generated_files"]=prepare_generated_files(folder)
+        stage="validate official generated compose"
         compose=DOCKER+["compose","-p",PROJECT,"--env-file",str(folder/".env"),"-f",str(folder/"docker-compose.yml")]
         model=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
         result["declared_services"]=validate_compose(model)
@@ -149,8 +179,12 @@ def run(out):
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
         result["failed_stage"]=stage
         result["failure_class"]=type(e).__name__
+        if isinstance(e,OSError):
+            result["failure_errno"]=e.errno
+        if type(e) is ValueError and str(e) in ("private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed"):
+            result["failure_reason"]=str(e)
         # Only fixed assertions/status, never raw process output or API bodies.
-        if type(e) is ValueError and str(e).startswith(("command failed: docker","GET request failed","POST request failed","PATCH request failed")):
+        if type(e) is ValueError and str(e).startswith(("command failed: docker","command failed: sudo","GET request failed","POST request failed","PATCH request failed")):
             result["failure_reason"]=str(e)
     finally:
         if compose is not None:
