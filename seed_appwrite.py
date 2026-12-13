@@ -152,10 +152,14 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt):
+def seed(client,manifest,key,receipt,write_contract=False):
     stage="verify fresh project"
     sessions=[]
+    ordinary_tokens={}
     try:
+        if write_contract:
+            check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+                  "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
         check(ver.get("version")==RELEASE,"Appwrite version mismatch")
         check(ok(client,"GET","/v1/users",(200,),key=key).get("total")==0,"fresh empty project users required")
@@ -208,6 +212,7 @@ def seed(client,manifest,key,receipt):
             stage="ordinary password login and JWT"
             cookie,jwt=login(client,user,passwords[user["id"]])
             sessions.append(cookie)
+            ordinary_tokens[i]=jwt
             receipt["ordinary_logins"]+=1
             tenant=user["tenant_id"]
             own=[r for r in posts if r["tenant_id"]==tenant]
@@ -240,6 +245,13 @@ def seed(client,manifest,key,receipt):
         stage="shared password login diagnostic"
         import auth_probe
         receipt["shared_auth_probe"]=auth_probe.probe("appwrite",f"http://127.0.0.1:{client.port}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]],appwrite_project=client.project)
+        if write_contract:
+            stage="isolated Appwrite write contract"
+            import appwrite_write_contract
+            peer_cookie,peer_jwt=login(client,users[1],passwords[users[1]["id"]])
+            sessions.append(peer_cookie)
+            receipt["write_contract"]=appwrite_write_contract.probe(client,key,manifest,users,ordinary_tokens[0],
+                                                                    peer_jwt,ordinary_tokens[2])
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage

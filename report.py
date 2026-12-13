@@ -10,7 +10,7 @@ import statistics
 import sys
 
 from bench import RANKED
-from read_bench import validate_summary, validate_mode
+from read_bench import validate_summary, validate_mode, MIXED_RESPONSE
 
 KINDS={"POINT_READ_DIAGNOSTIC":"read","QUERY_DIAGNOSTIC":"query","MIXED_DIAGNOSTIC":"mixed"}
 COLUMNS=("platform","mode","status","rate","seconds","trial","valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction","receipt_sha256")
@@ -37,7 +37,16 @@ def extract(path):
     if len(r["trials"])>repeat:
         raise ValueError("too many trials")
     fixture=hashlib.sha256(json.dumps(r["fixture"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
-    group={"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
+    response_contract=None
+    if mode=="mixed":
+        expected=MIXED_RESPONSE.get(r["platform"])
+        response_contract=r.get("write_response_contract")
+        # Legacy Ruxbase/Supabase receipts used full-record responses.
+        if response_contract is None and expected=="full_record":
+            response_contract=expected
+        if expected is None or response_contract!=expected:
+            raise ValueError("missing or mismatched mutation response contract")
+    group={"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
            "tenant":r["tenant"],"fixture_sha256":fixture,
            "write_percent":r.get("write_percent") if mode=="mixed" else None,
            "owner":r.get("owner") if mode=="mixed" else None,

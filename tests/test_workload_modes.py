@@ -28,9 +28,10 @@ class WorkloadTests(unittest.TestCase):
             {"method":"limit","values":[10]}])
 
     def test_unique_owned_mutations(self):
-        for platform in ("ruxbase","supabase"):
+        for platform in ("ruxbase","supabase","trailbase"):
             for pct in (5,20,50):
                 p=r.extend_plan(self.plan(platform),"mixed",pct)
+                self.assertEqual(p["write_response_contract"],"empty_ack_then_readback" if platform=="trailbase" else "full_record")
                 self.assertEqual(len(p["writes"]),101*pct//100)
                 ids={w["expected"]["id"] for w in p["writes"]}
                 self.assertEqual(len(ids),len(p["writes"]))
@@ -41,7 +42,7 @@ class WorkloadTests(unittest.TestCase):
                     self.assertEqual({k:v for k,v in w["expected"].items() if k!="title"},{k:v for k,v in w["updated"].items() if k!="title"})
 
     def test_unsupported_mutations_fail_closed(self):
-        for p in (self.plan("appwrite"),self.plan("trailbase"),self.plan(posts=200),self.plan(rate=100)):
+        for p in (self.plan("appwrite"),self.plan("trailbase",posts=200),self.plan(posts=200),self.plan(rate=100)):
             with self.assertRaises(ValueError):
                 r.extend_plan(p,"mixed")
 

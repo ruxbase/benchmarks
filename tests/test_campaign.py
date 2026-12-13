@@ -12,6 +12,8 @@ class CampaignTests(unittest.TestCase):
         self.assertLessEqual(sum(s["budget_seconds"] for s in p),c.CAP)
         self.assertEqual([s["state"] for s in p],["PLANNED"]*4)
         p=c.stages("trailbase",True,True)
+        self.assertEqual([s["state"] for s in p],["PLANNED"]*4)
+        p=c.stages("appwrite",True,True)
         self.assertEqual([s["state"] for s in p],["PLANNED","PLANNED","UNSUPPORTED","PLANNED"])
         self.assertEqual(c.stages("supabase",False,False)[2]["state"],"NOT_REQUESTED")
 
