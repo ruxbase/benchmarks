@@ -12,6 +12,20 @@ import auth_probe
 import read_bench
 
 PATH="/api/records/v1/bench_posts/subscribe/"
+# Only fixed diagnostics; never emit event payloads, auth headers or raw exceptions.
+REASONS={
+    "oversized SSE frame","unexpected SSE field","SSE connection rejected",
+    "missing native subscription ping","SSE reader did not stop","unexpected SSE event",
+    "SSE sequence gap or duplicate","invalid SSE payload","foreign or mismatched SSE delivery",
+    "duplicate SSE delivery","invalid SSE timestamp","missing SSE deliveries",
+    "forbidden subscription accepted","two tenant posts required","SSE mutation readback mismatch",
+    "SSE owner update failed","SSE stream failure","SSE restore failed",
+}
+
+
+def safe_reason(exc):
+    return str(exc) if type(exc) is ValueError and str(exc) in REASONS else type(exc).__name__
+
 
 
 def require(ok,reason):
@@ -50,6 +64,7 @@ class Subscriber:
         self.events=events
         self.stop=threading.Event()
         self.failed=threading.Event()
+        self.failure_reason=None
         self.conn=http.client.HTTPConnection("127.0.0.1",port,timeout=12)
         self.thread=None
         try:
@@ -71,8 +86,9 @@ class Subscriber:
                 if kind=="comment":
                     continue
                 self.events.put_nowait((self.name,body,time.monotonic()))
-        except Exception:
+        except Exception as exc:
             if not self.stop.is_set():
+                self.failure_reason=safe_reason(exc)
                 self.failed.set()
 
     def close(self):
@@ -82,10 +98,12 @@ class Subscriber:
                 self.conn.sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        if self.thread:
-            self.thread.join(2)
-            require(not self.thread.is_alive(),"SSE reader did not stop")
-        self.conn.close()
+        try:
+            if self.thread:
+                self.thread.join(2)
+                require(not self.thread.is_alive(),"SSE reader did not stop")
+        finally:
+            self.conn.close()
 
 
 def reconcile(events,expected,starts):
@@ -125,7 +143,12 @@ def deny_subscription(port,path,token=None):
         conn.close()
 
 
-def run(port,request,rows,owner,peer,foreign):
+def run(port,request,rows,owner,peer,foreign,evidence=None):
+    if evidence is None:
+        evidence={}
+    evidence.update(status="INCOMPLETE",phase="preflight",subscribers_ready=0,
+                    forbidden_subscriptions_denied=0,acknowledged_mutations=0,
+                    verified_mutations=0,expected_pairs=0,received_frames=0,restored_posts=0)
     require(len(rows)==2 and rows[0]["tenant_id"]!=rows[1]["tenant_id"],"two tenant posts required")
     tokens=(owner,foreign)
     events=queue.Queue(maxsize=128)
@@ -135,11 +158,18 @@ def run(port,request,rows,owner,peer,foreign):
     def verify(path,token,want):
         status,body=request("GET",path,token)
         require(status==200 and auth_probe.matching("trailbase",body,want),"SSE mutation readback mismatch")
-    deny_subscription(port,PATH+"*")
-    deny_subscription(port,PATH+str(int(rows[0]["id"][1:],16)+1),foreign)
     try:
+        evidence["phase"]="anonymous subscription denial"
+        deny_subscription(port,PATH+"*")
+        evidence["forbidden_subscriptions_denied"]+=1
+        evidence["phase"]="foreign record subscription denial"
+        deny_subscription(port,PATH+str(int(rows[0]["id"][1:],16)+1),foreign)
+        evidence["forbidden_subscriptions_denied"]+=1
+        evidence["phase"]="subscribe"
         for name,token in (("A1",owner),("A2",peer),("B1",foreign)):
             subscribers.append(Subscriber(port,name,token,events))
+            evidence["subscribers_ready"]+=1
+        evidence["phase"]="mutate and verify"
         nonce=secrets.token_hex(6)
         for step in range(2):
             for tenant,row in enumerate(rows):
@@ -150,9 +180,13 @@ def run(port,request,rows,owner,peer,foreign):
                 starts[(row["id"],title)]=time.monotonic()
                 status,_=request("PATCH",path,tokens[tenant],{"title":title})
                 require(status==200,"SSE owner update failed")
+                evidence["acknowledged_mutations"]+=1
                 verify(path,tokens[tenant],want)
+                evidence["verified_mutations"]+=1
                 for name in (("A1","A2") if tenant==0 else ("B1",)):
                     expected[(name,row["id"],title)]=want
+        evidence["expected_pairs"]=len(expected)
+        evidence["phase"]="observe"
         collected=[]
         deadline=time.monotonic()+4
         while time.monotonic()<deadline:
@@ -160,17 +194,40 @@ def run(port,request,rows,owner,peer,foreign):
                 collected.append(events.get(timeout=max(0.001,deadline-time.monotonic())))
             except queue.Empty:
                 break
-        require(not any(sub.failed.is_set() for sub in subscribers),"SSE stream failure")
+        evidence["received_frames"]=len(collected)
+        evidence["frames_by_subscriber"]={sub.name:sum(1 for name,_,_ in collected if name==sub.name) for sub in subscribers}
+        evidence["reader_failures"]={sub.name:sub.failure_reason for sub in subscribers if sub.failed.is_set()}
+        # Record only shape and count, never actual field values.
+        evidence["frame_types"]=dict(Counter(
+            "update" if isinstance(body,dict) and "Update" in body else
+            "error" if isinstance(body,dict) and "Error" in body else "other"
+            for _,body,_ in collected))
+        evidence["phase"]="reconcile"
+        require(not evidence["reader_failures"],"SSE stream failure")
         result=reconcile(collected,expected,starts)
         result.update(subscribers=3,acknowledged_mutations=4,forbidden_subscriptions_denied=2)
+    except Exception as exc:
+        evidence["failure_reason"]=safe_reason(exc)
+        raise
     finally:
+        failures=[]
         for sub in subscribers:
-            sub.close()
+            try:
+                sub.close()
+            except Exception as exc:
+                failures.append({"phase":"close","reason":safe_reason(exc)})
         for tenant in sorted(changed):
-            row=rows[tenant]
-            path=read_bench.record_path("trailbase",row)
-            status,_=request("PATCH",path,tokens[tenant],{"title":row["title"]})
-            require(status==200,"SSE restore failed")
-            verify(path,tokens[tenant],row)
-    result["restored_posts"]=len(changed)
-    return result
+            try:
+                row=rows[tenant]
+                path=read_bench.record_path("trailbase",row)
+                status,_=request("PATCH",path,tokens[tenant],{"title":row["title"]})
+                require(status==200,"SSE restore failed")
+                verify(path,tokens[tenant],row)
+                evidence["restored_posts"]+=1
+            except Exception as exc:
+                failures.append({"phase":"restore","reason":safe_reason(exc)})
+        evidence["cleanup_failures"]=failures
+        if failures:
+            raise ValueError("SSE restore failed")
+    evidence.update(result,phase="complete")
+    return evidence

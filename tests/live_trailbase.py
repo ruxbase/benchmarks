@@ -235,7 +235,8 @@ def run(binary,out):
         require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
                 "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
         stage="real TrailBase realtime fanout"
-        result["realtime"]=trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1])
+        result["realtime"]={}
+        trailbase_realtime.run(PORT,request,rows[:2],owner,peer_token,tokens[1],result["realtime"])
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:
@@ -257,12 +258,12 @@ def run(binary,out):
             db.close()
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
-    except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
+    except (ValueError,OSError,EOFError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
         result["failed_stage"]=stage
         result["failure_reason"]=str(e) if type(e) is ValueError and str(e) in (
             "TrailBase CLI command failed: migration","point-read mismatch","ordered query mismatch",
             "native password login failed","TrailBase process exited during startup","foreign read not denied",
-            "anonymous read not denied","TrailBase API not ready","invalid record","private auth map API must be absent (HTTP 405)") else type(e).__name__
+            "anonymous read not denied","TrailBase API not ready","invalid record","private auth map API must be absent (HTTP 405)",*trailbase_realtime.REASONS) else type(e).__name__
     finally:
         if server is not None and server.poll() is None:
             server.terminate()

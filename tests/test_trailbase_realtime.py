@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest.mock import patch
 import dataset
 import trailbase_realtime as t
 
@@ -28,3 +29,15 @@ class TrailbaseRealtimeTests(unittest.TestCase):
                        [("A1",{"Error":{"status":2},"seq":0},1.01)]):
             with self.assertRaises(ValueError):
                 t.reconcile(events,expected,starts)
+
+    def test_partial_failure_evidence_without_secret(self):
+        rows=list(dataset.rows("posts",200,42))[:2]
+        receipt={}
+        with patch.object(t,"deny_subscription",side_effect=ValueError("private raw value")):
+            with self.assertRaises(ValueError):
+                t.run(18400,None,rows,"a","peer","b",receipt)
+        self.assertEqual(receipt["phase"],"anonymous subscription denial")
+        self.assertEqual(receipt["failure_reason"],"ValueError")
+        self.assertEqual(receipt["cleanup_failures"],[])
+        self.assertEqual(receipt["status"],"INCOMPLETE")
+        self.assertNotIn("private raw value",str(receipt))
