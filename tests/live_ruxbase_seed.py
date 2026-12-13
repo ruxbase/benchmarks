@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import seed_ruxbase as seed
+import auth_load
 
 
 def main():
@@ -33,6 +34,12 @@ def main():
         manifest=dataset.verify(out/"fixture")
         result=seed.seed(client,manifest,email,password,out/"seed")
     seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==1100,"live seed validation failed")
+    auth={}
+    try:
+        auth_load.run("ruxbase",f"http://127.0.0.1:{port}",manifest,
+                      json.loads((out/"seed/users.local.json").read_text()),auth)
+    finally:
+        print(json.dumps({"auth_concurrency":auth},indent=2,allow_nan=False))
     print(json.dumps({"status":"LIVE_RUXBASE_DIAGNOSTIC_PASS","rows":1100,"verified_rows":result["verified_rows"],"probes":result["probes"],"ranked_ready":False},indent=2))
     return 0
 

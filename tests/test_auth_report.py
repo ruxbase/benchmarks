@@ -26,6 +26,25 @@ class AuthTests(unittest.TestCase):
                 if platform=="supabase":
                     self.assertEqual(req.call_args.args[2],"/auth/v1/logout?scope=local")
 
+    def test_supabase_direct_origins_and_gateway_unchanged(self):
+        m={"profile":"small","post_count":200,"seed":42}
+        row=next(dataset.rows("posts",200,42))
+        login={"user":{"email":"bench000@example.invalid"},"access_token":"fake"}
+        for direct in (False,True):
+            replies=[(200,login,1),(200,[row],2),(200,[],1),(200,[],1),(204,None,1)]
+            rest="http://127.0.0.1:18300"
+            auth="http://127.0.0.1:18999" if direct else rest
+            with patch.object(a,"request",side_effect=replies) as req:
+                out=a.probe("supabase",rest,m,0,0,"bench000@example.invalid","secret","anon",
+                            supabase_auth_origin=auth if direct else None)
+                self.assertEqual(out["status"],"DIAGNOSTIC_PASS")
+                calls=req.call_args_list
+                self.assertEqual(calls[0].args[:3],(auth,"POST",("/token" if direct else "/auth/v1/token")+"?grant_type=password"))
+                self.assertEqual(calls[-1].args[:3],(auth,"POST",("/logout" if direct else "/auth/v1/logout")+"?scope=local"))
+                for call in calls[1:4]:
+                    self.assertEqual(call.args[0],rest)
+                    self.assertTrue(call.args[2].startswith("/bench_posts?" if direct else "/rest/v1/bench_posts?"))
+
     def test_leak_rejected_and_session_cleanup(self):
         m={"profile":"small","post_count":200,"seed":42}
         row=next(dataset.rows("posts",200,42))

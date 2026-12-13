@@ -130,9 +130,12 @@ def competitor_probe(platform,origin,expected_user,own,foreign,password,project)
             "session_cleanup":cleanup}
 
 
-def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,appwrite_project=None):
+def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,appwrite_project=None,supabase_auth_origin=None):
     check(platform in read_bench.RANKED,"unsupported auth adapter")
     read_bench.target_origin(origin)
+    if supabase_auth_origin is not None:
+        check(platform=="supabase","direct auth origin requires Supabase")
+        read_bench.target_origin(supabase_auth_origin)
     check(type(tenant) is int and 0<=tenant<dataset.TENANTS and owner in (0,1),"invalid ordinary user")
     expected_user=next(r for r in dataset.rows("users",manifest["post_count"],manifest["seed"]) if r["id"]==dataset.record_id("u",tenant*2+owner))
     check(email==expected_user["email"] and isinstance(password,str) and 1<=len(password)<=4096,"canonical email or password missing")
@@ -149,29 +152,35 @@ def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,app
     else:
         path="/api/collections/bench_users/auth-with-password"
         body={"identity":email,"password":password}
-    status,result,login_ms=request(origin,"POST",path,headers,body)
+    auth_origin=supabase_auth_origin or origin
+    auth_path=path.removeprefix("/auth/v1") if supabase_auth_origin else path
+    started=time.monotonic()
+    status,result,login_ms=request(auth_origin,"POST",auth_path,headers,body)
+    token_ready_ms=(time.monotonic()-started)*1000
     check(status==200 and isinstance(result,dict),"login failed")
     identity=result.get("user" if platform=="supabase" else "record",{})
     token=result.get("access_token" if platform=="supabase" else "token")
     check(isinstance(token,str) and 1<=len(token)<=8192 and not re.search(r"[\r\n]",token),"invalid login token")
     auth=dict(headers,Authorization=("Bearer " if platform=="supabase" else "")+token)
+    own_path=own["path"].removeprefix("/rest/v1") if supabase_auth_origin else own["path"]
+    foreign_path=plan["foreign"]["path"].removeprefix("/rest/v1") if supabase_auth_origin else plan["foreign"]["path"]
     try:
         check(isinstance(identity,dict) and identity.get("email")==email,"login identity mismatch")
         if platform=="ruxbase":
             check(identity.get("id")==expected_user["id"] and identity.get("collectionName")=="bench_users","ordinary identity mismatch")
-        status,row,read_ms=request(origin,"GET",own["path"],auth)
+        status,row,read_ms=request(origin,"GET",own_path,auth)
         check(status==200 and matching(platform,row,own["expected"]),"authorized read failed")
-        status,row,_=request(origin,"GET",plan["foreign"]["path"],auth)
+        status,row,_=request(origin,"GET",foreign_path,auth)
         check(status in (401,403,404) or (platform=="supabase" and status==200 and row==[]),"cross-tenant read not denied")
-        status,row,_=request(origin,"GET",own["path"],headers)
+        status,row,_=request(origin,"GET",own_path,headers)
         check(status in (401,403,404) or (platform=="supabase" and status==200 and row==[]),"anonymous read not denied")
     finally:
         if platform=="supabase":
             # Revoke the just-created refresh session, not other user sessions.
-            status,_,_=request(origin,"POST","/auth/v1/logout?scope=local",auth)
+            status,_,_=request(auth_origin,"POST",("/logout" if supabase_auth_origin else "/auth/v1/logout")+"?scope=local",auth)
             check(status in (200,204),"local session cleanup failed")
     return {"kind":"PASSWORD_LOGIN_DIAGNOSTIC","platform":platform,"status":"DIAGNOSTIC_PASS",
-            "ranked_ready":False,"login_ms":login_ms,"authorized_read_ms":read_ms,
+            "ranked_ready":False,"login_ms":login_ms,"token_ready_ms":token_ready_ms,"authorized_read_ms":read_ms,
             "cross_tenant_denied":True,"anonymous_denied":True,
             "session_cleanup":"local refresh session revoked" if platform=="supabase" else "stateless token discarded; no revocation asserted"}
 

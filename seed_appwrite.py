@@ -179,13 +179,13 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False):
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
     ordinary_cookies={}
     try:
-        if write_contract or realtime or storage:
+        if write_contract or realtime or storage or auth_concurrency:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
@@ -318,6 +318,14 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             import appwrite_storage
             receipt["storage"]={}
             appwrite_storage.probe(client,key,users[0]["id"],ordinary_tokens[0],ordinary_tokens[2],receipt["storage"])
+        if auth_concurrency:
+            stage="bounded ordinary authentication concurrency"
+            import auth_load
+            check(client.deadline-time.monotonic()>90,"insufficient setup deadline")
+            receipt["auth_concurrency"]={}
+            auth_load.run("appwrite",f"http://127.0.0.1:{client.port}",manifest,
+                          {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
+                          receipt["auth_concurrency"],appwrite_project=client.project)
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage

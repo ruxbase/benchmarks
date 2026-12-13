@@ -15,6 +15,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import seed_supabase
 import supabase_storage
+import auth_load
 
 PIN="d65dacdb74d173f73839c98c09d74ddcc88a6502"
 SERVICES=("db","auth","rest","realtime","storage","imgproxy")
@@ -202,6 +203,12 @@ def run(source,out):
         supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],
                                mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
                                lambda sql:persisted(stack,compose,sql),result["storage"])
+        stage="bounded ordinary authentication concurrency"
+        result["auth_concurrency"]={}
+        auth_load.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,
+                      {x["id"]:{"email":x["email"],"password":passwords[x["id"]]} for x in users},
+                      result["auth_concurrency"],anon_key=values["ANON_KEY"],
+                      supabase_auth_origin=f"http://127.0.0.1:{AUTH_PORT}")
         stage="independent fixture verification after Realtime and Storage"
         for table in dataset.TABLES:
             cols=[c for c in seed_supabase.COLUMNS[table] if c!="auth_id"]
