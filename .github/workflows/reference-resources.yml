@@ -52,4 +52,5 @@ jobs:
           cat "$RUNNER_TEMP/resource.jsonl"
           test "$rc" -eq 0
           test "$sample_rc" -eq 0
-          grep -Eq 'number of failed transactions: 0' "$RUNNER_TEMP/pgbench.txt"
+          grep -Eq '^number of failed transactions: 0([[:space:]]|$)' "$RUNNER_TEMP/pgbench.txt"
+          grep -Eq '^number of transactions actually processed: [1-9][0-9]*([[:space:]]|$)' "$RUNNER_TEMP/pgbench.txt"
