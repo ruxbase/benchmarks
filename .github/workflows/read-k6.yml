@@ -37,9 +37,10 @@ jobs:
           port=$(cat "$RUNNER_TEMP/read-port")
           python3 campaign.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --out "$RUNNER_TEMP/quick-campaign" --allow-mutations --include-auth --confirm-disposable
           cat "$RUNNER_TEMP/quick-campaign/trials.csv"
+          python3 stress.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --out "$RUNNER_TEMP/read-ladder" --confirm-disposable
       - name: Print sanitized diagnostic evidence even on failure
         if: always()
         run: |
-          for f in "$RUNNER_TEMP/quick-campaign/campaign.json" "$RUNNER_TEMP"/quick-campaign/*/receipt.json "$RUNNER_TEMP"/quick-campaign/*/trial-*.json; do
+          for f in "$RUNNER_TEMP/read-ladder/ladder.json" "$RUNNER_TEMP/quick-campaign/campaign.json" "$RUNNER_TEMP"/quick-campaign/*/receipt.json "$RUNNER_TEMP"/quick-campaign/*/trial-*.json; do
             if test -f "$f"; then cat "$f"; fi
           done
