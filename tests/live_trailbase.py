@@ -178,6 +178,10 @@ def run(binary,out,archive):
         status,_=request("GET","/api/records/v1/bench_posts/1")
         require(status in (401,403,404),"anonymous read not denied")
         result.update(ordinary_logins=2,positive_reads=positive,foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
+        stage="ordered tenant pagination"
+        import query_pages
+        result["pagination"]={}
+        query_pages.run("trailbase",f"http://127.0.0.1:{PORT}",manifest,tokens,result["pagination"])
         stage="private auth mapping API absence"
         status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
         result["private_auth_map_http_status"]=status

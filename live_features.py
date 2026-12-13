@@ -344,6 +344,10 @@ def run(deployment,seed_dir,out,confirmed):
             uid=dataset.record_id("u",i)
             entry=credentials[uid]
             tokens.append(seed.auth(client,"bench_users",entry["email"],entry["password"],uid))
+        if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
+            import query_pages
+            result["pagination"]={}
+            query_pages.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["pagination"])
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])

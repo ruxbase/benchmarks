@@ -171,6 +171,11 @@ def run(source,out):
                 queries+=1
         status,body=request(REST_PORT,"GET",point(posts[0]),values["ANON_KEY"])
         check(status==200 and body==[],"anonymous record exposed")
+        stage="ordered tenant pagination"
+        import query_pages
+        result["pagination"]={}
+        query_pages.run("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,tokens,result["pagination"],
+                        anon_key=values["ANON_KEY"],direct_rest=True)
         stage="owner mutation and restoration"
         a,b=posts[:2]
         status,body=request(REST_PORT,"PATCH",point(b),tokens[0],{"title":"Forbidden"},"return=representation")

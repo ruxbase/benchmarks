@@ -179,13 +179,13 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False):
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
     ordinary_cookies={}
     try:
-        if write_contract or realtime or storage or auth_concurrency:
+        if write_contract or realtime or storage or auth_concurrency or pagination:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
         ver=ok(client,"GET","/v1/health/version",(200,),key=key)
@@ -318,6 +318,13 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             import appwrite_storage
             receipt["storage"]={}
             appwrite_storage.probe(client,key,users[0]["id"],ordinary_tokens[0],ordinary_tokens[2],receipt["storage"])
+        if pagination:
+            stage="ordered tenant pagination"
+            import query_pages
+            check(client.deadline-time.monotonic()>60,"insufficient setup deadline for pagination")
+            receipt["pagination"]={}
+            query_pages.run("appwrite",f"http://127.0.0.1:{client.port}",manifest,
+                            [ordinary_tokens[0],ordinary_tokens[2]],receipt["pagination"],appwrite_project=client.project)
         if auth_concurrency:
             stage="bounded ordinary authentication concurrency"
             import auth_load
