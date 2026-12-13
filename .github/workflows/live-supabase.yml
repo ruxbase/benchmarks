@@ -7,7 +7,7 @@ permissions:
 jobs:
   live-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,7 +35,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
       - name: Live native Auth, RLS, PostgREST and Realtime verification
-        run: timeout 600s python3 tests/live_supabase.py --source "$GITHUB_WORKSPACE/supabase-source" --out "$RUNNER_TEMP/supabase-live" --confirm-disposable
+        run: timeout 780s python3 tests/live_supabase.py --source "$GITHUB_WORKSPACE/supabase-source" --out "$RUNNER_TEMP/supabase-live" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
         run: |

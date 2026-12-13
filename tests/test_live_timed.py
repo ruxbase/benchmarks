@@ -34,3 +34,35 @@ class LiveTimedTests(unittest.TestCase):
             self.assertEqual(evidence["status"],"INCOMPLETE")
             self.assertEqual([x["status"] for x in evidence["trials"]],["INCOMPLETE","NOT_RUN"])
             self.assertNotIn("synthetic-secret",(root/"out/live-timed.json").read_text())
+
+    def test_ladder_limit_is_not_a_failure_or_rank(self):
+        import hashlib
+        import stress
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
+                manifest=dataset.generate(root/"fixture")
+            def fake_run(platform,origin,fixture,tenant,rate,seconds,repeat,confirmed,mode="read",output=None,**kwargs):
+                output.mkdir()
+                plan=output/"plan.json"
+                plan.write_text("{}")
+                total=rate*seconds
+                summary={"valid":total,"invalid":0,"dropped":0,"within_slo":total,"iterations":total,
+                         "latency_ms":{"count":total,"p(50)":1,"p(95)":2,"p(99)":3}}
+                (output/"trial-1.json").write_text(json.dumps(summary))
+                receipt={"kind":"POINT_READ_DIAGNOSTIC" if mode=="read" else "QUERY_DIAGNOSTIC",
+                         "mode":mode,"platform":platform,"topology":"native_api","ranked_ready":False,
+                         "rate":rate,"seconds":seconds,"tenant":tenant,"repeat":repeat,"fixture":manifest,
+                         "slo_ms":20 if mode=="read" else 50,"plan_sha256":hashlib.sha256(plan.read_bytes()).hexdigest(),
+                         "status":"DIAGNOSTIC_PASS","trials":[{"trial":1,"status":"DIAGNOSTIC_PASS","exit_code":0,
+                         "counts":{k:v for k,v in summary.items() if k!="latency_ms"},"latency_ms":summary["latency_ms"]}]}
+                (output/"receipt.json").write_text(json.dumps(receipt))
+                return 0
+            limit={"status":"LIMIT_OBSERVED","ranked_ready":False,"highest_passing_tested_rate":10,"saturation_rate":None}
+            with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}),patch.object(r,"run",side_effect=fake_run),patch.object(stress,"run",return_value=limit) as ladder:
+                result=l.run("ruxbase","http://127.0.0.1:18090",root/"fixture",manifest,"ordinary",root/"out",{})
+            self.assertEqual(result["status"],"DIAGNOSTIC_PASS")
+            self.assertEqual(result["ladder"],limit)
+            self.assertFalse(result["ranked_ready"])
+            self.assertEqual(ladder.call_args.kwargs["topology"],"native_api")
+            self.assertEqual(json.loads((root/"out/live-timed.json").read_text())["ladder"],limit)

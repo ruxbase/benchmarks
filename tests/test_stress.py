@@ -34,7 +34,7 @@ class StressTests(unittest.TestCase):
                      "trials":[{"trial":1,"status":"DIAGNOSTIC_PASS" if ok else "FAIL","exit_code":0 if ok else 99,
                                 "counts":{k:v for k,v in raw.items() if k!="latency_ms"},"latency_ms":raw["latency_ms"]}]}
             (folder/"receipt.json").write_text(json.dumps(receipt))
-            return ("COMPLETED",0) if ok else ("FAIL",99)
+            return ("COMPLETED",0) if ok else ("FAIL",1)
         return child
 
     def test_completed_and_first_limit(self):
@@ -57,3 +57,25 @@ class StressTests(unittest.TestCase):
                 result=stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"out",confirmed=True)
             self.assertEqual(result["status"],"INCOMPLETE")
             self.assertEqual([x["state"] for x in result["steps"]],["TIMEOUT","NOT_RUN","NOT_RUN"])
+
+    def test_cli_failure_code_is_distinct_from_k6_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            args=["--rate","100","--out",str(root/"trial")]
+            state,code=self.fake("drop")(args,0,None)
+            path=root/"trial/receipt.json"
+            actual,_=stress.inspect(path,"ruxbase",self.manifest,0,100,state,code)
+            self.assertEqual(actual,"DROPPED_OFFERS")
+            with self.assertRaises(ValueError):
+                stress.inspect(path,"ruxbase",self.manifest,0,100,state,99)
+
+    def test_stage_runner_and_topology_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def stage(rate,folder,deadline):
+                return self.fake()(["--rate",str(rate),"--out",str(folder)],deadline,None)
+            with patch.object(stress.dataset,"verify",return_value=self.manifest):
+                result=stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"out",confirmed=True,stage_runner=stage)
+                self.assertEqual(result["highest_passing_tested_rate"],500)
+                self.assertEqual(result["topology"],"native_api")
+                with self.assertRaises(ValueError):
+                    stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"bad",confirmed=True,stage_runner=stage,topology="direct_rest")

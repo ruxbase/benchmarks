@@ -348,7 +348,7 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
         if timed_fixture is not None:
             stage="actual stack timed read and query"
             import live_timed
-            check(client.deadline-time.monotonic()>125,"insufficient setup deadline for timed read/query")
+            check(client.deadline-time.monotonic()>305,"insufficient setup deadline for timed read/query and ladder")
             receipt["timed"]={}
             live_timed.run("appwrite",f"http://127.0.0.1:{client.port}",timed_fixture,manifest,ordinary_tokens[0],
                            Path(timed_fixture).parent/"timed",receipt["timed"],appwrite_project=client.project)
