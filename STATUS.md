@@ -28,4 +28,6 @@ PR #22 merged into main at 47dd72dcd2ce2ae21ea386ae28319d1d5a4132ff (exact tree 
 
 Appwrite protected-file candidate: 64 KiB canonical payload, ordinary owner upload/download/delete, foreign and anonymous denials, independent metadata/ACL and byte verification, fresh bucket cleanup. Owner-only policy, not full equivalent tenant-wide storage; run 49121229805 DIAGNOSTIC_PASS (64 KiB exact, 2 upload/2 download/2 delete denials, owner deletion and cleanup, encryption and antivirus enabled).
 
-Supabase Storage candidate: official storage and imgproxy services, private bucket, tenant read / owner insert-delete RLS, exact bytes and independent metadata checks, peer read and denied deletion, foreign/anonymous denials, cleanup. Live CI pending; no ranked claim.
+Supabase Storage candidate: official storage and imgproxy services, private bucket, tenant read / owner insert-delete RLS, exact bytes and independent metadata checks, peer read and denied deletion, foreign/anonymous denials, cleanup. PR #24 merged into main 321321124b58bde7a0a5651a649143362c0bd417; 14/14 CI, run 49121766437 DIAGNOSTIC_PASS (3 upload/2 download/3 delete denials, peer read, 64 KiB exact, cleanup PASS, 1,100 verified rows); no ranked claim.
+
+TrailBase protected file candidate: separate native file table, tenant/owner ACL, JSON base64 upload, ordinary read/delete, independent physical file and row checks, bounded native asynchronous cleanup. Live CI pending. Realtime diagnostics verified 4/4; storage 3/4 verified; timed equivalent workloads and runtime admission remain open.
