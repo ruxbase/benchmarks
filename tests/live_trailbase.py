@@ -157,8 +157,11 @@ def run(binary,out):
                 queries+=1
         status,_=request("GET","/api/records/v1/bench_posts/1")
         require(status in (401,403,404),"anonymous read not denied")
+        result.update(ordinary_logins=2,positive_reads=positive,foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
+        stage="private auth mapping API absence"
         status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
-        require(status in (401,403,404),"private auth map API exposed")
+        result["private_auth_map_http_status"]=status
+        require(status == 405,"private auth map API must be absent (HTTP 405)")
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
@@ -166,7 +169,7 @@ def run(binary,out):
         result["failure_reason"]=str(e) if type(e) is ValueError and str(e) in (
             "TrailBase CLI command failed: migration","point-read mismatch","ordered query mismatch",
             "native password login failed","TrailBase process exited during startup","foreign read not denied",
-            "anonymous read not denied","TrailBase API not ready") else type(e).__name__
+            "anonymous read not denied","TrailBase API not ready","invalid record","private auth map API must be absent (HTTP 405)") else type(e).__name__
     finally:
         if server is not None and server.poll() is None:
             server.terminate()
