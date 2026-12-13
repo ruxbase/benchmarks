@@ -430,6 +430,9 @@ def run(deployment,seed_dir,out,confirmed):
             result["runtime_observation"]={}
             runtime_inventory.observe_ci("ruxbase",deployment_receipt["project"],deployment_receipt["origin"],
                                          model["services"],Path(out).parent/"ruxbase-runtime",result["runtime_observation"])
+            if os.environ.get("BENCH_VERIFY_REGISTRY")=="true":
+                import build_provenance
+                result["local_build_provenance"]=build_provenance.running(deployment,result["runtime_observation"])
         result["status"]="DIAGNOSTIC_PASS"
     except seed.SeedError as exc:
         result["failure_reason"]=str(exc)

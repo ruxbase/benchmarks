@@ -28,7 +28,7 @@ jobs:
           python3 deployment.py prepare-ruxbase --checkout "$GITHUB_WORKSPACE/ruxbase-source" --out "$RUNNER_TEMP/rb-deployment" --confirm-disposable
           cd "$RUNNER_TEMP/rb-deployment"
           docker compose --env-file .env -f compose.json config --quiet
-          timeout 300s docker compose --env-file .env -f compose.json build app
+          python3 "$GITHUB_WORKSPACE/build_provenance.py" build --checkout "$GITHUB_WORKSPACE/ruxbase-source" --deployment "$RUNNER_TEMP/rb-deployment"
           timeout 90s docker compose --env-file .env -f compose.json up -d --wait --wait-timeout 60 postgres
       - name: Initialize and start API
         run: |
@@ -65,6 +65,7 @@ jobs:
         run: |
           if test -f "$RUNNER_TEMP/rb-live/seed/receipt.json"; then cat "$RUNNER_TEMP/rb-live/seed/receipt.json"; fi
           if test -f "$RUNNER_TEMP/live-features.json"; then cat "$RUNNER_TEMP/live-features.json"; fi
+          if test -f "$RUNNER_TEMP/rb-deployment/build-provenance.json"; then cat "$RUNNER_TEMP/rb-deployment/build-provenance.json"; fi
       - name: Stop disposable project
         if: always()
         run: |
