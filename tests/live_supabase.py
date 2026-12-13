@@ -120,6 +120,7 @@ def run(source,out):
         stage="create native users"
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
             manifest=dataset.generate(out/"fixture")
+            result["fixture"]=manifest
             users=list(dataset.rows("users",manifest["post_count"],manifest["seed"]))
             mapping={}
             passwords={}

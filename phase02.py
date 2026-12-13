@@ -86,9 +86,6 @@ def summary(platform,data):
     mixed=data.get("mixed",{}) if platform=="ruxbase" else f.get("timed_mixed",{})
     auth=data.get("auth",{}) if platform=="ruxbase" else f.get("auth_concurrency",{})
     fixture=data.get("seed",{}).get("fixture",{}) if platform=="ruxbase" else live.get("fixture",{})
-    # TrailBase's live receipt does not necessarily carry its manifest at top level.
-    if not fixture and platform=="trailbase":
-        fixture=mixed.get("fixture",{})
     topology="direct_rest" if platform=="supabase" else "native_api"
     def b01():
         if platform=="appwrite":
@@ -249,6 +246,7 @@ def combine(root,out):
     out.mkdir(mode=0o700,exist_ok=False)
     entries=[]; complete=True
     for p in SOURCES:
+        e=None
         path=root/("phase02-"+p)/("phase02-"+p+".json")
         try:
             raw=path.read_bytes()
@@ -268,7 +266,7 @@ def combine(root,out):
             complete=False
             # Keep partial envelope for diagnosis without treating it as admitted.
             entries.append({"platform":p,"job_result":jobs[p].get("result"),"state":"INCOMPLETE",
-                            "partial_scenarios":e.get("scenarios",{}) if "e" in locals() and isinstance(e,dict) and e.get("platform")==p else {}})
+                            "partial_scenarios":e.get("scenarios",{}) if isinstance(e,dict) and e.get("platform")==p else {}})
     result={"schema":1,"kind":"UNIFIED_PHASE02_DIAGNOSTIC_REPORT","identity":expected,"ranked_ready":False,
             "status":"DIAGNOSTIC_EVIDENCE_COMPLETE" if complete else "INCOMPLETE",
             "phase02_owner_review":"REQUIRED","competitive_execution":"NOT_RUN","entries":entries,
