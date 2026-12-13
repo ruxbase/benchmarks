@@ -26,3 +26,13 @@ CREATE TABLE bench_comments (
  FOREIGN KEY(tenant_id,author_id) REFERENCES bench_users(tenant_id,logical_id)
 ) STRICT;
 CREATE INDEX idx_bench_posts_tenant_n ON bench_posts(tenant_id,n);
+
+-- Defense in depth: immutable post identity/ownership/category after creation.
+-- This is a fixture invariant, not an engine change. No privileged bypass.
+CREATE TRIGGER bench_posts_immutable_identity BEFORE UPDATE ON bench_posts
+WHEN NEW.id IS NOT OLD.id OR NEW.logical_id IS NOT OLD.logical_id
+ OR NEW.tenant_id IS NOT OLD.tenant_id OR NEW.author_id IS NOT OLD.author_id
+ OR NEW.category_id IS NOT OLD.category_id
+BEGIN
+ SELECT RAISE(ABORT,'benchmark post identity immutable');
+END;
