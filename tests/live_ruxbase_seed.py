@@ -40,6 +40,7 @@ def main():
         auth_load.run("ruxbase",f"http://127.0.0.1:{port}",manifest,
                       json.loads((out/"seed/users.local.json").read_text()),auth)
     finally:
+        (out/"auth.json").write_text(json.dumps(auth,indent=2,allow_nan=False)+"\n")
         print(json.dumps({"auth_concurrency":auth},indent=2,allow_nan=False))
     import live_timed
     timed={}

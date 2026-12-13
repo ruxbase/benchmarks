@@ -1,5 +1,6 @@
 name: Live Ruxbase diagnostic
 on:
+  workflow_call:
   pull_request:
   workflow_dispatch:
 permissions:
@@ -69,3 +70,16 @@ jobs:
             cd "$RUNNER_TEMP/rb-deployment"
             timeout 30s docker compose --env-file .env -f compose.json down
           fi
+      - name: Capture allowlisted phase 02 evidence
+        if: always()
+        env:
+          PRIOR_JOB_STATUS: ${{ job.status }}
+        run: python3 phase02.py capture --platform ruxbase --input seed="$RUNNER_TEMP/rb-live/seed/receipt.json" --input auth="$RUNNER_TEMP/rb-live/auth.json" --input timed="$RUNNER_TEMP/rb-live/timed/live-timed.json" --input mixed="$RUNNER_TEMP/rb-live/mixed/mixed.json" --input features="$RUNNER_TEMP/live-features.json" --out "$RUNNER_TEMP/phase02-ruxbase.json"
+      - name: Upload phase 02 evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase02-ruxbase
+          path: ${{ runner.temp }}/phase02-ruxbase.json
+          if-no-files-found: error
+          retention-days: 14

@@ -1,5 +1,6 @@
 name: Live TrailBase diagnostic
 on:
+  workflow_call:
   pull_request:
   workflow_dispatch:
 permissions:
@@ -36,3 +37,16 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/trailbase-live/receipt.json"; then cat "$RUNNER_TEMP/trailbase-live/receipt.json"; fi
+      - name: Capture allowlisted phase 02 evidence
+        if: always()
+        env:
+          PRIOR_JOB_STATUS: ${{ job.status }}
+        run: python3 phase02.py capture --platform trailbase --input live="$RUNNER_TEMP/trailbase-live/receipt.json" --out "$RUNNER_TEMP/phase02-trailbase.json"
+      - name: Upload phase 02 evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase02-trailbase
+          path: ${{ runner.temp }}/phase02-trailbase.json
+          if-no-files-found: error
+          retention-days: 14

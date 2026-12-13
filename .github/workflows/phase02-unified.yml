@@ -1,0 +1,47 @@
+name: Unified phase 02 diagnostic evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/phase02-unified.yml'
+      - 'phase02.py'
+      - 'tests/test_phase02.py'
+permissions:
+  contents: read
+jobs:
+  ruxbase:
+    uses: ./.github/workflows/live-ruxbase.yml
+  supabase:
+    uses: ./.github/workflows/live-supabase.yml
+  trailbase:
+    uses: ./.github/workflows/live-trailbase.yml
+  appwrite:
+    uses: ./.github/workflows/live-appwrite.yml
+  resources:
+    uses: ./.github/workflows/campaign-resources.yml
+  consolidate:
+    if: always()
+    needs: [ruxbase, supabase, trailbase, appwrite, resources]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: phase02-*
+          path: ${{ runner.temp }}/phase02-inputs
+      - name: Validate same-run evidence and consolidate
+        if: always()
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 phase02.py combine --inputs "$RUNNER_TEMP/phase02-inputs" --out "$RUNNER_TEMP/phase02-report"
+      - name: Upload consolidated diagnostic report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase02-consolidated
+          path: ${{ runner.temp }}/phase02-report
+          if-no-files-found: error
+          retention-days: 14
