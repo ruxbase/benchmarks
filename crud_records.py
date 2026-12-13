@@ -104,6 +104,8 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
         auth=dict(headers)
         if token:
             auth["Authorization"]=("" if platform=="ruxbase" else "Bearer ")+token
+        if platform=="trailbase" and method=="DELETE":
+            return auth_probe.request(origin,method,path,auth,body,raw_success=True)
         return auth_probe.request(origin,method,path,auth,body)
     def record_path(want,native):
         if platform=="supabase":
@@ -178,6 +180,8 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
         require(status==(204 if platform=="ruxbase" else 200),"owner delete failed")
         if platform=="supabase":
             read_match(body,want,native)
+        elif platform=="trailbase":
+            require(body==b"deleted","native delete acknowledgement mismatch")
         require(scan()==[],"deleted row remains")
         check.update(status="PASS",latency_ms=ms)
         evidence["deleted"]=1

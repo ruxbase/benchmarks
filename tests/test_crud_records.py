@@ -46,3 +46,45 @@ class CrudTests(unittest.TestCase):
                                           evidence["create_denied"],evidence["read_denied"],evidence["delete_denied"]),(1,2,1,4,2,3))
                         self.assertEqual(evidence["cleanup"],"PASS")
                         self.assertNotIn("Authorization",json.dumps(evidence))
+
+
+    def test_trailbase_delete_plain_text_and_exact_ack(self):
+        for ack in (b"deleted",b"unexpected"):
+            with self.subTest(ack=ack):
+                rows=[]
+                def api(origin,method,path,headers,body=None,*,raw_success=False):
+                    actor=headers.get("Authorization")
+                    if method=="POST":
+                        if actor=="Bearer owner" and body["tenant_id"]=="t00000000000000" and body["author_id"]=="u00000000000000":
+                            rows.append(dict(body,id=1))
+                            return 200,{"ids":["1"]},1
+                        return 403,None,1
+                    if method=="GET":
+                        return (200,dict(rows[0]),1) if rows and actor in ("Bearer owner","Bearer peer") else (403,None,1)
+                    self.assertTrue(raw_success)
+                    if actor=="Bearer owner":
+                        rows.clear()
+                        return 200,ack,1
+                    return 403,None,1
+                evidence={}
+                with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}),patch.object(c.auth_probe,"request",side_effect=api):
+                    args=("trailbase","http://127.0.0.1:18400",["owner","peer","foreign"],lambda:list(rows),evidence)
+                    if ack==b"deleted":
+                        self.assertEqual(c.run(*args)["status"],"DIAGNOSTIC_PASS")
+                    else:
+                        with self.assertRaises(ValueError):
+                            c.run(*args)
+                        self.assertEqual(evidence["status"],"INCOMPLETE")
+                    self.assertEqual(evidence["cleanup"],"PASS")
+
+    def test_http_raw_success_opt_in(self):
+        from unittest.mock import MagicMock
+        response=MagicMock()
+        response.status=200
+        response.read.return_value=b"deleted"
+        connection=MagicMock()
+        connection.getresponse.return_value=response
+        with patch.object(c.auth_probe.http.client,"HTTPConnection",return_value=connection):
+            self.assertEqual(c.auth_probe.request("http://127.0.0.1:18400","DELETE","/record",{},raw_success=True)[1],b"deleted")
+            with self.assertRaises(json.JSONDecodeError):
+                c.auth_probe.request("http://127.0.0.1:18400","GET","/record",{})

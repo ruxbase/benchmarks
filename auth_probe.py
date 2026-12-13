@@ -14,7 +14,7 @@ import dataset
 import read_bench
 
 
-def request(origin, method, path, headers, body=None):
+def request(origin, method, path, headers, body=None, *, raw_success=False):
     u=urlsplit(origin)
     conn=http.client.HTTPConnection(u.hostname,u.port,timeout=5)
     start=time.monotonic()
@@ -26,7 +26,7 @@ def request(origin, method, path, headers, body=None):
             raise ValueError("oversized response")
         elapsed=(time.monotonic()-start)*1000
         # Never print response bodies or credentials, and never follow redirects.
-        return response.status,json.loads(raw) if raw and response.status in (200,201) else None,elapsed
+        return response.status,(raw if raw_success else json.loads(raw)) if raw and response.status in (200,201) else None,elapsed
     finally:
         conn.close()
 

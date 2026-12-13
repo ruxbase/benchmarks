@@ -284,6 +284,11 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             import appwrite_write_contract
             receipt["write_contract"]=appwrite_write_contract.probe(client,key,manifest,users,ordinary_tokens[0],
                                                                     peer_jwt,ordinary_tokens[2])
+            stage="isolated Appwrite create/delete contract"
+            import appwrite_create_contract
+            check(client.deadline-time.monotonic()>105,"insufficient setup deadline for create contract")
+            receipt["create_read_delete"]={}
+            appwrite_create_contract.probe(client,key,users,ordinary_tokens[0],peer_jwt,ordinary_tokens[2],receipt["create_read_delete"])
         if realtime:
             stage="native Appwrite Realtime ACL fanout"
             check(client.project=="rbbench-appwrite-ci" and client.port==18080,"isolated official CI project required")
