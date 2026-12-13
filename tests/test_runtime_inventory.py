@@ -48,6 +48,26 @@ class RuntimeTests(unittest.TestCase):
                 self.assertFalse(result["ranked_ready"])
                 self.assertEqual(result["host_exclusivity"],"NOT_ESTABLISHED")
 
+    def test_live_observation_checks_reference_and_never_admits(self):
+        ids=self.entries()
+        rows,_,_=r.normalize(ids,["api"],Decimal(1),536870912)
+        iso={"namespace_or_device_review":False,"mounts":[],"restart_count":0,"started_at":"2026-12-13T00:00:00Z"}
+        rows["api"]["isolation"]=iso
+        snapshot={"status":"REVIEW_REQUIRED","stable_snapshot":True,"services":rows}
+        for mismatch in (False,True):
+            result={}
+            with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}),patch.object(r,"capture",return_value=snapshot),patch.object(r.resources,"identify",return_value=ids),patch.object(r,"isolation",return_value=iso),patch.object(r.resources,"docker",side_effect=[json.dumps("python:3.12" if not mismatch else "different:tag"),"sha256:"+"b"*64]):
+                args=("ruxbase","rbbench-test","http://127.0.0.1:18080",{"api":{"image":"python:3.12"}},"unused",result)
+                if mismatch:
+                    with self.assertRaises(ValueError):
+                        r.observe_ci(*args)
+                    self.assertEqual(result["status"],"INCOMPLETE")
+                else:
+                    r.observe_ci(*args)
+                    self.assertEqual(result["status"],"OBSERVED_REVIEW_REQUIRED")
+                    self.assertTrue(result["reference_identity_verified"])
+                self.assertFalse(result["ranked_ready"])
+
     def test_no_lock_never_passes(self):
         ids=self.entries()
         iso={"namespace_or_device_review":False,"mounts":[],"restart_count":0,"started_at":"2026-12-13T00:00:00Z"}
