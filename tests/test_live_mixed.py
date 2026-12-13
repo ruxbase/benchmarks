@@ -61,3 +61,15 @@ class LiveMixedTests(unittest.TestCase):
                         self.assertEqual(e["status"],"DIAGNOSTIC_PASS")
                         self.assertEqual((e["measured_reads"],e["measured_updates"]),(241,60))
                         self.assertEqual(child.call_count,3)
+
+    def test_trailbase_uses_one_mixed_driver_and_legacy_receipt_alias(self):
+        # Regression for the duplicate legacy call using the public 10k
+        # profile and colliding with the repeated campaign's output directory.
+        import ast
+        path=Path(__file__).resolve().parent/"live_trailbase.py"
+        tree=ast.parse(path.read_text())
+        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call)
+               and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name)
+               and node.func.attr=="run"]
+        self.assertEqual(sum(c.func.value.id=="live_mixed" for c in calls),1)
+        self.assertEqual(sum(c.func.value.id=="read_bench" for c in calls),0)

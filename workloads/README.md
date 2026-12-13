@@ -59,3 +59,5 @@ Hosted actual-stack B07 evidence disposition proposal: a strictly failed ladder 
 ## Repeated actual-stack timed mixed (B02)
 
 `live_mixed.py` uses three 10-second 10 RPS constant-arrival 80/20 trials per eligible platform; 20 distinct owner updates and disjoint reads per trial, same canonical baseline restored between trials. Every trial requires exact mutation accounting, owner readback/restoration, foreign/anonymous checks, plan/summary digest verification and independent full post scan. Shared CI-only 4000 posts/8700 rows (not public profiles); previous diagnostic sizes differ. Supabase direct PostgREST is explicitly CI-only and marked in receipt; TrailBase empty acknowledgement then readback, not wire-equivalent to full-record response. Appwrite remains NOT_EQUIVALENT for native mixed writes. 180s accounting cap and 75s child timeout; no ranking or sustained throughput claim.
+
+TrailBase now runs only the shared repeated timed mixed driver. The legacy single-trial receipt field aliases the first validated round, not an additional workload. Plan reconciliation uses the caller's admitted origin rather than trusting the plan's own origin.

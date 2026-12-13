@@ -16,7 +16,6 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import competitor_fixtures as fixtures
 import read_bench
-import report
 import auth_probe
 import trailbase_realtime
 import trailbase_storage
@@ -247,21 +246,6 @@ def run(binary,out,archive):
         require(evidence=={"denied":9,"persisted":1,"restored":1},"owner update evidence incomplete")
         stage="shared password login diagnostic"
         result["shared_auth_probe"]=auth_probe.probe("trailbase",f"http://127.0.0.1:{PORT}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]])
-        stage="real k6 mixed workload"
-        # Do not export the credential to logs or an on-disk environment file.
-        with patch.dict(os.environ,{"BENCH_USER_TOKEN":owner}):
-            rc=read_bench.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",0,10,10,1,True,
-                              mode="mixed",write_percent=20,owner=0,output=out/"mixed")
-        mixed_path=out/"mixed"/"receipt.json"
-        require(mixed_path.is_file(),"mixed receipt missing")
-        mixed=json.loads(mixed_path.read_text())
-        result["mixed"]=mixed
-        group,measurements=report.extract(mixed_path)
-        require(rc==0 and mixed["status"]=="DIAGNOSTIC_PASS" and len(measurements)==1 and
-                measurements[0]["status"]=="DIAGNOSTIC_PASS","real mixed diagnostic failed")
-        require(group["write_response_contract"]=="empty_ack_then_readback","mixed response contract mismatch")
-        require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
-                "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
         stage="real TrailBase realtime fanout"
         import realtime_repeat
         result["repeated_realtime"]={}
@@ -314,6 +298,9 @@ def run(binary,out,archive):
         result["timed_mixed"]={}
         live_mixed.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",manifest,owner,out/"mixed",
                        result["timed_mixed"],scan_posts)
+        # Preserve the historical single-trial receipt field without rerunning
+        # the old workload or sharing its output directory.
+        result["mixed"]=json.loads((out/"mixed"/"1"/"receipt.json").read_text())
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:

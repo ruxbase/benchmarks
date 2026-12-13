@@ -24,12 +24,13 @@ def require(ok,reason):
         raise ValueError(reason)
 
 
-def inspect(folder,platform,manifest,rc):
+def inspect(folder,platform,manifest,rc,origin):
     path=folder/"receipt.json"
     group,rows=report.extract(path)
     raw=json.loads(path.read_text())
     topology="direct_rest" if platform=="supabase" else "native_api"
     require(group["platform"]==platform and group["mode"]=="mixed" and group["topology"]==topology and
+            group["write_response_contract"]==read_bench.MIXED_RESPONSE[platform] and
             group["tenant"]==group["owner"]==0 and group["rate"]==RATE and group["seconds"]==SECONDS and
             group["write_percent"]==20 and group["slo_ms"]==50 and raw["fixture"]==manifest and
             raw["repeat"]==1 and len(rows)==len(raw["trials"])==1,"mixed receipt identity mismatch")
@@ -39,7 +40,7 @@ def inspect(folder,platform,manifest,rc):
     require(hashlib.sha256(plan_bytes).hexdigest()==raw["plan_sha256"],"mixed plan digest mismatch")
     planned=json.loads(plan_bytes)
     # Reconstruct the plan from the verified fixture, not the trial's claimed row set.
-    expected=read_bench.extend_plan(read_bench.plan(platform,planned["origin"],manifest,0,RATE,SECONDS),"mixed",20,0)
+    expected=read_bench.extend_plan(read_bench.plan(platform,origin,manifest,0,RATE,SECONDS),"mixed",20,0)
     if platform=="supabase":
         read_bench.direct_rest_plan(expected,allow_ci_mixed=True)
     require(planned==expected and len(expected["writes"])==WRITES,"mixed planned rows mismatch")
@@ -100,7 +101,7 @@ def run(platform,origin,fixture,manifest,token,out,evidence,scan_posts,*,anon_ke
                                       write_percent=20,owner=0,output=folder,direct_rest=platform=="supabase",
                                       ci_direct_mixed=platform=="supabase")
                     cycle["exit_code"]=rc
-                    cycle["measurement"]=inspect(folder,platform,manifest,rc)
+                    cycle["measurement"]=inspect(folder,platform,manifest,rc,origin)
                 finally:
                     # A failed or timed-out request may have committed. Never
                     # start another round until independent exact state is proved.
