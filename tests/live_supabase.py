@@ -16,7 +16,8 @@ import dataset
 import seed_supabase
 
 PIN="d65dacdb74d173f73839c98c09d74ddcc88a6502"
-SERVICES=("db","auth","rest")
+SERVICES=("db","auth","rest","realtime")
+REALTIME_PORT=18401
 AUTH_PORT=18999
 REST_PORT=18300
 
@@ -89,6 +90,8 @@ def run(source,out):
             s.pop("ports",None)
             check(set(s.get("depends_on",{})).issubset(SERVICES),"unexpected external dependency")
             check(not s.get("privileged",False),"privileged service refused")
+        selected["realtime"]["ports"]=[{"host_ip":"127.0.0.1","published":str(REALTIME_PORT),"target":4000,"protocol":"tcp"}]
+        selected["realtime"]["hostname"]="realtime-dev.supabase-realtime"
         selected["auth"]["ports"]=[{"host_ip":"127.0.0.1","published":str(AUTH_PORT),"target":9999,"protocol":"tcp"}]
         selected["rest"]["ports"]=[{"host_ip":"127.0.0.1","published":str(REST_PORT),"target":3000,"protocol":"tcp"}]
         selected["auth"]["environment"].update(API_EXTERNAL_URL="http://127.0.0.1:"+str(AUTH_PORT),
@@ -174,6 +177,28 @@ def run(source,out):
         check(request(REST_PORT,"PATCH",point(a),tokens[0],{"title":a["title"]},"return=representation")==(200,[a]),"owner restore failed")
         check(request(REST_PORT,"GET",point(a),tokens[0])==(200,[a]),"owner restore not persisted")
         check(request(REST_PORT,"GET",point(b),tokens[1])==(200,[b]),"foreign mutation persisted")
+        stage="native Realtime RLS fanout"
+        check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+              "Realtime diagnostic requires fresh hosted CI")
+        # Publication setup only; no changes to ordinary-user grants or RLS.
+        persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
+        peer=users[1]
+        status,body=request(AUTH_PORT,"POST","/token?grant_type=password",values["ANON_KEY"],
+                            {"email":peer["email"],"password":passwords[peer["id"]]})
+        check(status==200 and isinstance(body,dict) and body.get("user",{}).get("id")==mapping[peer["id"]],"peer login failed")
+        node_input={"rows":posts[:2],"tokens":[tokens[0],body["access_token"],tokens[1]],"anon":values["ANON_KEY"]}
+        script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
+        process=subprocess.run(["node",str(script)],input=json.dumps(node_input),text=True,capture_output=True,timeout=85,check=False)
+        check(len(process.stdout)<65536,"oversized Realtime diagnostic receipt")
+        result["realtime"]=json.loads(process.stdout)
+        check(process.returncode==0 and result["realtime"].get("status")=="DIAGNOSTIC_PASS","Realtime diagnostic failed")
+        stage="independent fixture verification after Realtime"
+        for table in dataset.TABLES:
+            cols=[c for c in seed_supabase.COLUMNS[table] if c!="auth_id"]
+            query="SELECT row_to_json(q) FROM (SELECT "+",".join(cols)+" FROM public.bench_"+table+" ORDER BY id) q;"
+            rows=[json.loads(line) for line in persisted(stack,compose,query).splitlines() if line]
+            check(rows==list(dataset.rows(table,200,42)),"post-Realtime canonical mismatch")
+        result["independently_restored_rows"]=counts
         result.update(ordinary_logins=2,positive_reads=positive,foreign_reads_denied=foreign,
                       anonymous_reads_denied=1,ordered_queries=queries,owner_update_restored=True,
                       cross_tenant_update_denied=True,status="DIAGNOSTIC_PASS")
