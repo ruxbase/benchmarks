@@ -26,7 +26,7 @@ def stages(platform, mutations, auth):
         {"name":"read","budget_seconds":50,"state":"PLANNED"},
         {"name":"query","budget_seconds":50,"state":"PLANNED"},
         {"name":"mixed","budget_seconds":85,"state":"PLANNED" if mutations and platform in SUPPORTED_MUTATION else "UNSUPPORTED" if mutations else "NOT_REQUESTED"},
-        {"name":"auth","budget_seconds":45,"state":"PLANNED" if auth and platform in SUPPORTED_MUTATION else "UNSUPPORTED" if auth else "NOT_REQUESTED"},
+        {"name":"auth","budget_seconds":45,"state":"PLANNED" if auth else "NOT_REQUESTED"},
     ]
 
 

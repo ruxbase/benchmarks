@@ -1,12 +1,12 @@
 # Authentication and diagnostic report
 
-Password-login probe (one login, not a load campaign) for Ruxbase/Supabase only. Set BENCH_USER_EMAIL and BENCH_USER_PASSWORD in a private shell, plus BENCH_SUPABASE_ANON_KEY for Supabase. The canonical email must match the selected tenant/user. Do not use service-role or administrative credentials. Example:
+Password-login probe (one login, not a load campaign) for all four BaaS platforms. Set BENCH_USER_EMAIL and BENCH_USER_PASSWORD in a private shell, plus BENCH_SUPABASE_ANON_KEY for Supabase or BENCH_APPWRITE_PROJECT for Appwrite (disposable rbbench- project ID). The canonical email must match the selected tenant/user. Do not use service-role or administrative credentials. Example:
 
 ```sh
 timeout 45s python3 auth_probe.py --platform ruxbase --origin http://127.0.0.1:18090 --dataset datasets/generated --confirm-disposable
 ```
 
-The probe measures the login and a subsequent authorized read, checks foreign and anonymous denial, and never saves the returned token. Supabase revokes the newly created local refresh session (existing access token remains valid until expiry); Ruxbase stateless token is discarded. Appwrite/TrailBase password-login/session lifecycle adapters and comparative authentication load remain pending. Run only on disposable hosts. CI unit tests use synthetic protocol responses.
+The probe measures the login and a subsequent authorized read, checks foreign and anonymous denial, and never saves the returned token. Supabase revokes the newly created local refresh session (existing access token remains valid until expiry); Ruxbase stateless token is discarded. Appwrite creates an ordinary password session, confirms account identity, obtains a JWT, and deletes only that session. TrailBase correlates the returned claims with the synthetic identity, relies on the real API to verify the token, and uses POST logout to revoke only its refresh token when issued. Login request latency and Appwrite/TrailBase token-ready elapsed time are separate; these are not comparable sustained authentication scores. The shared probe is exercised by the live Appwrite and TrailBase CI diagnostics in this candidate. Comparative authentication load remains pending. Run only on disposable hosts. CI unit tests use synthetic protocol responses.
 
 Aggregate explicit read/query/mixed receipts into JSON and CSV:
 

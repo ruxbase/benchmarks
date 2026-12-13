@@ -16,6 +16,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import competitor_fixtures as fixtures
 import read_bench
+import auth_probe
 
 PORT=18400
 
@@ -162,6 +163,8 @@ def run(binary,out):
         status,_=request("GET","/api/records/v1/bench_users/1",tokens[0])
         result["private_auth_map_http_status"]=status
         require(status == 405,"private auth map API must be absent (HTTP 405)")
+        stage="shared password login diagnostic"
+        result["shared_auth_probe"]=auth_probe.probe("trailbase",f"http://127.0.0.1:{PORT}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]])
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:

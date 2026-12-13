@@ -237,6 +237,9 @@ def seed(client,manifest,key,receipt):
                 receipt["ordered_queries"]+=1
         check(all(receipt[k]==n for k,n in {"ordinary_logins":2,"positive_reads":2,"foreign_reads_denied":2,
                   "anonymous_reads_denied":2,"forbidden_updates_denied":2,"ordered_queries":8}.items()),"probe accounting mismatch")
+        stage="shared password login diagnostic"
+        import auth_probe
+        receipt["shared_auth_probe"]=auth_probe.probe("appwrite",f"http://127.0.0.1:{client.port}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]],appwrite_project=client.project)
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage

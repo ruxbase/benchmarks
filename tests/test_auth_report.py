@@ -1,4 +1,5 @@
 import json
+import base64
 from pathlib import Path
 import tempfile
 import unittest
@@ -33,6 +34,50 @@ class AuthTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.probe("supabase","http://127.0.0.1:8090",m,0,0,"bench000@example.invalid","secret","anon")
             self.assertEqual(req.call_args.args[2],"/auth/v1/logout?scope=local")
+
+    def test_appwrite_ordinary_jwt_and_cleanup(self):
+        m={"profile":"small","post_count":200,"seed":42}
+        row=next(dataset.rows("posts",200,42))
+        native={"$id":row["id"],**{k:v for k,v in row.items() if k!="id"}}
+        identity={"$id":"u00000000000000","email":"bench000@example.invalid"}
+        cookie=[("Set-Cookie","a_session_rbbench-test=synthetic; HttpOnly")]
+        replies=[(201,{"userId":identity["$id"]},cookie),(200,identity,[]),
+                 (201,{"jwt":"synthetic"},[]),(200,native,[]),(404,None,[]),
+                 (401,None,[]),(204,None,[])]
+        with patch("seed_appwrite.Client.request",side_effect=replies) as req:
+            r=a.probe("appwrite","http://127.0.0.1:8090",m,0,0,identity["email"],"secret",appwrite_project="rbbench-test")
+            self.assertEqual(r["status"],"DIAGNOSTIC_PASS")
+            self.assertEqual(req.call_args.args,("DELETE","/v1/account/sessions/current"))
+            self.assertNotIn("secret",json.dumps(r))
+            self.assertNotIn("synthetic",json.dumps(r))
+            self.assertFalse(any("key" in call.kwargs for call in req.call_args_list))
+        replies[3]=(403,None,[])
+        with patch("seed_appwrite.Client.request",side_effect=replies[:4]+[(204,None,[])]) as req:
+            with self.assertRaises(ValueError):
+                a.probe("appwrite","http://127.0.0.1:8090",m,0,0,identity["email"],"secret",appwrite_project="rbbench-test")
+            self.assertEqual(req.call_args.args,("DELETE","/v1/account/sessions/current"))
+
+    def test_trailbase_native_id_and_single_refresh_logout(self):
+        m={"profile":"small","post_count":200,"seed":42}
+        row=next(dataset.rows("posts",200,42))
+        native=dict(row,id=1,logical_id=row["id"],published=int(row["published"]))
+        email="bench000@example.invalid"
+        payload=base64.urlsafe_b64encode(json.dumps({"email":email}).encode()).decode().rstrip("=")
+        token="x."+payload+".x"
+        login={"auth_token":token,"refresh_token":"synthetic-refresh"}
+        replies=[(200,login,1),(200,native,2),(404,None,1),(401,None,1),(200,None,1)]
+        with patch.object(a,"request",side_effect=replies) as req:
+            r=a.probe("trailbase","http://127.0.0.1:8090",m,0,0,email,"secret")
+            self.assertEqual(r["status"],"DIAGNOSTIC_PASS")
+            self.assertEqual(req.call_args.args[1:3],("POST","/api/auth/v1/logout"))
+            self.assertEqual(req.call_args.args[4],{"refresh_token":"synthetic-refresh"})
+            self.assertNotIn("synthetic-refresh",json.dumps(r))
+        self.assertFalse(a.matching("trailbase",dict(native,id=2),row))
+        self.assertFalse(a.matching("trailbase",dict(native,published=2),row))
+        with patch.object(a,"request",side_effect=[(200,login,1),(200,native,2),(200,native,1),(200,None,1)]) as req:
+            with self.assertRaises(ValueError):
+                a.probe("trailbase","http://127.0.0.1:8090",m,0,0,email,"secret")
+            self.assertEqual(req.call_args.args[1:3],("POST","/api/auth/v1/logout"))
 
 
 class ReportTests(unittest.TestCase):
