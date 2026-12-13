@@ -1,0 +1,3 @@
+# Appwrite Self-Hosted — source inventory
+
+Pinned Appwrite 2.8.0 source in the source lock. The [repository Compose](https://github.com/appwrite/appwrite/blob/24e14b4b584fcd0c765b469f4d6b605fe260b316/docker-compose.yml) has mutable image substitutions, many workers and deployment-specific services. Do not treat the development Compose as an approved production installer. Use the official self-hosted installation topology for the selected release, on an exclusive disposable host; resolve actual image digests, all services, permissions and resource limits before measurement. No automated launch or seeding is implemented.

@@ -2,7 +2,7 @@
 
 Independent, bounded, reproducible self-hosted BaaS benchmarks. Ruxbase, Supabase Self-Hosted, Appwrite Self-Hosted and TrailBase are the only ranked platforms. PostgreSQL is an unranked engine reference. PocketBase is excluded.
 
-**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. Platform deployment, seeding, equivalent auth/CRUD adapters, Realtime, resource capture, pgbench and comparative reports remain to be implemented. Do not present a smoke run as comparative evidence.
+**Status: engine foundation / not yet competitive-ready.** No published performance results or production certification. This initial package implements the campaign planner, environment checks and a single read-only k6 smoke probe. A deterministic synthetic fixture generator and source-revision lock are also available. A local Ruxbase diagnostic Compose generator and static deployment inventory are available; ranked deployment, seeding, equivalent auth/CRUD adapters, Realtime, resource capture, pgbench and comparative reports remain to be implemented. Do not present a smoke run as comparative evidence.
 
 ## Run
 
@@ -34,4 +34,8 @@ python3 sources.py list
 python3 sources.py verify --platform ruxbase --checkout /path/to/clean/ruxbase
 ```
 
-The profiles count posts, with one comment per post and 700 additional tenant/user/category records. Use a new output directory per dataset. See [dataset contract](datasets/README.md) and [source lock](configs/sources.lock.json). Source commit/tree verification is implemented; image digests, live deployment and seeding are not yet implemented. No platform performance results are implied.
+The profiles count posts, with one comment per post and 700 additional tenant/user/category records. Use a new output directory per dataset. See [dataset contract](datasets/README.md) and [source lock](configs/sources.lock.json). Source commit/tree verification is implemented; runtime image verification, live deployment validation and seeding are not yet implemented. No platform performance results are implied.
+
+## Prepare a diagnostic deployment
+
+See [Ruxbase deployment](platforms/ruxbase/README.md) and [platform inventory](platforms/README.md). The initial shared comparison budget proposal is 5 CPU / 6 GiB per stack (leaving headroom on the owner's 8-vCPU / 24-GiB test host). This is a provisional resource profile, not a performance result. The Ruxbase generator only prepares files; it never starts Docker itself. Its bootstrap profile is diagnostic only; other official platform deployments and ranked access/seed validation remain pending.
