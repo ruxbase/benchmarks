@@ -269,6 +269,13 @@ def run(binary,out,archive):
                 return [dict(row) for row in db.execute("SELECT * FROM bench_crud ORDER BY id")]
         result["create_read_delete"]={}
         crud_records.run("trailbase",f"http://127.0.0.1:{PORT}",[owner,peer_token,tokens[1]],scan_crud,result["create_read_delete"])
+        stage="repeated ordinary mutation diagnostics"
+        import mutation_repeat
+        result["repeated_crud"]={}
+        mutation_repeat.repeat_crud("trailbase",f"http://127.0.0.1:{PORT}",[owner,peer_token,tokens[1]],
+                                    scan_crud,result["repeated_crud"])
+        result["serial_mixed"]={}
+        mutation_repeat.mixed("trailbase",f"http://127.0.0.1:{PORT}",manifest,[owner,peer_token,tokens[1]],result["serial_mixed"])
         stage="native protected file diagnostic"
         result["storage"]={}
         trailbase_storage.probe(PORT,depot,users[0],users[1],users[2],owner,peer_token,tokens[1],result["storage"])

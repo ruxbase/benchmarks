@@ -352,7 +352,7 @@ def run(deployment,seed_dir,out,confirmed):
             result["relations"]={}
             query_relations.run("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],tokens,result["relations"])
             import crud_records
-            crud_client=seed.Client(port,70)
+            crud_client=seed.Client(port,190)
             peer_entry=credentials[dataset.record_id("u",1)]
             peer_token=seed.auth(crud_client,"bench_users",peer_entry["email"],peer_entry["password"],dataset.record_id("u",1))
             require(crud_client.request("GET","/api/collections/bench_crud",admin)[0]==404,"fresh CRUD collection required")
@@ -366,7 +366,13 @@ def run(deployment,seed_dir,out,confirmed):
                 return page["items"]
             result["create_read_delete"]={}
             crud_records.run("ruxbase",f"http://127.0.0.1:{port}",[tokens[0],peer_token,tokens[1]],scan_crud,result["create_read_delete"])
+            import mutation_repeat
+            result["repeated_crud"]={}
+            mutation_repeat.repeat_crud("ruxbase",f"http://127.0.0.1:{port}",[tokens[0],peer_token,tokens[1]],scan_crud,result["repeated_crud"])
+            result["serial_mixed"]={}
+            mutation_repeat.mixed("ruxbase",f"http://127.0.0.1:{port}",previous["fixture"],[tokens[0],peer_token,tokens[1]],result["serial_mixed"])
             client=seed.Client(port,70)
+            result["serial_mixed"]["independently_verified_posts"]=seed.verify_table(client,"posts",previous["fixture"],admin)
         result["crud_storage"]=crud_storage(port,client,admin,*tokens)
         result["native_iam"]=provision_native_memberships(deployment)
         result["realtime"]=realtime(port,client,*tokens,previous["fixture"])

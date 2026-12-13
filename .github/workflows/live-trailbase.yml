@@ -7,7 +7,7 @@ permissions:
 jobs:
   live-trailbase:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -31,7 +31,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
       - name: Live login, access policy and bounded mixed k6 workload
-        run: timeout 415s python3 tests/live_trailbase.py --binary "$TRAIL_BINARY" --archive "$RUNNER_TEMP/trailbase.zip" --out "$RUNNER_TEMP/trailbase-live" --confirm-disposable
+        run: timeout 595s python3 tests/live_trailbase.py --binary "$TRAIL_BINARY" --archive "$RUNNER_TEMP/trailbase.zip" --out "$RUNNER_TEMP/trailbase-live" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
         run: |

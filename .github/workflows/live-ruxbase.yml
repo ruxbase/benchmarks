@@ -7,7 +7,7 @@ permissions:
 jobs:
   live-ruxbase:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -56,7 +56,7 @@ jobs:
       - name: Live CRUD, protected storage and SSE diagnostics
         run: |
           set -euo pipefail
-          timeout 90s python3 live_features.py --deployment "$RUNNER_TEMP/rb-deployment" --seed "$RUNNER_TEMP/rb-live/seed" --out "$RUNNER_TEMP/live-features.json" --confirm-disposable
+          timeout 270s python3 live_features.py --deployment "$RUNNER_TEMP/rb-deployment" --seed "$RUNNER_TEMP/rb-live/seed" --out "$RUNNER_TEMP/live-features.json" --confirm-disposable
       - name: Print sanitized receipt
         if: always()
         run: |

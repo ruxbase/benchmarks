@@ -216,6 +216,14 @@ def run(source,out):
         result["create_read_delete"]={}
         crud_records.run("supabase",f"http://127.0.0.1:{REST_PORT}",[tokens[0],peer_token,tokens[1]],
                          scan_crud,result["create_read_delete"],anon_key=values["ANON_KEY"])
+        stage="repeated ordinary mutation diagnostics"
+        import mutation_repeat
+        result["repeated_crud"]={}
+        mutation_repeat.repeat_crud("supabase",f"http://127.0.0.1:{REST_PORT}",[tokens[0],peer_token,tokens[1]],
+                                    scan_crud,result["repeated_crud"],anon_key=values["ANON_KEY"])
+        result["serial_mixed"]={}
+        mutation_repeat.mixed("supabase",f"http://127.0.0.1:{REST_PORT}",manifest,[tokens[0],peer_token,tokens[1]],
+                              result["serial_mixed"],anon_key=values["ANON_KEY"])
         stage="native protected storage"
         result["storage"]={}
         supabase_storage.probe(values["SERVICE_ROLE_KEY"],values["ANON_KEY"],tokens[0],peer_token,tokens[1],

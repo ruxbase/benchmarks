@@ -82,7 +82,7 @@ def canonical(platform,row):
     return result
 
 
-def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
+def run(platform,origin,tokens,scan,evidence,*,anon_key=None,deadline=None):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
     require(platform in SUPPORTED and len(tokens)==3 and len(set(tokens))==3 and
@@ -95,12 +95,13 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
         require(auth_probe.valid_token(anon_key) and anon_key not in tokens,"anonymous key required")
         headers.update(apikey=anon_key,Authorization="Bearer "+anon_key,Prefer="return=representation")
     start=time.monotonic()
+    limit=min(start+CAP,deadline) if deadline is not None else start+CAP
     evidence.update(kind="ORDINARY_CREATE_READ_DELETE_DIAGNOSTIC",platform=platform,status="INCOMPLETE",
                     ranked_ready=False,scope="isolated bench_crud; tenant read, owner create/delete; no update grant",
                     cap_seconds=CAP,created=0,read_verified=0,deleted=0,create_denied=0,read_denied=0,
                     delete_denied=0,checks=[],cleanup="NOT_VERIFIED")
     def call(method,path,token,body=None):
-        require(time.monotonic()-start<CAP-5,"CRUD deadline exceeded")
+        require(time.monotonic()<limit-5,"CRUD deadline exceeded")
         auth=dict(headers)
         if token:
             auth["Authorization"]=("" if platform=="ruxbase" else "Bearer ")+token
@@ -137,6 +138,7 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
         return entry
     require(scan()==[],"fresh isolated CRUD table required")
     want=item(0,0)
+    evidence["synthetic_record_id"]=want["id"]
     path=None
     try:
         for token,bad in ((owner,item(1,2)),(owner,item(0,1)),(foreign,item(0,0)),(None,item(0,0))):
@@ -188,7 +190,7 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
         status,body,_=call("GET",path,owner)
         require(hidden(status,body),"deleted record remains accessible")
         path=None
-        require(time.monotonic()-start<=CAP,"CRUD deadline exceeded")
+        require(time.monotonic()<=limit,"CRUD deadline exceeded")
         evidence["status"]="DIAGNOSTIC_PASS"
     finally:
         if path is not None:
@@ -201,7 +203,7 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None):
             except (ValueError,OSError,TypeError,KeyError):
                 pass
         evidence["cleanup"]="PASS" if scan()==[] else "FAIL"
-        if evidence["cleanup"]!="PASS":
+        if evidence["cleanup"]!="PASS" or time.monotonic()>limit:
             evidence["status"]="INCOMPLETE"
         evidence["elapsed_seconds"]=time.monotonic()-start
     require(evidence["status"]=="DIAGNOSTIC_PASS","CRUD diagnostic incomplete")
