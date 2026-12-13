@@ -16,12 +16,12 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
 import competitor_fixtures as fixtures
 import read_bench
-import report
 import auth_probe
 import trailbase_realtime
 import trailbase_storage
 import crud_records
 import auth_load
+import live_mixed
 import native_runtime
 
 PORT=18400
@@ -69,14 +69,16 @@ def run(binary,out,archive):
     storage_migration=None
     log_handle=None
     try:
-        # Real small profile (10,000 posts) provides enough distinct owned rows.
-        manifest=dataset.generate(out/"fixture")
+        # Same CI-only canonical 4000-post fixture as Ruxbase and Supabase.
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
+            manifest=dataset.generate(out/"fixture")
         users=fixtures.canonical_users(manifest)
         mapping={u["id"]:uuid.uuid4().hex for u in users}
         passwords={u["id"]:secrets.token_urlsafe(24) for u in users}
         with fixtures.private_file(out/"map.json") as f:
             json.dump(mapping,f)
-        fixtures.export("trailbase",out/"fixture",out/"map.json",out/"export",True)
+        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
+            fixtures.export("trailbase",out/"fixture",out/"map.json",out/"export",True)
         command(binary,depot,"migration","apply",timeout=60)
         stage="create verified native users"
         # Pinned upstream test fixture uses hash_password() in a migration.
@@ -244,21 +246,6 @@ def run(binary,out,archive):
         require(evidence=={"denied":9,"persisted":1,"restored":1},"owner update evidence incomplete")
         stage="shared password login diagnostic"
         result["shared_auth_probe"]=auth_probe.probe("trailbase",f"http://127.0.0.1:{PORT}",manifest,0,0,users[0]["email"],passwords[users[0]["id"]])
-        stage="real k6 mixed workload"
-        # Do not export the credential to logs or an on-disk environment file.
-        with patch.dict(os.environ,{"BENCH_USER_TOKEN":owner}):
-            rc=read_bench.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",0,10,10,1,True,
-                              mode="mixed",write_percent=20,owner=0,output=out/"mixed")
-        mixed_path=out/"mixed"/"receipt.json"
-        require(mixed_path.is_file(),"mixed receipt missing")
-        mixed=json.loads(mixed_path.read_text())
-        result["mixed"]=mixed
-        group,measurements=report.extract(mixed_path)
-        require(rc==0 and mixed["status"]=="DIAGNOSTIC_PASS" and len(measurements)==1 and
-                measurements[0]["status"]=="DIAGNOSTIC_PASS","real mixed diagnostic failed")
-        require(group["write_response_contract"]=="empty_ack_then_readback","mixed response contract mismatch")
-        require(mixed["trials"][0]["mutation_counts"]=={"write_attempts":20,"valid_writes":20,
-                "persisted_writes":20,"restored_writes":20,"restore_failures":0},"mixed mutation accounting mismatch")
         stage="real TrailBase realtime fanout"
         import realtime_repeat
         result["repeated_realtime"]={}
@@ -295,6 +282,25 @@ def run(binary,out,archive):
         import live_timed
         result["timed"]={}
         live_timed.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",manifest,owner,out/"timed",result["timed"])
+        stage="actual stack timed mixed"
+        def scan_posts():
+            with sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True,timeout=3) as db:
+                db.row_factory=sqlite3.Row
+                cursor=db.execute("SELECT * FROM bench_posts ORDER BY id")
+                count=0
+                for i,want in enumerate(dataset.rows("posts",manifest["post_count"],manifest["seed"]),1):
+                    got=cursor.fetchone()
+                    require(got is not None and got["id"]==i and got["logical_id"]==want["id"] and
+                            all(got[k]==v for k,v in want.items() if k!="id"),"mixed canonical post mismatch")
+                    count+=1
+                require(cursor.fetchone() is None,"extra mixed posts")
+                return count
+        result["timed_mixed"]={}
+        live_mixed.run("trailbase",f"http://127.0.0.1:{PORT}",out/"fixture",manifest,owner,out/"mixed",
+                       result["timed_mixed"],scan_posts)
+        # Preserve the historical single-trial receipt field without rerunning
+        # the old workload or sharing its output directory.
+        result["mixed"]=json.loads((out/"mixed"/"1"/"receipt.json").read_text())
         stage="independent full fixture restoration"
         db=sqlite3.connect(dbpath)
         try:

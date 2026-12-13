@@ -7,7 +7,7 @@ permissions:
 jobs:
   live-ruxbase:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -49,10 +49,10 @@ jobs:
           echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
-      - name: Real API seed and authorization probes (CI-only 1100 rows)
+      - name: Real API seed and authorization probes (CI-only 8700 rows)
         run: |
           set -euo pipefail
-          timeout 450s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable
+          timeout 750s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable
       - name: Live CRUD, protected storage and SSE diagnostics
         run: |
           set -euo pipefail
