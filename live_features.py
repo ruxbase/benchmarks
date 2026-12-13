@@ -299,10 +299,11 @@ CREATE TABLE IF NOT EXISTS _tenant_memberships (
 CREATE INDEX IF NOT EXISTS idx__tenant_memberships_user ON _tenant_memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx__tenant_memberships_tenant ON _tenant_memberships(tenant_id);
 CREATE INDEX IF NOT EXISTS idx__tenant_memberships_status ON _tenant_memberships(status);
-DO $ BEGIN
+\\echo IAM_CANONICAL_USERS
+DO $bench$ BEGIN
  IF (SELECT count(*) FROM bench_users WHERE (id='u00000000000000' AND tenant_id='t00000000000000') OR (id='u00000000000002' AND tenant_id='t00000000000001'))<>2
  THEN RAISE EXCEPTION 'canonical users missing'; END IF;
-END $;
+END $bench$;
 \\echo IAM_TENANT_INSERT
 INSERT INTO _tenants(id,name,slug,status) VALUES
  ('t00000000000000','Benchmark tenant A','bench-native-a','active'),
