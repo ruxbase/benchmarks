@@ -108,7 +108,9 @@ class Subscriber:
 
 def reconcile(events,expected,starts):
     seen=Counter()
-    seqs=Counter()
+    # Pinned v0.37.5 handler allocates seq=0 to the initial : ping.
+    # That comment has no JSON sequence; the first data frame MUST be 1.
+    seqs=Counter({name:1 for name,_,_ in expected})
     latencies=[]
     for subscriber,event,received in events:
         require(isinstance(event,dict) and set(event)=={"Update","seq"},"unexpected SSE event")
@@ -127,6 +129,8 @@ def reconcile(events,expected,starts):
     require(set(seen)==set(expected),"missing SSE deliveries")
     return {"status":"DIAGNOSTIC_PASS","expected_pairs":len(expected),"received_pairs":len(seen),
             "duplicates":0,"missing":0,"unexpected":0,"sequence_gaps":0,
+            "sequence_contract":"initial_ping_consumes_zero",
+            "last_data_sequence":{name:next_seq-1 for name,next_seq in seqs.items()},
             "request_start_to_receive_ms":{"min":min(latencies),"mean":sum(latencies)/len(latencies),"max":max(latencies)}}
 
 
@@ -202,6 +206,8 @@ def run(port,request,rows,owner,peer,foreign,evidence=None):
             "update" if isinstance(body,dict) and "Update" in body else
             "error" if isinstance(body,dict) and "Error" in body else "other"
             for _,body,_ in collected))
+        evidence["observed_sequences"]={sub.name:[body.get("seq") if isinstance(body,dict) and type(body.get("seq")) is int else None
+                                                       for name,body,_ in collected if name==sub.name] for sub in subscribers}
         evidence["phase"]="reconcile"
         require(not evidence["reader_failures"],"SSE stream failure")
         result=reconcile(collected,expected,starts)
