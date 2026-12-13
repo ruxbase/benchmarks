@@ -200,7 +200,7 @@ def validate_summary(summary, rate, seconds):
             "latency_ms":latency,"counts":{k:summary[k] for k in keys}}
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0):
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
@@ -212,9 +212,13 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
     exe=shutil.which("k6")
     if not exe:
         raise ValueError("k6 not installed")
-    root=ROOT/"results"
-    root.mkdir(mode=0o700,exist_ok=True)
-    out=Path(tempfile.mkdtemp(prefix=mode+"-diagnostic-",dir=root))
+    if output is None:
+        root=ROOT/"results"
+        root.mkdir(mode=0o700,exist_ok=True)
+        out=Path(tempfile.mkdtemp(prefix=mode+"-diagnostic-",dir=root))
+    else:
+        out=Path(output)
+        out.mkdir(mode=0o700,parents=False,exist_ok=False)
     plan_file=out/"plan.json"
     plan_file.write_text(json.dumps(workload,separators=(",",":")))
     env["BENCH_READ_PLAN"]=str(plan_file)
@@ -264,9 +268,10 @@ def main():
     p.add_argument("--mode",choices=("read","query","mixed"),default="read")
     p.add_argument("--write-percent",type=int,choices=(5,20,50),default=20)
     p.add_argument("--owner",type=int,choices=(0,1),default=0)
+    p.add_argument("--out",help="new private output directory")
     a=p.parse_args()
     try:
-        return run(a.platform,a.origin,a.dataset,a.tenant,a.rate,a.seconds,a.repeat,a.confirm_disposable,a.mode,a.write_percent,a.owner)
+        return run(a.platform,a.origin,a.dataset,a.tenant,a.rate,a.seconds,a.repeat,a.confirm_disposable,a.mode,a.write_percent,a.owner,a.out)
     except (ValueError,OSError,TypeError,KeyError):
         print("Point-read diagnostic input/environment failure; no credentials printed.",file=sys.stderr)
         return 2

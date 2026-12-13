@@ -35,17 +35,11 @@ jobs:
             sleep 0.1
           done
           port=$(cat "$RUNNER_TEMP/read-port")
-          for mode in read query mixed; do
-            python3 read_bench.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --rate 10 --seconds 10 --mode "$mode" --confirm-disposable
-          done
-          python3 auth_probe.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --confirm-disposable
-          receipts=()
-          for f in results/*-diagnostic-*/receipt.json; do receipts+=(--receipt "$f"); done
-          python3 report.py "${receipts[@]}" --out "$RUNNER_TEMP/diagnostic-report"
-          cat "$RUNNER_TEMP/diagnostic-report/trials.csv"
+          python3 campaign.py --platform ruxbase --origin "http://127.0.0.1:$port" --dataset datasets/generated --out "$RUNNER_TEMP/quick-campaign" --allow-mutations --include-auth --confirm-disposable
+          cat "$RUNNER_TEMP/quick-campaign/trials.csv"
       - name: Print sanitized diagnostic evidence even on failure
         if: always()
         run: |
-          for f in results/*-diagnostic-*/receipt.json results/*-diagnostic-*/trial-*.json; do
+          for f in "$RUNNER_TEMP/quick-campaign/campaign.json" "$RUNNER_TEMP"/quick-campaign/*/receipt.json "$RUNNER_TEMP"/quick-campaign/*/trial-*.json; do
             if test -f "$f"; then cat "$f"; fi
           done

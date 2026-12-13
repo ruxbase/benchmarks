@@ -11,3 +11,5 @@
 | 05 Publication | NOT RUN |
 
 This branch depends on PR #6. Do not merge it to main before PR #6 is integrated and the combined candidate is reviewed. No engine changes, production requests or long qualification runs. Next: integrate open PRs with owner approval, validate actual disposable stacks, complete equivalent CRUD/Realtime/storage and remaining auth/query scenarios.
+
+Quick diagnostic orchestration: implemented on this stacked branch, 300-second cap for one pre-provisioned stack, explicit optional auth/mixed stages, fail-closed receipts and JSON/CSV. CI pending. This is not the complete 120-minute comparative campaign. PR #8 was merged into PR #6 (not main); live Ruxbase PR #4 and PR #7 remain separately open. Realtime/storage/CRUD live diagnostics are being reviewed independently in PR #9.
