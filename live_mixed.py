@@ -62,7 +62,8 @@ def inspect(folder,platform,manifest,rc,origin,*,gateway=False):
     require(rc==0 and rows[0]["status"]=="DIAGNOSTIC_PASS" and measured["mutation_verified"] and
             measured["mutation_counts"]["write_attempts"]==WRITES and not measured["counts"]["invalid"] and
             not measured["counts"]["dropped"],"mixed trial failed")
-    return dict(counts=measured["counts"],mutation_counts=measured["mutation_counts"],
+    return dict(**({"aligned_resources":trial["aligned_resources"]} if "aligned_resources" in trial else {}),
+                counts=measured["counts"],mutation_counts=measured["mutation_counts"],
                 latency_ms=measured["latency_ms"],failure_counts=measured["failure_counts"],
                 measured_reads=measured["counts"]["valid"]-WRITES,measured_updates=WRITES,
                 receipt_sha256=rows[0]["receipt_sha256"],summary_sha256=hashlib.sha256(summary_bytes).hexdigest(),

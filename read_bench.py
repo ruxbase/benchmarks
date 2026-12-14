@@ -310,9 +310,20 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         env["BENCH_SUMMARY_PATH"]=str(summary)
         trial={"trial":i+1,"status":"FAIL"}
         stage="K6_EXECUTION"
+        sampler=None
         try:
-            proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
+            import aligned_native
+            sampler=aligned_native.for_trial(platform)
+            if sampler is not None:
+                stage="ALIGNED_RESOURCE_START"
+                sampler.start()
+            stage="K6_EXECUTION"
+            try:
+                proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
                                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+(65 if mode=='mixed' else 35),check=False)
+            finally:
+                if sampler is not None:
+                    sampler.stop()
             trial["exit_code"]=proc.returncode
             if summary.is_file():
                 stage="SUMMARY_PARSE"
@@ -336,6 +347,11 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
             trial.update(status="TIMEOUT",failure_stage=stage,failure_class="TimeoutExpired")
         except (ValueError,OSError,TypeError,KeyError) as exc:
             trial.update(status="INVALID_EVIDENCE",failure_stage=stage,failure_class=type(exc).__name__)
+        if sampler is not None:
+            try:
+                trial["aligned_resources"]=sampler.finish(trial.get("measurement_window"),out/f"resource-trial-{i+1}.json",receipt["plan_sha256"])
+            except (ValueError,OSError,TypeError,KeyError) as exc:
+                trial.update(status="INVALID_EVIDENCE",failure_stage="ALIGNED_RESOURCE_VALIDATION",failure_class=type(exc).__name__)
         receipt["trials"].append(trial)
         save()
         if mode=="mixed" and trial["status"]!="DIAGNOSTIC_PASS":

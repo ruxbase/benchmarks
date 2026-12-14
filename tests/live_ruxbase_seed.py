@@ -43,6 +43,10 @@ def main():
         (out/"auth.json").write_text(json.dumps(auth,indent=2,allow_nan=False)+"\n")
         print(json.dumps({"auth_concurrency":auth},indent=2,allow_nan=False))
     import live_timed
+    import platform_envelope
+    if platform_envelope.enabled():
+        import aligned_native
+        aligned_native.bind(json.loads((Path(a.deployment)/"resource-before.json").read_text()))
     timed={}
     entry=json.loads((out/"seed/users.local.json").read_text())[dataset.record_id("u",0)]
     token=seed.auth(seed.Client(port,20),"bench_users",entry["email"],entry["password"],dataset.record_id("u",0))
