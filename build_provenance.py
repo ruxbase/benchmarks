@@ -117,6 +117,11 @@ def build(checkout,deployment):
     return result
 
 
+def check_generation(before,after):
+    for key in ("container_id","image_id","binary_sha256","source_commit","started_at"):
+        require(before[key]==after[key],"running build generation changed")
+
+
 def running(deployment,observation):
     hosted()
     deployment=Path(deployment)
@@ -126,13 +131,28 @@ def running(deployment,observation):
     entry=observation["inventory"]["services"]["app"]
     cid=entry["container_id"]
     require(re.fullmatch(r"[a-f0-9]{64}",cid),"invalid container identity")
+    started=cmd(["docker","inspect","--format","{{.State.StartedAt}}",cid])
+    require(re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9:.]+Z",started),"invalid container generation")
     image=cmd(["docker","inspect","--format","{{.Image}}",cid])
     revision=cmd(["docker","image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
     binary=binary_hash(cmd(["docker","exec",cid,"sha256sum","/usr/local/bin/ruxbase"]))
     check_binding(build,image,binary,revision)
     require(image==entry["image_id"] and cmd(["docker","inspect","--format","{{.Image}}",cid])==image,
             "runtime image changed")
-    return {**build,"status":"RUNNING_BUILD_BOUND_REVIEW_REQUIRED","runtime_binary_match":True}
+    require(cmd(["docker","inspect","--format","{{.State.StartedAt}}",cid])==started,"container generation changed")
+    return {**build,"status":"RUNNING_BUILD_BOUND_REVIEW_REQUIRED","runtime_binary_match":True,
+            "container_id":cid,"started_at":started}
+
+
+def pre_workload(deployment):
+    hosted()
+    deployment=Path(deployment)
+    cid=cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
+    require(re.fullmatch(r"[a-f0-9]{64}",cid),"expected one running app")
+    image=cmd(["docker","inspect","--format","{{.Image}}",cid])
+    result=running(deployment,{"inventory":{"services":{"app":{"container_id":cid,"image_id":image}}}})
+    write(deployment/"running-build-before.json",result)
+    return result
 
 
 def release_identity(release,tag):
@@ -166,12 +186,16 @@ def main():
     b=subs.add_parser("build")
     b.add_argument("--checkout",required=True)
     b.add_argument("--deployment",required=True)
+    pre=subs.add_parser("pre-workload")
+    pre.add_argument("--deployment",required=True)
     t=subs.add_parser("release")
     t.add_argument("--out",required=True)
     a=parser.parse_args()
     hosted()
     if a.mode=="build":
         build(a.checkout,a.deployment)
+    elif a.mode=="pre-workload":
+        pre_workload(a.deployment)
     else:
         write(a.out,release_identity(api("releases/tags/v0.37.5"),api("git/ref/tags/v0.37.5")))
 

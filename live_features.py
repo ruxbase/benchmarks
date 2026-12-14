@@ -433,6 +433,10 @@ def run(deployment,seed_dir,out,confirmed):
             if os.environ.get("BENCH_VERIFY_REGISTRY")=="true":
                 import build_provenance
                 result["local_build_provenance"]=build_provenance.running(deployment,result["runtime_observation"])
+                first=json.loads((Path(deployment)/"running-build-before.json").read_text())
+                seed.require(first.get("status")=="RUNNING_BUILD_BOUND_REVIEW_REQUIRED","missing pre-workload build binding")
+                build_provenance.check_generation(first,result["local_build_provenance"])
+                result["local_build_provenance"]["pre_post_generation_match"]=True
         result["status"]="DIAGNOSTIC_PASS"
     except seed.SeedError as exc:
         result["failure_reason"]=str(exc)

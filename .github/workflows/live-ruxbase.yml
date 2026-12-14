@@ -45,6 +45,8 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Bind running build before any benchmark workload
+        run: python3 build_provenance.py pre-workload --deployment "$RUNNER_TEMP/rb-deployment"
       - name: Install checksum-verified k6
         run: |
           set -euo pipefail
@@ -66,6 +68,17 @@ jobs:
           if test -f "$RUNNER_TEMP/rb-live/seed/receipt.json"; then cat "$RUNNER_TEMP/rb-live/seed/receipt.json"; fi
           if test -f "$RUNNER_TEMP/live-features.json"; then cat "$RUNNER_TEMP/live-features.json"; fi
           if test -f "$RUNNER_TEMP/rb-deployment/build-provenance.json"; then cat "$RUNNER_TEMP/rb-deployment/build-provenance.json"; fi
+          if test -f "$RUNNER_TEMP/rb-deployment/running-build-before.json"; then cat "$RUNNER_TEMP/rb-deployment/running-build-before.json"; fi
+      - name: Upload sanitized build identity receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ruxbase-build-identity
+          path: |
+            ${{ runner.temp }}/rb-deployment/build-provenance.json
+            ${{ runner.temp }}/rb-deployment/running-build-before.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Stop disposable project
         if: always()
         run: |

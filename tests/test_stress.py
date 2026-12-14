@@ -106,3 +106,25 @@ class StressTests(unittest.TestCase):
                 self.assertEqual([x["state"] for x in result["steps"]],["STEP_PASS",expected,"NOT_RUN"])
                 self.assertEqual(result["steps"][1]["measurement"]["failure_counts"][kind],1)
                 self.assertEqual(result["highest_passing_tested_rate"],10)
+
+    def test_invalid_stage_retains_bounded_failure_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def child(args,deadline,output):
+                state,code=self.fake()(args,deadline,output)
+                folder=Path(args[args.index("--out")+1])
+                path=folder/"receipt.json"
+                raw=json.loads(path.read_text())
+                raw["status"]="FAIL"
+                raw["trials"][0].update(status="INVALID_EVIDENCE",exit_code=99,
+                    failure_stage="SUMMARY_VALIDATION",failure_class="ValueError",private="do not emit")
+                path.write_text(json.dumps(raw))
+                return "FAIL",1
+            with patch.object(stress.dataset,"verify",return_value=self.manifest),patch.object(stress.campaign,"child",side_effect=child):
+                result=stress.run("ruxbase","http://127.0.0.1:18090",tmp,Path(tmp)/"out",confirmed=True)
+            self.assertEqual(result["status"],"INCOMPLETE")
+            step=result["steps"][0]
+            self.assertEqual(step["state"],"INVALID_EVIDENCE")
+            self.assertEqual(step["failure_evidence"]["trial_failure_stage"],"SUMMARY_VALIDATION")
+            self.assertEqual(step["failure_evidence"]["k6_exit_code"],99)
+            self.assertNotIn("do not emit",json.dumps(result))
+            self.assertEqual(result["steps"][1]["state"],"NOT_RUN")

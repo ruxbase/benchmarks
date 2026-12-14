@@ -36,3 +36,11 @@ class BuildProvenanceTests(unittest.TestCase):
         for args in (("sha256:"+"d"*64,"b"*64,"c"*40),("sha256:"+"a"*64,"d"*64,"c"*40),("sha256:"+"a"*64,"b"*64,"d"*40)):
             with self.assertRaises(ValueError):
                 p.check_binding(build,*args)
+
+    def test_pre_workload_binding_must_match_final_generation(self):
+        first={"container_id":"a"*64,"image_id":"sha256:"+"b"*64,"binary_sha256":"c"*64,
+               "source_commit":"d"*40,"started_at":"2026-12-13T00:00:00Z"}
+        p.check_generation(first,dict(first))
+        for key in first:
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                p.check_generation(first,dict(first,**{key:"changed"}))
