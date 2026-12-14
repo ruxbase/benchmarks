@@ -1,0 +1,44 @@
+name: Host admission tooling diagnostic
+on:
+  pull_request:
+    paths:
+      - 'host_admission.py'
+      - 'tests/test_host_admission.py'
+      - 'configs/host-admission.json'
+      - '.github/workflows/host-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test fail-closed host evidence
+        run: python3 -m unittest discover -s tests -p test_host_admission.py -v
+      - name: Capture hosted observation without granting VPS admission
+        run: |
+          set -euo pipefail
+          nonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+          rc=0
+          python3 host_admission.py capture --role sut --nonce "$nonce" --data-dir "$RUNNER_TEMP" --out "$RUNNER_TEMP/host-preflight.json" --confirm-disposable || rc=$?
+          python3 - "$rc" "$RUNNER_TEMP/host-preflight.json" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[2]))
+          assert r["ranked_ready"] is False
+          assert r["status"]=="BLOCKED",r
+          assert int(sys.argv[1])==2
+          assert "CPU_CAPACITY" in r["issues"],r
+          assert len(r["samples"])==6
+          PY
+      - name: Upload sanitized observation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hosted-preflight-only
+          path: ${{ runner.temp }}/host-preflight.json
+          if-no-files-found: error
+          retention-days: 14
