@@ -101,6 +101,11 @@ class HostedServer:
 
 def capture(pid,identity):
     require(p.enabled(),"explicit hosted native envelope required")
+    return _capture(pid,identity,p.PROFILE)
+
+
+def _capture(pid,identity,profile):
+    """Shared read-only implementation; callers enforce their execution guard."""
     outside_harness()
     require(any(" - cgroup2 " in row and row.split()[3:5]==["/",str(e.CG)]
                 for row in Path("/proc/self/mountinfo").read_text().splitlines()),"full cgroup v2 hierarchy required")
@@ -118,13 +123,13 @@ def capture(pid,identity):
         path=checked_path(pid,e.path_for(pid))
         return {"trailbase":(pid,path)}
     first=members()
-    snapshot=e.verify_tree(e.CG,first,p.PROFILE["cpu_cores"],p.PROFILE["memory_bytes"])
+    snapshot=e.verify_tree(e.CG,first,profile["cpu_cores"],profile["memory_bytes"])
     require(members()==first,"native membership changed")
-    second=e.verify_tree(e.CG,first,p.PROFILE["cpu_cores"],p.PROFILE["memory_bytes"])
+    second=e.verify_tree(e.CG,first,profile["cpu_cores"],profile["memory_bytes"])
     require({k:v for k,v in snapshot.items() if k!="process_count"}==
             {k:v for k,v in second.items() if k!="process_count"},"native envelope changed")
     return {**second,"kind":"ACTUAL_NATIVE_SHARED_ENVELOPE","status":p.STATUS,"platform":"trailbase",
-            "profile":p.PROFILE,"services":{"trailbase":{"pid":pid,"start_ticks":identity["process_start_ticks"],
+            "profile":profile,"services":{"trailbase":{"pid":pid,"start_ticks":identity["process_start_ticks"],
                 "binary_sha256":identity["binary_sha256"]}},"stable_snapshot":True,
             "workload_harness_outside_envelope":True,"competitive_profile_verified":False,
             "host_exclusivity":"NOT_ESTABLISHED","generator_admission":"NOT_ESTABLISHED"}

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import urllib.request
+import http.client
 
 import sources
 import native_runtime
@@ -171,13 +171,70 @@ def release_identity(release,tag):
             "asset_sha256":ARCHIVE_SHA,"source_commit":TRAIL_COMMIT,"signed_attestation":"NOT_ESTABLISHED"}
 
 
+class ReleaseAPIError(ValueError):
+    def __init__(self,status,category):
+        super().__init__("release metadata request failed")
+        self.status=status
+        self.category=category
+
+
 def api(path):
     require(path in ("releases/tags/v0.37.5","git/ref/tags/v0.37.5"),"unknown API path")
-    req=urllib.request.Request(API+path,headers={"Accept":"application/vnd.github+json","User-Agent":"ruxbase-benchmark-provenance"})
-    with urllib.request.urlopen(req,timeout=15) as resp:
+    headers={"Accept":"application/vnd.github+json","User-Agent":"ruxbase-benchmark-provenance",
+             "X-GitHub-Api-Version":"2022-11-28"}
+    token=os.environ.get("BENCH_RELEASE_READ_TOKEN")
+    if token is not None:
+        # Bearer credentials are opaque. RFC 6750 b64token grammar permits
+        # punctuation and padding; do not assume a fixed GitHub token prefix
+        # or legacy token length. Strict ASCII grammar prevents header injection.
+        require(1<=len(token)<=16384 and re.fullmatch(r"[A-Za-z0-9._~+/\x2d]+=*",token) is not None,
+                "invalid release read token")
+        headers["Authorization"]="Bearer "+token
+    # Fixed TLS endpoint, no proxies, redirects, or automatic retries.
+    conn=http.client.HTTPSConnection("api.github.com",timeout=15)
+    try:
+        conn.request("GET","/repos/trailbaseio/trailbase/"+path,headers=headers)
+        resp=conn.getresponse()
+        if resp.status!=200:
+            category=("RATE_LIMIT" if resp.status==429 or
+                      (resp.status==403 and (resp.getheader("X-RateLimit-Remaining")=="0" or
+                                            resp.getheader("Retry-After") is not None))
+                      else "HTTP_FAILURE")
+            raise ReleaseAPIError(resp.status,category)
         data=resp.read(1024*1024+1)
-    require(len(data)<=1024*1024,"oversized release metadata")
-    return json.loads(data)
+        require(len(data)<=1024*1024,"oversized release metadata")
+        return json.loads(data)
+    finally:
+        conn.close()
+
+
+def release(out):
+    result={"kind":"TRAILBASE_RELEASE_METADATA","status":"INCOMPLETE","ranked_ready":False,
+            "signed_attestation":"NOT_ESTABLISHED"}
+    stage="RELEASE_GET"
+    try:
+        metadata=api("releases/tags/v0.37.5")
+        stage="TAG_GET"
+        tag=api("git/ref/tags/v0.37.5")
+        stage="IDENTITY_COMPARE"
+        result=release_identity(metadata,tag)
+    except ReleaseAPIError as exc:
+        result.update(failure_class=exc.category,http_status=exc.status,failure_stage=stage)
+    except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
+        # Fixed allowlist only. Never expose exception strings, header values,
+        # request objects, response bodies or token length.
+        reasons={"invalid release read token":"TOKEN_HEADER_INVALID",
+                 "oversized release metadata":"METADATA_TOO_LARGE",
+                 "release identity mismatch":"RELEASE_IDENTITY_MISMATCH",
+                 "release tag mismatch":"TAG_IDENTITY_MISMATCH",
+                 "ambiguous release asset":"ASSET_CARDINALITY_MISMATCH",
+                 "release asset identity mismatch":"ASSET_IDENTITY_MISMATCH"}
+        reason=("METADATA_SCHEMA_INVALID" if isinstance(exc,(KeyError,TypeError,json.JSONDecodeError))
+                else reasons.get(str(exc),"UNCLASSIFIED_VALUE_ERROR") if type(exc) is ValueError
+                else "TRANSPORT_FAILURE")
+        result.update(failure_class=type(exc).__name__,failure_stage=stage,failure_reason=reason)
+    write(out,result)
+    return 0 if result["status"]=="RELEASE_METADATA_MATCH_REVIEW_REQUIRED" else 2
 
 
 def main():
@@ -197,7 +254,7 @@ def main():
     elif a.mode=="pre-workload":
         pre_workload(a.deployment)
     else:
-        write(a.out,release_identity(api("releases/tags/v0.37.5"),api("git/ref/tags/v0.37.5")))
+        raise SystemExit(release(a.out))
 
 
 if __name__=="__main__":

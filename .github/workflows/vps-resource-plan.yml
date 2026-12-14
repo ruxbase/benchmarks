@@ -1,0 +1,38 @@
+name: VPS resource plan tooling diagnostic
+on:
+  pull_request:
+    paths:
+      - 'vps_envelope.py'
+      - 'tests/test_vps_envelope.py'
+      - 'platform_envelope.py'
+      - 'native_envelope.py'
+      - '.github/workflows/vps-resource-plan.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p test_vps_envelope.py -v
+      - name: Generate candidate unit without installing it
+        run: |
+          set -euo pipefail
+          test ! -e /sys/fs/cgroup/rbbenchbudget.slice
+          python3 vps_envelope.py prepare --out "$RUNNER_TEMP/vps-resource-plan"
+          grep -Fx 'CPUQuota=500%' "$RUNNER_TEMP/vps-resource-plan/rbbenchbudget.slice"
+          grep -Fx 'MemoryMax=6442450944' "$RUNNER_TEMP/vps-resource-plan/rbbenchbudget.slice"
+          grep -Fx 'MemorySwapMax=0' "$RUNNER_TEMP/vps-resource-plan/rbbenchbudget.slice"
+          test ! -e /sys/fs/cgroup/rbbenchbudget.slice
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="OPERATOR_PLAN_ONLY" and r["host_state_changed"] is False and r["ranked_ready"] is False' "$RUNNER_TEMP/vps-resource-plan/plan.json"
+      - name: Upload offline plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vps-resource-plan-only
+          path: ${{ runner.temp }}/vps-resource-plan/
+          if-no-files-found: error
+          retention-days: 14

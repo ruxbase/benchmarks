@@ -23,6 +23,8 @@ jobs:
         if: inputs.shared_envelope
         run: bash scripts/hosted-envelope.sh setup
       - name: Verify official release asset metadata and tag
+        env:
+          BENCH_RELEASE_READ_TOKEN: ${{ github.token }}
         run: python3 build_provenance.py release --out "$RUNNER_TEMP/trailbase-release.json"
       - name: Fetch checksum-pinned official TrailBase binary
         run: |
@@ -49,6 +51,14 @@ jobs:
         run: |
           if test -f "$RUNNER_TEMP/trailbase-live/receipt.json"; then cat "$RUNNER_TEMP/trailbase-live/receipt.json"; fi
           if test -f "$RUNNER_TEMP/trailbase-release.json"; then cat "$RUNNER_TEMP/trailbase-release.json"; fi
+      - name: Upload release metadata receipt (including failures)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: trailbase-release-metadata
+          path: ${{ runner.temp }}/trailbase-release.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Capture allowlisted phase 02 evidence
         if: always()
         env:
