@@ -9,6 +9,8 @@ CAP=180
 PLATFORMS=("ruxbase","supabase","appwrite","trailbase")
 
 
+import aligned_native
+
 def require(ok,reason):
     if not ok:
         raise ValueError(reason)
@@ -24,6 +26,7 @@ def node_round(script,payload,receipt,deadline,timeout):
     require(process.returncode==0,"native Realtime process failed")
 
 
+@aligned_native.workflow("B05")
 def run(platform,probe,evidence):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")

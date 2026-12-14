@@ -226,7 +226,7 @@ def run(out):
             stage="capture actual shared envelope before workload"
             result["shared_envelope_before"]=platform_envelope.capture("appwrite",PROJECT)
             import aligned_native
-            aligned_native.bind(result["shared_envelope_before"])
+            aligned_native.bind(result["shared_envelope_before"],out/"workflow-resources")
         stage="console project and scoped key"
         secret=bootstrap()
         stage="native synthetic account and row probes"

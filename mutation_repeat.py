@@ -14,6 +14,8 @@ MIXED_CAP=60
 DENIALS=(400,401,403,404,405,409,422)
 
 
+import aligned_native
+
 def require(ok,reason):
     if not ok:
         raise ValueError(reason)
@@ -29,6 +31,7 @@ def actors(platform,origin,tokens,anon_key):
         require(auth_probe.valid_token(anon_key) and anon_key not in tokens,"anonymous key required")
 
 
+@aligned_native.workflow("B01")
 def repeat_crud(platform,origin,tokens,scan,evidence,*,anon_key=None,gateway=False):
     actors(platform,origin,tokens,anon_key)
     start=time.monotonic()

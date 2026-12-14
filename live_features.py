@@ -361,6 +361,10 @@ def run(deployment,seed_dir,out,confirmed):
     with os.fdopen(os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
         json.dump(result,f)
     try:
+        import platform_envelope
+        if platform_envelope.enabled():
+            import aligned_native
+            aligned_native.bind(json.loads((Path(deployment)/"resource-before.json").read_text()),folder.parent/"feature-resources")
         client=seed.Client(port,70)
         admin=seed.auth(client,"_superusers",os.environ["BENCH_ADMIN_EMAIL"],os.environ["BENCH_ADMIN_PASSWORD"])
         tokens=[]

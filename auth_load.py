@@ -16,6 +16,8 @@ CAP=90
 MIN_WAVE_BUDGET=40
 
 
+import aligned_native
+
 def require(ok,message):
     if not ok:
         raise ValueError(message)
@@ -27,6 +29,7 @@ def summarize(values):
     return {"count":len(values),"min":ordered[0],"median":statistics.median(ordered),"max":ordered[-1]}
 
 
+@aligned_native.workflow("B04")
 def run(platform,origin,manifest,credentials,evidence,*,anon_key=None,appwrite_project=None,supabase_auth_origin=None):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
