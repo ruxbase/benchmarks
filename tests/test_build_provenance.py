@@ -91,3 +91,39 @@ class BuildProvenanceTests(unittest.TestCase):
             self.assertEqual(result["failure_class"],"RATE_LIMIT")
             self.assertEqual(result["http_status"],403)
             self.assertFalse(result["ranked_ready"])
+
+    def test_opaque_bearer_token_formats_and_header_injection(self):
+        import os
+        # Synthetic JWT-like and long tokens; never inspect real CI credentials.
+        tokens=("ghs_"+"x"*36,"ghs_"+("x"*600)+"."+"y-z_~+/=",
+                "eyJhbGciOiJIUzI1NiJ9."+("a"*900)+".signature")
+        for token in tokens:
+            with self.subTest(length=len(token)),patch.dict(os.environ,{"BENCH_RELEASE_READ_TOKEN":token},clear=True),patch.object(p.http.client,"HTTPSConnection") as ctor:
+                conn=ctor.return_value
+                conn.getresponse.return_value.status=200
+                conn.getresponse.return_value.read.return_value=b'{"id":1}'
+                self.assertEqual(p.api("releases/tags/v0.37.5"),{"id":1})
+                self.assertEqual(conn.request.call_args.kwargs["headers"]["Authorization"],"Bearer "+token)
+        for token in ("","abc\r\nX-Injected: true","token with spaces","x"*16385,"abc\x00def"):
+            with patch.dict(os.environ,{"BENCH_RELEASE_READ_TOKEN":token},clear=True),patch.object(p.http.client,"HTTPSConnection") as ctor:
+                with self.assertRaises(ValueError):
+                    p.api("releases/tags/v0.37.5")
+                ctor.assert_not_called()
+
+    def test_release_failure_stage_and_fixed_reason(self):
+        import tempfile
+        import json
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            for i,(effect,stage,reason) in enumerate((
+                ([ValueError("invalid release read token")],"RELEASE_GET","TOKEN_HEADER_INVALID"),
+                ([{},ValueError("secret not for logs")],"TAG_GET","UNCLASSIFIED_VALUE_ERROR"),
+                ([{},{}],"IDENTITY_COMPARE","METADATA_SCHEMA_INVALID"))):
+                out=Path(tmp)/str(i)
+                with patch.object(p,"api",side_effect=effect):
+                    self.assertEqual(p.release(out),2)
+                result=json.loads(out.read_text())
+                self.assertEqual(result["failure_stage"],stage)
+                self.assertEqual(result["failure_reason"],reason)
+                self.assertNotIn("secret not for logs",out.read_text())
+                self.assertFalse(result["ranked_ready"])

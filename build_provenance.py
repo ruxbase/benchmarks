@@ -184,7 +184,11 @@ def api(path):
              "X-GitHub-Api-Version":"2022-11-28"}
     token=os.environ.get("BENCH_RELEASE_READ_TOKEN")
     if token is not None:
-        require(re.fullmatch(r"[A-Za-z0-9_]{20,512}",token) is not None,"invalid release read token")
+        # Bearer credentials are opaque. RFC 6750 b64token grammar permits
+        # punctuation and padding; do not assume a fixed GitHub token prefix
+        # or legacy token length. Strict ASCII grammar prevents header injection.
+        require(1<=len(token)<=16384 and re.fullmatch(r"[A-Za-z0-9._~+/\x2d]+=*",token) is not None,
+                "invalid release read token")
         headers["Authorization"]="Bearer "+token
     # Fixed TLS endpoint, no proxies, redirects, or automatic retries.
     conn=http.client.HTTPSConnection("api.github.com",timeout=15)
@@ -207,12 +211,28 @@ def api(path):
 def release(out):
     result={"kind":"TRAILBASE_RELEASE_METADATA","status":"INCOMPLETE","ranked_ready":False,
             "signed_attestation":"NOT_ESTABLISHED"}
+    stage="RELEASE_GET"
     try:
-        result=release_identity(api("releases/tags/v0.37.5"),api("git/ref/tags/v0.37.5"))
+        metadata=api("releases/tags/v0.37.5")
+        stage="TAG_GET"
+        tag=api("git/ref/tags/v0.37.5")
+        stage="IDENTITY_COMPARE"
+        result=release_identity(metadata,tag)
     except ReleaseAPIError as exc:
-        result.update(failure_class=exc.category,http_status=exc.status)
+        result.update(failure_class=exc.category,http_status=exc.status,failure_stage=stage)
     except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
-        result["failure_class"]=type(exc).__name__
+        # Fixed allowlist only. Never expose exception strings, header values,
+        # request objects, response bodies or token length.
+        reasons={"invalid release read token":"TOKEN_HEADER_INVALID",
+                 "oversized release metadata":"METADATA_TOO_LARGE",
+                 "release identity mismatch":"RELEASE_IDENTITY_MISMATCH",
+                 "release tag mismatch":"TAG_IDENTITY_MISMATCH",
+                 "ambiguous release asset":"ASSET_CARDINALITY_MISMATCH",
+                 "release asset identity mismatch":"ASSET_IDENTITY_MISMATCH"}
+        reason=("METADATA_SCHEMA_INVALID" if isinstance(exc,(KeyError,TypeError,json.JSONDecodeError))
+                else reasons.get(str(exc),"UNCLASSIFIED_VALUE_ERROR") if type(exc) is ValueError
+                else "TRANSPORT_FAILURE")
+        result.update(failure_class=type(exc).__name__,failure_stage=stage,failure_reason=reason)
     write(out,result)
     return 0 if result["status"]=="RELEASE_METADATA_MATCH_REVIEW_REQUIRED" else 2
 
