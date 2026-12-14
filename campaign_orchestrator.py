@@ -83,7 +83,11 @@ def reserve(j,mono,wall,trial_id):
     need(hexstr(trial_id,32) and all(s.get("trial_id")!=trial_id for s in j["slots"]),"trial ID reused")
     slot=next((s for s in j["slots"] if s["state"]=="NOT_RUN"),None)
     need(slot is not None,"no remaining trial")
-    slot.update(state="RESERVED",trial_id=trial_id,reserved_unix_ms=wall,reserved_monotonic=mono)
+    if mono+slot["budget_seconds"]>j["started_monotonic"]+j["diagnostic_cap_seconds"]:
+        abort(j,"INSUFFICIENT_REMAINING_BUDGET")
+        raise ValueError("insufficient remaining campaign budget")
+    slot.update(state="RESERVED",trial_id=trial_id,reserved_unix_ms=wall,reserved_monotonic=mono,
+                execution_state="NOT_RUN",deadline_monotonic=mono+slot["budget_seconds"])
     return slot
 
 
@@ -138,9 +142,51 @@ def live_identity():
             Path("/proc/sys/kernel/random/boot_id").read_text().strip())
 
 
+def execute_reserved(root,j,a,out):
+    """Called under controller lock; no nested process group around trial.run."""
+    mono,wall=now()
+    need(check_time(j,mono,wall),"campaign expired")
+    pending=[s for s in j["slots"] if s["state"]=="RESERVED"]
+    need(len(pending)==1,"no unique reservation")
+    slot=pending[0]
+    need(all(getattr(a,k)==slot[k] for k in ("platform","mode","trial_id"))
+         and slot["execution_state"]=="NOT_RUN","reservation mismatch or already launched")
+    deadline=min(slot["deadline_monotonic"],j["started_monotonic"]+j["diagnostic_cap_seconds"])
+    if mono>=deadline-1:
+        abort(j,"RESERVATION_EXPIRED")
+        runner.save(root,j)
+        raise ValueError("reservation expired")
+    slot["execution_state"]="STARTED"
+    runner.save(root,j)
+    try:
+        result=trial.run(a,out,absolute_deadline=deadline)
+        slot["execution_state"]=result["status"]
+        end_mono,end_wall=now()
+        if not check_time(j,end_mono,end_wall):
+            pass
+        elif result["status"]!="WORKLOAD_OBSERVED_REVIEW_REQUIRED" or end_mono>=deadline:
+            abort(j,"WORKLOAD_INCOMPLETE")
+        else:
+            saved,sha=resources.read(Path(out)/"campaign.json")
+            need(saved==result and result["trial_id"]==slot["trial_id"]
+                 and result["binding"]["source_commit"]==j["source_commit"]
+                 and result["binding"]["source_tree"]==j["source_tree"],"executed trial identity mismatch")
+            slot["executed_journal_sha256"]=sha
+        return result
+    except BaseException:
+        if slot["execution_state"]=="STARTED": slot["execution_state"]="INTERRUPTED"
+        abort(j,"WORKLOAD_INTERRUPTED_OR_INVALID")
+        raise
+    finally:
+        runner.save(root,j)
+
+
 def read_evidence(a,j):
     root=Path(a.trial_dir).resolve()
     journal,jh=resources.read(root/"campaign.json")
+    pending=[s for s in j["slots"] if s["state"]=="RESERVED"]
+    need(len(pending)==1 and pending[0]["execution_state"]=="WORKLOAD_OBSERVED_REVIEW_REQUIRED"
+         and pending[0]["executed_journal_sha256"]==jh,"trial must be executed through reservation")
     mode=journal["mode"]
     relative="workload/receipt.json" if mode in trial.HTTP else "feature.json"
     need(journal["workload_file"]==relative,"unexpected receipt path")
@@ -192,13 +238,23 @@ def now():
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="action",required=True)
-    for action in ("init","reserve","record","abort"):
+    for action in ("init","reserve","run","record","abort"):
         cmd=sub.add_parser(action)
         cmd.add_argument("--session",required=True)
         cmd.add_argument("--confirm-disposable",action="store_true")
         if action=="init":
             cmd.add_argument("--order",type=lambda x:x.split(","))
             cmd.add_argument("--nonce",required=True)
+        if action=="run":
+            for name in ("local","peer","sut","generator","target-receipt","probe-receipt","key-file","dataset","trial-id","out"):
+                cmd.add_argument("--"+name,required=True)
+            cmd.add_argument("--platform",choices=plan.PLATFORMS,required=True)
+            cmd.add_argument("--mode",choices=(*trial.HTTP,*trial.FEATURES),required=True)
+            cmd.add_argument("--port",type=int,required=True)
+            cmd.add_argument("--credentials")
+            cmd.add_argument("--confirm-trusted-private-network",action="store_true")
+            cmd.add_argument("--allow-mutations",action="store_true")
+            cmd.set_defaults(hosted=False)
         if action=="record":
             for name in ("trial-dir","capture","sut","generator"):
                 cmd.add_argument("--"+name,required=True)
@@ -240,6 +296,10 @@ def main():
                     runner.save(root,j)
                     print(json.dumps(s,indent=2))
                     return 0
+                if a.action=="run":
+                    result=execute_reserved(root,j,a,a.out)
+                    print(j["status"])
+                    return 0 if j["status"]=="ACTIVE" and result["status"]=="WORKLOAD_OBSERVED_REVIEW_REQUIRED" else 2
                 need(a.confirm_clock_bound,"explicit clock bound required")
                 evidence,result=read_evidence(a,j)
                 j=persist_record(root,j,evidence,result,*now())
