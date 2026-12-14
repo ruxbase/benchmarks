@@ -128,6 +128,8 @@ def run(platform,origin,fixture,manifest,token,out,evidence,*,anon_key=None,appw
                     trial["summary_sha256"]=hashlib.sha256(summary_bytes).hexdigest()
                     trial["measurement"]={k:row[k] for k in ("valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction")}
                     trial["measurement"]["failure_counts"]=measured.get("failure_counts")
+                    if "aligned_resources" in raw["trials"][0]:
+                        trial["aligned_resources"]=raw["trials"][0]["aligned_resources"]
                 require(rc==0 and trial["status"]=="DIAGNOSTIC_PASS" and "measurement" in trial,
                         "actual stack timed trial did not pass")
                 # Recheck the exact same plan and raw receipt; not a claim of

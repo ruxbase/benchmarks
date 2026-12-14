@@ -80,6 +80,14 @@ jobs:
           path: ${{ runner.temp }}/trailbase-live/receipt.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload aligned native resource evidence only
+        if: always() && inputs.shared_envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: trailbase-live-aligned-native
+          path: ${{ runner.temp }}/trailbase-live/**/resource-trial-*.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Remove disposable shared resource envelope
         if: always() && inputs.shared_envelope
         run: bash scripts/hosted-envelope.sh cleanup

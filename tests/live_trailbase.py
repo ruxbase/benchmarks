@@ -164,6 +164,8 @@ def run(binary,out,archive):
         if shared:
             stage="native shared envelope before workload"
             result["shared_envelope_before"]=native_envelope.capture(server.pid,result["native_runtime"])
+            import aligned_native
+            aligned_native.bind(result["shared_envelope_before"])
         stage="ordinary-user login and access probes"
         tokens=[]
         for i in (0,2):

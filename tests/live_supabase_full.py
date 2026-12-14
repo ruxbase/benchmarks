@@ -342,6 +342,8 @@ def timed(out,fixture,manifest,token,anon,evidence):
                         plan_sha256=raw["plan_sha256"])
             require(rc==0 and row["status"]=="DIAGNOSTIC_PASS" and not counts["invalid"] and not counts["dropped"],
                     "gateway timed trial failed")
+            if "aligned_resources" in raw["trials"][0]:
+                item["aligned_resources"]=raw["trials"][0]["aligned_resources"]
             item["status"]="DIAGNOSTIC_PASS"
     evidence["elapsed_seconds"]=time.monotonic()-start
     require(evidence["elapsed_seconds"]<=120,"gateway smoke cap exceeded")
@@ -414,6 +416,9 @@ def run(source,out):
         result["runtime_before"]={}
         runtime_inventory.observe_ci("supabase",project,ORIGIN,model["services"],out/"runtime-before",result["runtime_before"])
         require(set(result["runtime_before"]["inventory"]["services"])==topology.EXPECTED,"runtime service membership mismatch")
+        if platform_envelope.enabled():
+            import aligned_native
+            aligned_native.bind(result["runtime_before"]["shared_envelope"])
         stage="seed synthetic accounts through gateway"
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":POSTS}}):
             manifest=dataset.generate(out/"fixture","small",42)

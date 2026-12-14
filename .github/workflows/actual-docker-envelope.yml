@@ -2,6 +2,9 @@ name: Actual full Docker stack envelope diagnostic
 on:
   pull_request:
     paths:
+      - 'aligned_native.py'
+      - 'tests/test_aligned_native.py'
+      - 'read_bench.py'
       - 'platform_envelope.py'
       - 'resource_envelope.py'
       - 'scripts/hosted-envelope.sh'

@@ -73,6 +73,14 @@ jobs:
           path: ${{ runner.temp }}/supabase-full/receipt.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload aligned native resource evidence only
+        if: always() && inputs.shared_envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: supabase-full-aligned-native
+          path: ${{ runner.temp }}/supabase-full/**/resource-trial-*.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Remove disposable shared resource envelope
         if: always() && inputs.shared_envelope
         run: bash scripts/hosted-envelope.sh cleanup

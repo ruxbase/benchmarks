@@ -47,6 +47,8 @@ def inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology="n
             check.get("failure_counts")==trial.get("failure_counts"),"raw summary mismatch")
     require(row["status"] in ("DIAGNOSTIC_PASS","FAIL"),"incomplete step")
     evidence={k:row[k] for k in ("valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction")}
+    if "aligned_resources" in trial:
+        evidence["aligned_resources"]=trial["aligned_resources"]
     evidence["failure_counts"]=check.get("failure_counts")  # None for historical unclassified evidence.
     evidence["receipt_sha256"]=row["receipt_sha256"]
     evidence["summary_sha256"]=hashlib.sha256(summary.read_bytes()).hexdigest()
