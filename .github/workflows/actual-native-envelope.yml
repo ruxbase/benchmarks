@@ -1,0 +1,21 @@
+name: Actual native TrailBase shared envelope diagnostic
+on:
+  pull_request:
+    paths:
+      - 'native_envelope.py'
+      - 'tests/test_native_envelope.py'
+      - 'tests/live_trailbase.py'
+      - 'native_runtime.py'
+      - 'platform_envelope.py'
+      - 'resource_envelope.py'
+      - 'scripts/hosted-envelope.sh'
+      - '.github/workflows/live-trailbase.yml'
+      - '.github/workflows/actual-native-envelope.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trailbase:
+    uses: ./.github/workflows/live-trailbase.yml
+    with:
+      shared_envelope: true
