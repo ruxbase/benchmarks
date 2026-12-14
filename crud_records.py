@@ -67,9 +67,11 @@ def ruxbase_schema(tenant_collection,user_collection):
             "deleteRule":seed.READ_RULE+' && author_id = @request.auth.id',"updateRule":None}
 
 
-def base_path(platform):
+def base_path(platform,*,gateway=False):
+    require(not gateway or platform=="supabase","gateway requires Supabase")
     return {"ruxbase":"/api/collections/bench_crud/records",
-            "supabase":"/bench_crud","trailbase":"/api/records/v1/bench_crud"}[platform]
+            "supabase":"/rest/v1/bench_crud" if gateway else "/bench_crud",
+            "trailbase":"/api/records/v1/bench_crud"}[platform]
 
 
 def canonical(platform,row):
@@ -82,14 +84,14 @@ def canonical(platform,row):
     return result
 
 
-def run(platform,origin,tokens,scan,evidence,*,anon_key=None,deadline=None):
+def run(platform,origin,tokens,scan,evidence,*,anon_key=None,deadline=None,gateway=False):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
     require(platform in SUPPORTED and len(tokens)==3 and len(set(tokens))==3 and
             all(auth_probe.valid_token(x) for x in tokens),"three ordinary actor tokens required")
     read_bench.target_origin(origin)
     owner,peer,foreign=tokens
-    base=base_path(platform)
+    base=base_path(platform,gateway=gateway)
     headers={"Content-Type":"application/json","Accept":"application/json"}
     if platform=="supabase":
         require(auth_probe.valid_token(anon_key) and anon_key not in tokens,"anonymous key required")
@@ -98,6 +100,7 @@ def run(platform,origin,tokens,scan,evidence,*,anon_key=None,deadline=None):
     limit=min(start+CAP,deadline) if deadline is not None else start+CAP
     evidence.update(kind="ORDINARY_CREATE_READ_DELETE_DIAGNOSTIC",platform=platform,status="INCOMPLETE",
                     ranked_ready=False,scope="isolated bench_crud; tenant read, owner create/delete; no update grant",
+                    topology="official_envoy_gateway" if gateway else ("direct_rest" if platform=="supabase" else "native_api"),
                     cap_seconds=CAP,created=0,read_verified=0,deleted=0,create_denied=0,read_denied=0,
                     delete_denied=0,checks=[],cleanup="NOT_VERIFIED")
     def call(method,path,token,body=None):
