@@ -282,24 +282,31 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         summary=out/f"trial-{i+1}.json"
         env["BENCH_SUMMARY_PATH"]=str(summary)
         trial={"trial":i+1,"status":"FAIL"}
+        stage="K6_EXECUTION"
         try:
             proc=subprocess.run([exe,"run","--new-machine-readable-summary=false","--quiet",str(ROOT/"workloads/point-read.js")],env=env,
                                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+(65 if mode=='mixed' else 35),check=False)
             trial["exit_code"]=proc.returncode
             if summary.is_file():
+                stage="SUMMARY_PARSE"
                 raw=json.loads(summary.read_text())
+                stage="SCENARIO_TIMESTAMP"
                 start_ms=raw.get("scenario_start_ms")
                 if type(start_ms) is not int or start_ms<=0:
                     raise ValueError("missing scenario start timestamp")
                 trial["measurement_window"]={"start_unix_ms":start_ms,"end_unix_ms":start_ms+seconds*1000,"kind":"k6_nominal_arrival_window"}
+                stage="FAILURE_ACCOUNTING"
                 validate_failures(raw,required=True)
+                stage="SUMMARY_VALIDATION"
                 trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
                 if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"
+            else:
+                trial["failure_stage"]="SUMMARY_MISSING"
         except subprocess.TimeoutExpired:
-            trial["status"]="TIMEOUT"
-        except (ValueError,OSError,TypeError,KeyError):
-            trial["status"]="INVALID_EVIDENCE"
+            trial.update(status="TIMEOUT",failure_stage=stage,failure_class="TimeoutExpired")
+        except (ValueError,OSError,TypeError,KeyError) as exc:
+            trial.update(status="INVALID_EVIDENCE",failure_stage=stage,failure_class=type(exc).__name__)
         receipt["trials"].append(trial)
         save()
         if mode=="mixed" and trial["status"]!="DIAGNOSTIC_PASS":

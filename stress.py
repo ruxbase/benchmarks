@@ -68,6 +68,44 @@ def inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology="n
     return state,evidence
 
 
+def failure_evidence(folder,exc):
+    # Only hashes, fixed stage/status codes and bounded numeric counts.
+    evidence={"inspection_failure_class":type(exc).__name__}
+    for filename,key in (("receipt.json","receipt"),("plan.json","plan"),("trial-1.json","summary")):
+        path=folder/filename
+        try:
+            if not path.is_file() or path.stat().st_size>4*1024*1024:
+                evidence[key+"_available"]=False
+                continue
+            raw=path.read_bytes()
+            evidence[key+"_available"]=True
+            evidence[key+"_sha256"]=hashlib.sha256(raw).hexdigest()
+            if key=="receipt":
+                data=json.loads(raw)
+                trials=data.get("trials",[])
+                if isinstance(trials,list) and len(trials)==1 and isinstance(trials[0],dict):
+                    t=trials[0]
+                    for name,allowed in (("status",("DIAGNOSTIC_PASS","FAIL","TIMEOUT","INVALID_EVIDENCE")),
+                                         ("failure_stage",("K6_EXECUTION","SUMMARY_PARSE","SCENARIO_TIMESTAMP",
+                                            "FAILURE_ACCOUNTING","SUMMARY_VALIDATION","SUMMARY_MISSING")),
+                                         ("failure_class",("ValueError","OSError","TypeError","KeyError",
+                                            "JSONDecodeError","TimeoutExpired","FileNotFoundError"))):
+                        if t.get(name) in allowed:
+                            evidence["trial_"+name]=t[name]
+                    if type(t.get("exit_code")) is int and -255<=t["exit_code"]<=255:
+                        evidence["k6_exit_code"]=t["exit_code"]
+            if key=="summary":
+                data=json.loads(raw)
+                counts={}
+                for name in ("valid","invalid","dropped","within_slo","iterations"):
+                    if type(data.get(name)) is int and 0<=data[name]<=10000000:
+                        counts[name]=data[name]
+                evidence["unvalidated_summary_counts"]=counts
+        except (OSError,ValueError,TypeError,AttributeError):
+            evidence[key+"_parse_status"]="UNAVAILABLE"
+    return evidence
+
+
 def run(platform,origin,fixture,out,tenant=0,confirmed=False,*,stage_runner=None,topology="native_api"):
     require(topology in ("native_api","direct_rest") and
             (topology=="native_api" or (platform=="supabase" and stage_runner is not None)),
@@ -118,8 +156,9 @@ def run(platform,origin,fixture,out,tenant=0,confirmed=False,*,stage_runner=None
                 path=folder/"receipt.json"
                 step["state"],step["measurement"]=inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology)
                 step["receipt"]=str(path.relative_to(out))
-            except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
+            except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError) as exc:
                 step["state"]="INVALID_EVIDENCE"
+                step["failure_evidence"]=failure_evidence(folder,exc)
                 break
             finally:
                 save()
