@@ -1,0 +1,28 @@
+name: Medium native fixture provisioning
+on:
+  pull_request:
+    paths:
+      - 'live_fixture_scan.py'
+      - 'tests/test_live_fixture_scan.py'
+      - 'tests/live_trailbase.py'
+      - 'tests/live_supabase_full.py'
+      - 'fixture_admission.py'
+      - 'dataset.py'
+      - 'competitor_fixtures.py'
+      - 'seed_supabase.py'
+      - 'platforms/**'
+      - '.github/workflows/medium-live.yml'
+      - '.github/workflows/live-trailbase.yml'
+      - '.github/workflows/live-supabase-full.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  supabase:
+    uses: ./.github/workflows/live-supabase-full.yml
+    with:
+      medium_seed_only: true
+  trailbase:
+    uses: ./.github/workflows/live-trailbase.yml
+    with:
+      medium_seed_only: true
