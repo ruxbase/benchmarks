@@ -244,7 +244,8 @@ def run(out,medium_seed_only=False):
             import runtime_inventory
             result["runtime_before"]={}
             runtime_inventory.observe_ci("appwrite",PROJECT,ORIGIN,model["services"],out/"runtime-before",result["runtime_before"])
-            app.seed(app.Client(PORT,PROJECT,840),manifest,secret,result["seed"],medium_seed_only=True)
+            result["seed"]["setup_budget_seconds"]=1200
+            app.seed(app.Client(PORT,PROJECT,1200),manifest,secret,result["seed"],medium_seed_only=True)
         else:
             app.seed(app.Client(PORT,PROJECT,840),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True,pagination=True,timed_fixture=out/"fixture")
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")

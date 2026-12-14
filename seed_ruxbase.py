@@ -285,13 +285,17 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
                "ranked_ready": False, "strict_rls_verified": False,
                "verified_rows": {}, "probes": {}, "fixture": manifest}
     if medium_seed_only:
-        receipt.update(kind="RUXBASE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={})
+        receipt.update(kind="RUXBASE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={},
+                       acknowledged_rows={},setup_budget_seconds=2700)
     def save():
         (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     save()
     try:
         ids = {}
         for table in dataset.TABLES:
+            if medium_seed_only:
+                receipt["stage"]=f"create {table}"
+                receipt["acknowledged_rows"][table]=0
             created = ok(client, "POST", "/api/collections", admin, schema(table, ids))
             require(created.get("name") == NAMES[table] and isinstance(created.get("id"), str)
                     and created["id"], "collection identity mismatch")
@@ -305,7 +309,10 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
                 for item, request in zip(result, pending):
                     require(item.get("status") == 200 and item.get("body", {}).get("id") == request["body"]["id"],
                             "batch record identity mismatch")
+                if medium_seed_only:
+                    receipt["acknowledged_rows"][table]+=len(pending)
                 pending.clear()
+            if medium_seed_only: receipt["stage"]=f"batch import {table}"
             for row in expected_rows(table, manifest):
                 body = dict(row)
                 if table == "users":
@@ -314,16 +321,23 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
                 if len(pending) == BATCH:
                     flush()
             flush()
+            if medium_seed_only: receipt["stage"]=f"scan before {table}"
             receipt["verified_rows"][table] = verify_table(client, table, manifest, admin,
                 evidence=receipt.get("persisted_before"))
             save()
+        if medium_seed_only: receipt["stage"]="ordinary authorization probes"
         receipt["probes"] = probe(client, manifest, passwords, admin)
         if medium_seed_only:
             for table in dataset.TABLES:
+                receipt["stage"]=f"scan after {table}"
                 verify_table(client,table,manifest,admin,evidence=receipt["persisted_after"])
             require(receipt["persisted_before"]==receipt["persisted_after"]==manifest["tables"],"medium fixture digest mismatch")
             receipt["native_fixture_content_verified"]=True
         receipt["status"] = "DIAGNOSTIC_PASS"
+        if medium_seed_only: receipt["stage"]="complete"
+    except (SeedError,OSError,ValueError,KeyError,TypeError,http.client.HTTPException) as exc:
+        if medium_seed_only: receipt["failure_class"]=type(exc).__name__
+        raise
     finally:
         receipt["http_calls"] = client.calls
         save()

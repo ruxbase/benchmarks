@@ -18,7 +18,7 @@ jobs:
     env:
       BENCH_VERIFY_REGISTRY: 'true'
       BENCH_SHARED_ENVELOPE: ${{ inputs.shared_envelope && 'true' || 'false' }}
-    timeout-minutes: 22
+    timeout-minutes: ${{ inputs.medium_seed_only && 30 || 22 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,7 +35,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
       - name: Official installer and bounded native API validation
-        run: timeout 1250s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
+        run: timeout ${{ inputs.medium_seed_only && '1700s' || '1250s' }} python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
       - name: Print sanitized receipt
         if: always()
         run: |

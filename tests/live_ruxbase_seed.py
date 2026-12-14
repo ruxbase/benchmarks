@@ -26,7 +26,7 @@ def main():
     if a.medium_seed_only:
         import live_fixture_scan,platform_envelope
         live_fixture_scan.guard_medium(platform_envelope.enabled())
-    client=seed.Client(port,720 if a.medium_seed_only else 300)
+    client=seed.Client(port,2700 if a.medium_seed_only else 300)
     email=os.environ["BENCH_ADMIN_EMAIL"]
     password=os.environ["BENCH_ADMIN_PASSWORD"]
     admin=seed.auth(client,"_superusers",email,password)

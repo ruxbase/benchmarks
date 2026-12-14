@@ -104,3 +104,30 @@ class LiveFixtureScanTests(unittest.TestCase):
         actual[0]["published"]=int(actual[0]["published"])
         with patch.object(r,"ok",return_value={"totalItems":200,"items":actual}):
             with self.assertRaises(r.SeedError): r.verify_table(None,"posts",self.manifest,"admin",evidence={})
+
+
+    def test_appwrite_capped_total_does_not_replace_exact_cursor_scan(self):
+        import seed_appwrite as a
+        import competitor_fixtures as c
+        from urllib.parse import parse_qs,urlsplit
+        from unittest.mock import patch
+        mapping={u["id"]:u["id"] for u in dataset.rows("users",200,42)}
+        payloads=list(c.appwrite_rows("posts",self.manifest,mapping))
+        native=a.bulk_body(payloads[:100])["rows"]+a.bulk_body(payloads[100:])["rows"]
+        def get(client,method,path,status,**kwargs):
+            q=parse_qs(urlsplit(path).query)
+            queries=[json.loads(v[0]) for k,v in q.items() if k.startswith("queries[")]
+            cursor=next((x["values"][0] for x in queries if x["method"]=="cursorAfter"),None)
+            self.assertEqual(q["ttl"],["0"])
+            self.assertEqual(q["total"],["true" if cursor is None else "false"])
+            page=[r for r in native if cursor is None or r["$id"]>cursor][:100]
+            return {"total":100 if cursor is None else 0,"rows":page}
+        with patch.object(a,"LIST_COUNT_CAP",100), patch.object(a,"ok",side_effect=get):
+            self.assertEqual(a.scan_table(None,"posts",self.manifest,mapping,"key"),self.manifest["tables"]["posts"])
+            missing=native.pop()
+            with self.assertRaises(ValueError):
+                a.scan_table(None,"posts",self.manifest,mapping,"key")
+            native.append(missing)
+            native[-1]["$permissions"]=[]
+            with self.assertRaises(ValueError):
+                a.scan_table(None,"posts",self.manifest,mapping,"key")

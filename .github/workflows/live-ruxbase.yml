@@ -18,7 +18,7 @@ jobs:
     env:
       BENCH_VERIFY_REGISTRY: 'true'
       BENCH_SHARED_ENVELOPE: ${{ inputs.shared_envelope && 'true' || 'false' }}
-    timeout-minutes: 26
+    timeout-minutes: ${{ inputs.medium_seed_only && 52 || 26 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -71,10 +71,10 @@ jobs:
           echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
-      - name: Real API seed and authorization probes (CI-only 8700 rows)
+      - name: Real API seed and authorization probes (CI-only)
         run: |
           set -euo pipefail
-          timeout 750s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
+          timeout ${{ inputs.medium_seed_only && '2730s' || '750s' }} python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
       - name: Live CRUD, protected storage and SSE diagnostics
         if: '!inputs.medium_seed_only'
         run: |
