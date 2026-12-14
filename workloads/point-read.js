@@ -24,6 +24,7 @@ const failures = Object.fromEntries(['semantic_mismatch','transport_timeout','tr
 const within = new Counter('within_slo');
 const scenarioStart = new Gauge('scenario_start_ms');
 const latency = new Trend('valid_latency', true);
+const privatePostChecks = new Counter('private_post_checks');
 const base = {};
 if (plan.platform === 'supabase') base.apikey = __ENV.BENCH_SUPABASE_ANON_KEY;
 if (plan.platform === 'appwrite') base['X-Appwrite-Project'] = __ENV.BENCH_APPWRITE_PROJECT;
@@ -144,6 +145,14 @@ export default function () {
   if(ok) latency.add(response.timings.duration);
 }
 export function teardown() {
+  if(plan.private_remote===true) {
+    if (!matches(get(records[0],authenticated),records[0].expected)) fail('private post positive probe failed');
+    privatePostChecks.add(1);
+    if (!denied(get(plan.foreign,authenticated))) fail('private post foreign probe failed');
+    privatePostChecks.add(1);
+    if (!denied(get(records[0],anonymous))) fail('private post anonymous probe failed');
+    privatePostChecks.add(1);
+  }
   if(mode!=='mixed') return;
   let persisted=0,restored=0,failures=0;
   for(const w of writes) {
@@ -169,6 +178,7 @@ export function handleSummary(data) {
     within_slo:count('within_slo'),iterations:count('iterations'),
     failure_counts:Object.fromEntries(Object.keys(failures).map(k=>[k,count('failure_'+k)])),
     ...(mode==='mixed'?{write_attempts:count('write_attempts'),valid_writes:count('valid_writes'),persisted_writes:count('persisted_writes'),restored_writes:count('restored_writes'),restore_failures:count('restore_failures')}:{}),
+    ...(plan.private_remote===true?{private_post_checks:count('private_post_checks')}:{}),
     latency_ms:data.metrics.valid_latency?.values ?? null
   },null,2) };
 }
