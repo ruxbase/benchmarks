@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "status": "PROPOSED_OWNER_REVIEW_REQUIRED",
+  "ranked_ready": false,
+  "competitive_candidate": {
+    "cpu_cores": 5,
+    "memory_bytes": 6442450944,
+    "memory_swap_max_bytes": 0,
+    "scope": "whole_stack_shared_parent",
+    "generator_inside": false
+  },
+  "hosted_mechanism_diagnostic": {
+    "cpu_cores": 2,
+    "memory_bytes": 1073741824,
+    "memory_swap_max_bytes": 0,
+    "scope": "synthetic_only"
+  },
+  "platforms": {
+    "ruxbase": {
+      "kind": "docker",
+      "service_count": 2
+    },
+    "supabase": {
+      "kind": "docker",
+      "service_count": 11
+    },
+    "appwrite": {
+      "kind": "docker",
+      "service_count": 20
+    },
+    "trailbase": {
+      "kind": "native",
+      "service_count": 1
+    }
+  },
+  "reference": "postgresql_separate"
+}

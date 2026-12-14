@@ -1,0 +1,65 @@
+name: Shared stack resource envelope diagnostic
+on:
+  pull_request:
+    paths:
+      - 'resource_envelope.py'
+      - 'tests/test_resource_envelope.py'
+      - 'configs/resource-envelope.json'
+      - '.github/workflows/shared-resource-envelope.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shared-envelope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify shared limits for Docker and native process sequentially
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "$(docker ps -aq)"
+          test ! -e /run/systemd/system/rbbenchbudget.slice
+          test ! -e /sys/fs/cgroup/rbbenchbudget.slice
+          cleanup() {
+            docker rm -f rbbench-budget-api rbbench-budget-db >/dev/null 2>&1 || true
+            sudo systemctl stop rbbenchbudget-native.service >/dev/null 2>&1 || true
+            sudo systemctl stop rbbenchbudget.slice >/dev/null 2>&1 || true
+            sudo rm -f /run/systemd/system/rbbenchbudget.slice
+            sudo systemctl daemon-reload
+          }
+          trap cleanup EXIT
+          printf '[Unit]\nDescription=Disposable benchmark shared envelope\n[Slice]\nCPUAccounting=yes\nMemoryAccounting=yes\nCPUQuota=200%%\nMemoryMax=1073741824\nMemorySwapMax=0\n' | sudo tee /run/systemd/system/rbbenchbudget.slice >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start rbbenchbudget.slice
+          driver=$(docker info --format '{{.CgroupDriver}}')
+          case "$driver" in
+            systemd) parent=rbbenchbudget.slice ;;
+            cgroupfs) parent=/rbbenchbudget.slice ;;
+            *) exit 2 ;;
+          esac
+          echo "Docker cgroup driver: $driver"
+          for service in api db; do
+            docker run -d --name "rbbench-budget-$service" --network none --cgroup-parent "$parent" --label com.docker.compose.project=rbbench-budget-ci --label "com.docker.compose.service=$service" python:3.12-slim sleep 120
+          done
+          python3 resource_envelope.py --mode docker --out "$RUNNER_TEMP/docker-envelope.json"
+          docker rm -f rbbench-budget-api rbbench-budget-db
+          sudo systemd-run --unit=rbbenchbudget-native.service --slice=rbbenchbudget.slice --uid="$(id -u)" --gid="$(id -g)" /usr/bin/sleep 120
+          pid=$(systemctl show rbbenchbudget-native.service -p MainPID --value)
+          python3 resource_envelope.py --mode native --pid "$pid" --out "$RUNNER_TEMP/native-envelope.json"
+          sudo systemctl stop rbbenchbudget-native.service
+          sudo systemctl stop rbbenchbudget.slice
+          test -z "$(docker ps -aq)"
+      - name: Upload sanitized envelope receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shared-resource-envelope
+          path: |
+            ${{ runner.temp }}/docker-envelope.json
+            ${{ runner.temp }}/native-envelope.json
+          if-no-files-found: error
+          retention-days: 14
