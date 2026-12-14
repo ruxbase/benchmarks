@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "status": "PROPOSED_OWNER_REVIEW_REQUIRED",
+  "ranked_ready": false,
+  "private_ipv4_only": true,
+  "port": 18491,
+  "probe_count": 20,
+  "probe_p95_ms": 5,
+  "capacity_rates": [
+    100,
+    1000,
+    5000
+  ],
+  "hosted_rates": [
+    100,
+    500
+  ],
+  "seconds_per_stage": 10,
+  "capacity_p95_ms": 10,
+  "max_generator_busy_pct": 75,
+  "max_steal_pct": 2,
+  "max_iowait_pct": 5,
+  "min_generator_available_bytes": 2147483648,
+  "payload_bytes": 1024,
+  "server_cap_seconds": 150,
+  "server_request_cap": 70000
+}
