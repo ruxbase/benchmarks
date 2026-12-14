@@ -17,6 +17,7 @@ import dataset
 from bench import RANKED, ROOT
 
 RATES = (10, 100, 500, 1000, 2500, 5000)
+ARRIVAL_SCHEDULER = "finite_flat_v1"
 MIXED_RESPONSE = {"ruxbase":"full_record", "supabase":"full_record", "trailbase":"empty_ack_then_readback"}
 FIELDS = ("id", "tenant_id", "author_id", "category_id", "title", "body", "n", "published")
 
@@ -193,10 +194,12 @@ def validate_summary(summary, rate, seconds):
     observed=summary["iterations"]+summary["dropped"]
     if summary["valid"]+summary["invalid"] != summary["iterations"]:
         raise ValueError("completed iteration accounting mismatch")
-    # The k6 v2.4 constant-arrival-rate executor may select the terminal
-    # timer tick before the duration cancellation when both are ready.
-    # Retain the extra observed offer; never allow a missing offer or >1 extra.
-    if observed not in (nominal,nominal+1):
+    # Historical constant-arrival receipts retain their original contract.
+    # New finite-flat receipts must reconcile exactly, including dropped offers.
+    scheduler=summary.get("arrival_scheduler")
+    if "arrival_scheduler" in summary and scheduler!=ARRIVAL_SCHEDULER:
+        raise ValueError("unknown arrival scheduler")
+    if observed not in ((nominal,) if scheduler==ARRIVAL_SCHEDULER else (nominal,nominal+1)):
         raise ValueError("offered iteration accounting mismatch")
     if summary["within_slo"]>summary["valid"]:
         raise ValueError("invalid SLO counter")
@@ -213,7 +216,8 @@ def validate_summary(summary, rate, seconds):
     elif latency is not None:
         raise ValueError("latency without successful samples")
     failures=validate_failures(summary)
-    return {**({"failure_counts":failures} if failures is not None else {}),
+    return {**({"arrival_scheduler":scheduler} if scheduler is not None else {}),
+             **({"failure_counts":failures} if failures is not None else {}),
              "valid_ops_per_second":summary["valid"]/seconds,
             "slo_goodput_per_second":summary["within_slo"]/seconds,
             "error_fraction":(summary["invalid"]+summary["dropped"])/observed,
@@ -243,13 +247,33 @@ def direct_rest_plan(workload, *, allow_ci_mixed=False):
     return workload
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False):
+def gateway_mixed_plan(workload,manifest):
+    """Explicit hosted full-gateway diagnostic, never competitive admission."""
+    if (os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
+            or workload["platform"]!="supabase" or workload["origin"]!="http://127.0.0.1:18080"
+            or workload["mode"]!="mixed" or workload.get("topology","native_api")!="native_api"
+            or "ci_direct_mixed" in workload or manifest.get("profile")!="small"
+            or manifest.get("post_count")!=4000 or manifest.get("seed")!=42
+            or (workload["rate"],workload["seconds"],workload["write_percent"],workload["tenant"],workload["owner"])!=(10,10,20,0,0)):
+        raise ValueError("explicit bounded hosted gateway mixed contract required")
+    for item in [*workload["records"],workload["foreign"],*workload["reads"],*workload["writes"]]:
+        if not item["path"].startswith("/rest/v1/bench_posts?"):
+            raise ValueError("mixed gateway route mismatch")
+    workload.update(topology="official_envoy_gateway",ci_gateway_mixed=True)
+    return workload
+
+
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False, ci_gateway_mixed=False):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
     workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
     if ci_direct_mixed and (not direct_rest or mode!="mixed" or manifest["post_count"]!=4000 or manifest["seed"]!=42):
         raise ValueError("invalid CI-only mixed fixture or mode")
+    if ci_gateway_mixed:
+        if direct_rest or ci_direct_mixed or repeat!=1:
+            raise ValueError("conflicting gateway mixed flags")
+        gateway_mixed_plan(workload,manifest)
     if direct_rest:
         direct_rest_plan(workload,allow_ci_mixed=ci_direct_mixed)
     if mode=="mixed" and repeat!=1:
@@ -272,9 +296,12 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
     receipt={"status":"INCOMPLETE","kind":{"read":"POINT_READ_DIAGNOSTIC","query":"QUERY_DIAGNOSTIC","mixed":"MIXED_DIAGNOSTIC"}[mode], "mode":mode,"write_percent":write_percent if mode=="mixed" else None,"slo_ms":workload["slo_ms"],"ranked_ready":False,
              "platform":platform,"rate":rate,"seconds":seconds,"tenant":tenant,"owner":owner if mode=="mixed" else None,"repeat":repeat,
              "write_response_contract":workload.get("write_response_contract"),
-             "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
+             "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[],
+             "arrival_scheduler":ARRIVAL_SCHEDULER}
     if ci_direct_mixed:
         receipt["ci_direct_mixed"]=True
+    if ci_gateway_mixed:
+        receipt["ci_gateway_mixed"]=True
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
     save()
@@ -298,6 +325,8 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
                 stage="FAILURE_ACCOUNTING"
                 validate_failures(raw,required=True)
                 stage="SUMMARY_VALIDATION"
+                if raw.get("arrival_scheduler")!=ARRIVAL_SCHEDULER:
+                    raise ValueError("missing finite scheduler evidence")
                 trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
                 if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"

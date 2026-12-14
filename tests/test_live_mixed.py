@@ -73,3 +73,64 @@ class LiveMixedTests(unittest.TestCase):
                and node.func.attr=="run"]
         self.assertEqual(sum(c.func.value.id=="live_mixed" for c in calls),1)
         self.assertEqual(sum(c.func.value.id=="read_bench" for c in calls),0)
+
+    def test_gateway_mixed_plan_is_bounded_and_explicit(self):
+        manifest={"profile":"small","post_count":4000,"seed":42}
+        def plan(origin="http://127.0.0.1:18080",platform="supabase"):
+            return r.extend_plan(r.plan(platform,origin,manifest,0,10,10),"mixed")
+        with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}):
+            p=r.gateway_mixed_plan(plan(),manifest)
+            self.assertEqual(p["topology"],"official_envoy_gateway")
+            self.assertTrue(p["ci_gateway_mixed"])
+            self.assertTrue(all(x["path"].startswith("/rest/v1/") for x in
+                                [*p["records"],p["foreign"],*p["writes"],*p["reads"]]))
+            for bad in (plan("http://127.0.0.1:18300"),plan(platform="ruxbase"),
+                        r.direct_rest_plan(plan(),allow_ci_mixed=True)):
+                with self.assertRaises(ValueError): r.gateway_mixed_plan(bad,manifest)
+            with self.assertRaises(ValueError):
+                r.gateway_mixed_plan(plan(),dict(manifest,post_count=10000))
+        with patch.dict("os.environ",{"GITHUB_ACTIONS":"false"}):
+            with self.assertRaises(ValueError): r.gateway_mixed_plan(plan(),manifest)
+
+    def test_gateway_receipt_is_not_direct_rest_or_unmarked_native(self):
+        import json
+        import report
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receipt.json"
+            row={"kind":"MIXED_DIAGNOSTIC","mode":"mixed","platform":"supabase","ranked_ready":False,
+                 "rate":10,"seconds":10,"repeat":1,"tenant":0,"owner":0,"write_percent":20,
+                 "fixture":{"profile":"small","post_count":4000,"seed":42},
+                 "write_response_contract":"full_record","topology":"official_envoy_gateway",
+                 "ci_gateway_mixed":True,"status":"INCOMPLETE","trials":[]}
+            path.write_text(json.dumps(row))
+            group,_=report.extract(path)
+            self.assertEqual(group["topology"],"official_envoy_gateway")
+            for changed in (dict(row,ci_gateway_mixed=False),dict(row,topology="native_api"),
+                            dict(row,ci_direct_mixed=True),dict(row,rate=100)):
+                path.write_text(json.dumps(changed))
+                with self.assertRaises(ValueError): report.extract(path)
+
+    def test_gateway_runner_uses_only_gateway_route_and_stops_on_bad_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.fixture(root); e={}
+            scans=[4000,4000,0]
+            measurement={"measured_reads":80,"measured_updates":20}
+            with patch.dict("os.environ",{"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted"}), \
+                 patch.object(r,"run",return_value=0) as child,patch.object(m,"inspect",return_value=measurement) as inspect, \
+                 patch("live_mixed.time.monotonic",return_value=10):
+                with self.assertRaises(ValueError):
+                    m.run("supabase","http://127.0.0.1:18080",root/"fixture",manifest,"owner",
+                          root/"out",e,lambda:scans.pop(0),anon_key="anon",gateway=True)
+            self.assertEqual(e["topology"],"official_envoy_gateway")
+            self.assertEqual(e["status"],"INCOMPLETE")
+            self.assertEqual(child.call_count,2)
+            for call in child.call_args_list:
+                self.assertIs(call.kwargs["direct_rest"],False)
+                self.assertIs(call.kwargs["ci_direct_mixed"],False)
+                self.assertIs(call.kwargs["ci_gateway_mixed"],True)
+            self.assertTrue(inspect.call_args.kwargs["gateway"])
+
+    def test_mixed_latency_cohorts_are_distinct(self):
+        self.assertEqual(m.latency_cohort("ruxbase"),m.latency_cohort("supabase"))
+        self.assertNotEqual(m.latency_cohort("trailbase"),m.latency_cohort("supabase"))
+        with self.assertRaises(ValueError): m.latency_cohort("appwrite")

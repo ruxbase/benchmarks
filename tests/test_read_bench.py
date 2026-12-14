@@ -74,6 +74,42 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["failure_counts"]),counts)
         self.assertEqual(rows[1]["failure_counts"],"")
 
+    def test_finite_scheduler_requires_exact_nominal_count(self):
+        summary={"valid":1027,"invalid":2491,"dropped":1482,"within_slo":2,"iterations":3518,
+                 "latency_ms":{"count":1027,"p(50)":10,"p(95)":20,"p(99)":30},
+                 "arrival_scheduler":r.ARRIVAL_SCHEDULER}
+        result=r.validate_summary(summary,500,10)
+        self.assertEqual(result["observed_offers"],5000)
+        self.assertEqual(result["arrival_scheduler"],r.ARRIVAL_SCHEDULER)
+        for dropped in (1481,1483,1489):
+            with self.assertRaises(ValueError):
+                r.validate_summary(dict(summary,dropped=dropped),500,10)
+        with self.assertRaises(ValueError):
+            r.validate_summary(dict(summary,arrival_scheduler="unknown"),500,10)
+        legacy=dict(summary,dropped=1483)
+        legacy.pop("arrival_scheduler")
+        self.assertEqual(r.validate_summary(legacy,500,10)["observed_offers"],5001)
+
+    def test_finite_scheduler_report_separate_from_legacy(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import report
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receipt.json"
+            row={"kind":"POINT_READ_DIAGNOSTIC","mode":"read","platform":"appwrite","ranked_ready":False,
+                 "rate":500,"seconds":10,"repeat":1,"tenant":0,"fixture":self.manifest(),
+                 "status":"INCOMPLETE","trials":[]}
+            path.write_text(json.dumps(row))
+            legacy,_=report.extract(path)
+            row["arrival_scheduler"]=r.ARRIVAL_SCHEDULER
+            path.write_text(json.dumps(row))
+            current,_=report.extract(path)
+            self.assertNotEqual(current["arrival_scheduler"],legacy["arrival_scheduler"])
+            row["arrival_scheduler"]="unknown"
+            path.write_text(json.dumps(row))
+            with self.assertRaises(ValueError): report.extract(path)
+
     def test_missing_credentials(self):
         with patch.dict("os.environ",{"BENCH_USER_TOKEN":"synthetic"},clear=True):
             self.assertEqual(r.credentials("ruxbase"),{"BENCH_USER_TOKEN":"synthetic"})

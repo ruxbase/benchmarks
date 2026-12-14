@@ -3,6 +3,7 @@ import { fail } from 'k6';
 import exec from 'k6/execution';
 import { SharedArray } from 'k6/data';
 import { Counter, Trend, Gauge } from 'k6/metrics';
+import {finiteArrival,ARRIVAL_SCHEDULER} from './arrival-schedule.js';
 
 const plan = JSON.parse(open(__ENV.BENCH_READ_PLAN));
 const records = new SharedArray('canonical tenant posts', () => plan.records);
@@ -33,7 +34,7 @@ const anonymous = {...base};
 if (plan.platform === 'supabase') anonymous.Authorization = 'Bearer ' + __ENV.BENCH_SUPABASE_ANON_KEY;
 
 export const options = {
-  scenarios: { point_read: { executor: 'constant-arrival-rate', rate: plan.rate, timeUnit: '1s', duration: plan.seconds + 's', preAllocatedVUs: Math.min(1000,Math.max(10,Math.ceil(plan.rate/10))), maxVUs: 1000, gracefulStop: '5s' } },
+  scenarios: { point_read: finiteArrival(plan.rate,plan.seconds,Math.min(1000,Math.max(10,Math.ceil(plan.rate/10))),1000) },
   setupTimeout: '25s', teardownTimeout: '30s',
   maxRedirects: 0,
   summaryTrendStats: ['count','p(50)','p(95)','p(99)'],
@@ -162,6 +163,7 @@ export function teardown() {
 export function handleSummary(data) {
   const count = name => data.metrics[name]?.values?.count ?? 0;
   return { [__ENV.BENCH_SUMMARY_PATH]: JSON.stringify({
+    arrival_scheduler:ARRIVAL_SCHEDULER,
     scenario_start_ms:data.metrics.scenario_start_ms?.values?.value ?? null,
     valid:count('valid_records'),invalid:count('invalid_records'),dropped:count('dropped_iterations'),
     within_slo:count('within_slo'),iterations:count('iterations'),
