@@ -12,3 +12,21 @@ timeout 90s python3 remote_transport.py --platform ruxbase --mode read \
   --confirm-disposable --confirm-trusted-private-network
 ```
 Use the actual approved native API/gateway port for each stack. For Supabase use the normal gateway path, not direct REST; provide only the ordinary user token and anon key. Appwrite requires ordinary JWT and project. Repeat separately with query mode if desired. Exactly one 10 RPS / 10-second trial per invocation, with existing k6 scheduler, canonical semantic validation and three positive/foreign/anonymous checks before and after. No proxy variables forwarded, redirects disabled. Route/receipt changes or missing checks fail closed. Keep private plan and raw evidence local; plan contains the private IP, never upload it. No link key is passed to k6. New receipt kinds are deliberately not accepted by the old local report extractor. No write/mixed, realtime, storage, ranked measurements, remote resource collection or competitive runner here. Actual two-host execution and endpoint identity/transport admission remain open; no claim of physical independence or cryptographic identity. Fresh CI required. 120-minute competitive measurement ceiling unchanged.
+
+## Phase 04C.2 — mixed diagnostic and SUT resource alignment
+
+PR #60 merged 9004c16553acb97ed9f59383bfe04d103ff4cb7e; 12/12 CI, actual two-host execution NOT_RUN. Add --mode mixed --allow-mutations for Ruxbase, Supabase official gateway and TrailBase only, fixed 80/20, tenant 0, owner 0, 10 RPS, 10 seconds, one trial. Appwrite excluded; full-record vs empty-ACK cohorts remain distinct. Native ordinary-user mutation and restoration are checked; on any outcome discard the disposable fixture unless a separate independent full scan proves exact restoration. Do not reuse a timed-out fixture. Existing read/query CLI is unchanged; no automatic remote B04/B05/B08 yet.
+
+Use a unique random 32-hex trial ID on both hosts. Run the SUT capture first with the same host/link receipts and model/native arguments documented in VPS_RESOURCE_ADMISSION.md (no changes to privileged setup):
+
+```sh
+python3 remote_resources.py capture --platform ruxbase --project PROJECT --original /private/original.json --effective /private/effective.json --sut /private/sut.json --generator /private/generator.json --target-receipt /private/link-sut.json --probe-receipt /private/link-generator.json --trial-id TRIAL_ID --out /private/sut-capture.json --confirm-disposable
+```
+
+When the SUT sampler prints ready, run the preceding generator command with --trial-id TRIAL_ID (and optionally the explicit mixed flags). 60 seconds of bounded whole-parent cgroup sampling, before/after VPS identity snapshots, no service control. The 5 CPU/6 GiB profile remains proposed. Transfer the raw receipt privately and align using separately observed clock offset (SUT minus generator) and conservative uncertainty bound, in milliseconds, covering the entire trial:
+
+```sh
+python3 remote_resources.py reconcile --workload /private/remote-read/receipt.json --capture /private/sut-capture.json --clock-offset-ms OBSERVED_OFFSET --clock-uncertainty-ms OBSERVED_BOUND --confirm-clock-bound --out /private/aligned.json
+```
+
+The bound must be 1–100 ms; no default or inferred clock equality. Only intervals certainly inside the nominal arrival window contribute, with the existing >=70% coverage gate. A supplied bound is not authenticated or independently measured by this tool; reviewer must inspect actual time-sync evidence. Output is REVIEW_REQUIRED, not ranked or continuous resource enforcement. No cross-host network I/O attribution; preserve NOT_MEASURED. Keep raw artifacts private. No competitive run; no change to 120-minute measurement deadline.

@@ -286,7 +286,10 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         import remote_transport
         if not isinstance(remote_admission,remote_transport.Admission) or any((direct_rest,ci_direct_mixed,ci_gateway_mixed,ci_gateway_read)):
             raise ValueError("explicit private admission required; hosted modes excluded")
-        remote_transport.check_workload(mode,rate,seconds,repeat)
+        remote_transport.check_workload(mode,rate,seconds,repeat,platform=platform,
+                                        allow_mutations=remote_admission.allow_mutations)
+        if mode=="mixed" and (write_percent,owner,tenant)!=(20,0,0):
+            raise ValueError("remote mixed requires canonical 80/20 owner-zero cohort")
         remote=remote_admission.validate(origin)
     manifest=dataset.verify(fixture)
     if remote is not None:
@@ -335,6 +338,8 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         # Separate receipt kind deliberately prevents accidental pooling
         # with local diagnostics by the existing report extractor.
         receipt.update(kind="PRIVATE_REMOTE_"+mode.upper()+"_DIAGNOSTIC",remote_transport=remote)
+        if mode=="mixed":
+            receipt["fixture_reuse"]="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED"
     if ci_direct_mixed:
         receipt["ci_direct_mixed"]=True
     if ci_gateway_mixed:
@@ -398,7 +403,7 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
                 trial["failure_stage"]="SUMMARY_MISSING"
         except subprocess.TimeoutExpired:
             trial.update(status="TIMEOUT",failure_stage=stage,failure_class="TimeoutExpired")
-        except (ValueError,OSError,TypeError,KeyError) as exc:
+        except (ValueError,OSError,TypeError,KeyError,subprocess.SubprocessError) as exc:
             trial.update(status="INVALID_EVIDENCE",failure_stage=stage,failure_class=type(exc).__name__)
         if sampler is not None:
             try:

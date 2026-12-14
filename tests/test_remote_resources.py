@@ -1,0 +1,46 @@
+import unittest
+from unittest.mock import patch
+import remote_resources as rr
+import aligned_native as a
+
+
+class RemoteResourcesTests(unittest.TestCase):
+    def samples(self):
+        return [{"wall_ms":100000+i*1000,"monotonic_ns":i*1000000000,
+                 "cpu_usage_usec":i*1500000,"memory_bytes":100+i,
+                 "swap_bytes":0,"oom":0,"oom_kill":0} for i in range(13)]
+
+    def window(self):
+        return {"kind":"k6_nominal_arrival_window","start_unix_ms":101000,"end_unix_ms":111000}
+
+    def test_conservative_clock_alignment(self):
+        result=rr.align(self.samples(),self.window(),0,100)
+        self.assertEqual(result["covered_seconds"],8)
+        self.assertEqual(result["cpu_mean_cores"],1.5)
+        self.assertEqual(result["generator_window"],self.window())
+        self.assertEqual(result["clock_evidence"],"OPERATOR_DECLARED_NOT_ATTESTED")
+        self.assertFalse(result["ranked_ready"])
+
+    def test_clock_offset_and_bad_bounds(self):
+        self.assertEqual(rr.align(self.samples(),self.window(),100,100)["covered_seconds"],9)
+        for offset,bound in ((0,0),(0,101),(1001,100),(True,100),(0,True)):
+            with self.assertRaises(ValueError):
+                rr.align(self.samples(),self.window(),offset,bound)
+        with self.assertRaises(ValueError):
+            rr.align(self.samples()[:5],self.window(),0,100)
+
+    def test_sampler_uses_verified_profile_not_hosted_profile(self):
+        receipt={"profile":{"cpu_cores":5,"memory_bytes":6442450944,"memory_swap_max_bytes":0}}
+        sampler=a.Sampler(receipt)
+        self.assertEqual(sampler.profile,receipt["profile"])
+
+    def test_session_join_refuses_mismatch(self):
+        binding={"source_commit":"1"*40,"source_tree":"2"*40,
+                 "host_receipt_sha256":{"sut":"3"*64,"generator":"4"*64},
+                 "link_receipt_sha256":{"target":"5"*64,"generator":"6"*64}}
+        remote=dict(binding,trial_id="a"*32)
+        rr.match_binding(remote,binding,"a"*32)
+        for bad in (dict(remote,source_commit="7"*40),dict(remote,trial_id="b"*32),
+                    dict(remote,link_receipt_sha256={})):
+            with self.assertRaises(ValueError):
+                rr.match_binding(bad,binding,"a"*32)
