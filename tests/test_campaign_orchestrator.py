@@ -137,7 +137,7 @@ class OrchestratorTests(unittest.TestCase):
         j=self.new()
         s=c.reserve(j,1001,101000,"b"*32)
         a=SimpleNamespace(platform=s["platform"],mode=s["mode"],trial_id=s["trial_id"])
-        with tempfile.TemporaryDirectory() as d,patch.object(c,"now",side_effect=[(1002,102000),(1025,125000)]), \
+        with tempfile.TemporaryDirectory() as d,patch.object(c,"now",side_effect=[(1002,102000),(1025,125000),(1026,126000)]), \
              patch.object(c.trial,"run",return_value={"status":"TIMEOUT","ranked_ready":False}) as run:
             root=Path(d)
             result=c.execute_reserved(root,j,a,root/"native-trial")
