@@ -1,0 +1,30 @@
+# Phase 03D.1 — Workload equivalence gap ledger
+
+Do not confuse a green diagnostic workflow with competitive workload equivalence. Phase 02 evidence is historical, hosted and independently unapproved. Phase 03A/B/C added runtime/topology/resource tooling, not native equal-load admission on two VPS hosts. The ledger covers all 32 cells (4 platforms x B01–B08), PostgreSQL remains separate. No ranked cells are enabled.
+
+| Scenario | Required next technical evidence |
+|---|---|
+| B01 | Strict tenant/owner create/delete policy and equivalent timed lifecycle. Appwrite accepted spoofed metadata/ACL; remain NOT_EQUIVALENT, no privileged workaround. |
+| B02 | Strict owner update and immutable-field/ACL guard, same fixture and mix, independent persistence/restoration. Appwrite remains NOT_EQUIVALENT. TrailBase empty ACK vs full-record response: separate latency cohort or common verified workflow metric after review, never mix raw PATCH latency. |
+| B03 | Same 100k fixture, ordered pagination and logical traversal, comparable indexes and measured query plans; not native JOIN equivalence. |
+| B04 | Same ordinary account workflow, separate login/token/read measurements; include native session/JWT overhead and cleanup. |
+| B05 | Ordinary owner producer and subscriber pair reconciliation. Appwrite scoped setup-key producer is NOT_EQUIVALENT; no admin-based competitive result. |
+| B06 | Actual aligned full-stack resource sampling on native runtimes, effective parent budget and generator telemetry. Protocol-double evidence is not native. |
+| B07 | All attempts and exact offered/valid/invalid/dropped counts, same fixture, profile and independent generator; no extrapolation. Appwrite 500 RPS failure remains evidence, not N/A. |
+| B08 | Same bytes, access policy, verified upload/download and deletion; equivalent workflow latency, native transport overhead separately disclosed. |
+
+## Generate the diagnostic-only ledger
+
+Use the original Phase 02 unified report from artifact 16691704387 (report.json SHA-256 eed23799ee329252fcc191fadf7d346e6c0d5f2f163e205dc7660b5ae0273d49), or a newly produced complete same-run Phase 02 report. Keep the original verified ZIP separately. The checker validates shape, common identity and evidence hashes, not artifact authenticity or raw evidence independently. Review provenance before use.
+
+```sh
+python3 equivalence.py --diagnostic-report /tmp/phase02/report.json --out /tmp/rb-equivalence
+```
+
+Exit 0 means the gap ledger was generated, never that the workloads are approved. Exit 2 rejects incomplete/mixed evidence. JSON and CSV remain non-ranking. The fixed blocker inventory is a proposal for bounded review, not a final owner acceptance. Do not remove blockers based on smoke success. No changes to workloads or security policies in this step.
+
+## PR #49 retained diagnostic history
+
+Exact candidate 9f1634c48bd40e1107623a287ec34cd76a16b371, merged 7930cf15705b3da67e1953af8e31d2319ebbb6c7, latest CI 12/12. Ordinary Appwrite run 49243799115 attempt 1 job 151496527417: INVALID_EVIDENCE at 500 RPS, reported 4101 valid + 901 dropped = 5002 offers, not accepted. Attempt 2 job 151500825295: strict INCOMPLETE, 1344 valid, 2205 invalid (1277 timeout, 928 HTTP 5xx), 1452 dropped; lower steps and post-limit 10 RPS pass; separate OBSERVED_AVAILABILITY_FAILURE evidence only. Shared envelope job 151496526925: LIMIT_OBSERVED, 4099 valid / 901 dropped. No 500 RPS PASS. Keep all attempts.
+
+Next bounded work: 03D.2 strict authorization and comparable ordinary-user semantics; 03D.3 aligned native resource measurements and exact common fixture/workflow admission. Final independent review and owner decision 03E. Actual VPS/generator not run. Competitive 120-minute cap unchanged.

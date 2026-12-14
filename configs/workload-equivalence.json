@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "status": "PROPOSED_REVIEW_REQUIRED",
+  "ranked_ready": false,
+  "platforms": [
+    "ruxbase",
+    "supabase",
+    "appwrite",
+    "trailbase"
+  ],
+  "scenarios": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+  ],
+  "reference": "postgresql_separate",
+  "competitive_cap_seconds": 7200,
+  "competitive_fixture_posts": 100000,
+  "common_blockers": {
+    "B01": [
+      "STRICT_POLICY_PARITY_REVIEW_REQUIRED",
+      "TIMED_CRUD_NOT_ESTABLISHED",
+      "MATCHED_FIXTURE_NOT_ESTABLISHED"
+    ],
+    "B02": [
+      "STRICT_POLICY_PARITY_REVIEW_REQUIRED",
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "COMPETITIVE_MIX_TRIALS_NOT_RUN"
+    ],
+    "B03": [
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "QUERY_INDEX_PLAN_REVIEW_REQUIRED",
+      "TIMED_RELATION_EQUIVALENCE_NOT_ESTABLISHED"
+    ],
+    "B04": [
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "AUTH_WORKFLOW_COST_REVIEW_REQUIRED",
+      "COMPETITIVE_AUTH_TRIALS_NOT_RUN"
+    ],
+    "B05": [
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "REALTIME_TIMING_CONTRACT_REVIEW_REQUIRED",
+      "COMPETITIVE_FANOUT_TRIALS_NOT_RUN"
+    ],
+    "B06": [
+      "ALIGNED_NATIVE_RESOURCE_MEASUREMENT_NOT_RUN",
+      "VPS_RESOURCE_ADMISSION_NOT_RUN"
+    ],
+    "B07": [
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "GENERATOR_ADMISSION_NOT_RUN",
+      "COMPETITIVE_RATE_TRIALS_NOT_RUN"
+    ],
+    "B08": [
+      "MATCHED_FIXTURE_NOT_ESTABLISHED",
+      "STORAGE_POLICY_AND_PAYLOAD_REVIEW_REQUIRED",
+      "COMPETITIVE_STORAGE_TRIALS_NOT_RUN"
+    ]
+  },
+  "platform_blockers": {
+    "ruxbase": {},
+    "supabase": {
+      "B01": [
+        "FULL_GATEWAY_CRUD_PARITY_NOT_ESTABLISHED"
+      ],
+      "B02": [
+        "FULL_GATEWAY_MIXED_PARITY_NOT_ESTABLISHED"
+      ],
+      "B03": [
+        "FULL_GATEWAY_RELATION_PARITY_NOT_ESTABLISHED"
+      ],
+      "B04": [
+        "FULL_GATEWAY_AUTH_CONCURRENCY_PARITY_NOT_ESTABLISHED"
+      ]
+    },
+    "appwrite": {
+      "B01": [
+        "CLIENT_CONTROLLED_CREATE_FIELDS_AND_ACL"
+      ],
+      "B02": [
+        "MUTABLE_IMMUTABLE_FIELDS_OR_ACL"
+      ],
+      "B03": [
+        "DIAGNOSTIC_FIXTURE_200_VS_4000"
+      ],
+      "B04": [
+        "DIAGNOSTIC_FIXTURE_200_VS_4000"
+      ],
+      "B05": [
+        "SCOPED_SETUP_KEY_PRODUCER"
+      ],
+      "B07": [
+        "HISTORICAL_INVALID_EVIDENCE_AND_AVAILABILITY_FAILURE",
+        "DIAGNOSTIC_FIXTURE_200_VS_4000"
+      ],
+      "B08": [
+        "DIAGNOSTIC_FIXTURE_200_VS_4000"
+      ]
+    },
+    "trailbase": {
+      "B02": [
+        "MUTATION_RESPONSE_MISMATCH"
+      ]
+    }
+  }
+}
