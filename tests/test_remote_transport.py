@@ -74,3 +74,12 @@ class RemoteTransportTests(unittest.TestCase):
         with patch.object(sys,"argv",argv),patch.object(r,"run",side_effect=launch),self.assertRaises(SystemExit) as ex:
             runpy.run_module("remote_transport",run_name="__main__")
         self.assertEqual(ex.exception.code,0)
+
+    def test_mixed_requires_explicit_opt_in_and_supported_platform(self):
+        for platform in ("ruxbase","supabase","trailbase"):
+            t.check_workload("mixed",10,10,1,platform=platform,allow_mutations=True)
+        for platform,allowed in (("appwrite",True),("ruxbase",False),(None,True)):
+            with self.assertRaises(ValueError):
+                t.check_workload("mixed",10,10,1,platform=platform,allow_mutations=allowed)
+        with self.assertRaises(ValueError):
+            t.check_workload("mixed",10,15,1,platform="ruxbase",allow_mutations=True)

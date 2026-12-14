@@ -144,7 +144,7 @@ export default function () {
   within.add(ok&&response.timings.duration<=plan.slo_ms?1:0);
   if(ok) latency.add(response.timings.duration);
 }
-export function teardown() {
+function privatePostAuthorization() {
   if(plan.private_remote===true) {
     if (!matches(get(records[0],authenticated),records[0].expected)) fail('private post positive probe failed');
     privatePostChecks.add(1);
@@ -153,7 +153,9 @@ export function teardown() {
     if (!denied(get(records[0],anonymous))) fail('private post anonymous probe failed');
     privatePostChecks.add(1);
   }
-  if(mode!=='mixed') return;
+}
+export function teardown() {
+  if(mode!=='mixed') { privatePostAuthorization(); return; }
   let persisted=0,restored=0,failures=0;
   for(const w of writes) {
     const result=get(w,authenticated);
@@ -168,6 +170,7 @@ export function teardown() {
   restoredWrites.add(restored);
   restoreFailures.add(failures);
   if(failures) fail('mixed restoration or persistence verification failed');
+  privatePostAuthorization();
 }
 export function handleSummary(data) {
   const count = name => data.metrics[name]?.values?.count ?? 0;

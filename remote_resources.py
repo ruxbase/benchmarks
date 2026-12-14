@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Bounded SUT-side cgroup capture and offline remote window reconciliation."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+import aligned_native as a
+import fixture_admission
+import host_admission as h
+import read_bench
+import vps_envelope as v
+
+CAPTURE_SECONDS=60
+MAX_BYTES=2*1024*1024
+
+
+def need(ok,msg):
+    if not ok: raise ValueError(msg)
+
+
+def read(path):
+    with Path(path).open("rb") as f:
+        raw=f.read(MAX_BYTES+1)
+    need(len(raw)<=MAX_BYTES,"oversized evidence")
+    return json.loads(raw),hashlib.sha256(raw).hexdigest()
+
+
+def match_binding(remote,binding,trial_id):
+    need(isinstance(trial_id,str) and re.fullmatch(r"[a-f0-9]{32}",trial_id)
+         and remote.get("trial_id")==trial_id,"trial identity mismatch")
+    for field in ("source_commit","source_tree","host_receipt_sha256","link_receipt_sha256"):
+        need(remote[field]==binding[field],"host/link binding mismatch")
+
+
+def align(samples,window,offset_ms,uncertainty_ms):
+    # Offset = SUT clock minus generator clock. Select only intervals inside
+    # the nominal arrival window for every possible offset in the bound.
+    need(type(offset_ms) is int and abs(offset_ms)<=1000
+         and type(uncertainty_ms) is int and 1<=uncertainty_ms<=100,"invalid declared clock bound")
+    shifted=dict(window,start_unix_ms=window["start_unix_ms"]+offset_ms,
+                 end_unix_ms=window["end_unix_ms"]+offset_ms)
+    result=a.summarize(samples,shifted,margin_ms=uncertainty_ms)
+    return dict(result,generator_window=window,clock_offset_ms=offset_ms,
+                clock_uncertainty_ms=uncertainty_ms,clock_evidence="OPERATOR_DECLARED_NOT_ATTESTED")
+
+
+def capture(args,evidence):
+    v.guard(args.confirm_disposable)
+    need(re.fullmatch(r"[a-f0-9]{32}",args.trial_id),"invalid trial id")
+    args.phase="before"
+    before=v.capture(args)
+    evidence.update(before=before,trial_id=args.trial_id,platform=args.platform,
+                    capture_seconds=CAPTURE_SECONDS)
+    sampler=a.Sampler(before["snapshot"])
+    try:
+        sampler.start()
+        print("SUT sampler ready; run the single generator trial now.",flush=True)
+        deadline=time.monotonic()+CAPTURE_SECONDS
+        while time.monotonic()<deadline:
+            need(sampler.error is None,"sampling failed")
+            time.sleep(min(0.25,max(0,deadline-time.monotonic())))
+    finally:
+        sampler.stop()
+        evidence.update(samples=sampler.samples,error_class=sampler.error)
+    need(sampler.error is None,"incomplete sampler")
+    args.phase="after"
+    after=v.capture(args)
+    evidence["after"]=after
+    v.compare(before,after)
+    evidence["status"]="CAPTURED_REVIEW_REQUIRED"
+
+
+def validate_raw(workload,trial,raw):
+    need(raw["arrival_scheduler"]==read_bench.ARRIVAL_SCHEDULER and
+         type(raw["private_post_checks"]) is int and raw["private_post_checks"]==3
+         and type(raw["scenario_start_ms"]) is int and raw["scenario_start_ms"]>0,
+         "raw scheduler or authorization evidence missing")
+    read_bench.validate_failures(raw,required=True)
+    measured=read_bench.validate_mode(raw,read_bench.validate_summary(raw,10,10),
+                                     workload["mode"],workload)
+    need(all(trial.get(k)==v for k,v in measured.items()),"raw summary differs from trial")
+    start=raw["scenario_start_ms"]
+    need(trial["measurement_window"]=={"kind":"k6_nominal_arrival_window",
+                                      "start_unix_ms":start,"end_unix_ms":start+10000},
+         "raw scenario window mismatch")
+
+
+def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
+    need(capture["kind"]=="REMOTE_SUT_CAPTURE" and capture["status"]=="CAPTURED_REVIEW_REQUIRED"
+         and capture["ranked_ready"] is False and capture["capture_seconds"]==CAPTURE_SECONDS
+         and capture["error_class"] is None,"incomplete capture")
+    need(workload["ranked_ready"] is False and workload["status"]=="DIAGNOSTIC_PASS"
+         and workload["mode"] in ("read","query","mixed")
+         and workload["kind"]=="PRIVATE_REMOTE_"+workload["mode"].upper()+"_DIAGNOSTIC"
+         and (workload["rate"],workload["seconds"],workload["repeat"])==(10,10,1)
+         and workload["arrival_scheduler"]==read_bench.ARRIVAL_SCHEDULER
+         and workload["platform"]==capture["platform"] and len(workload["trials"])==1,
+         "invalid remote workload")
+    fixture_admission.scope(workload["fixture"])
+    before,after=capture["before"],capture["after"]
+    v.compare(before,after)
+    need(before["platform"]==capture["platform"],"snapshot platform mismatch")
+    match_binding(workload["remote_transport"],before["session"],capture["trial_id"])
+    trial=workload["trials"][0]
+    need(trial["trial"]==1 and trial["status"]=="DIAGNOSTIC_PASS" and trial["exit_code"]==0
+         and trial["private_route_rechecked"] is True and trial["private_post_checks"]==3
+         and trial["counts"]["valid"]==100 and trial["counts"]["invalid"]==trial["counts"]["dropped"]==0,
+         "workload failed correctness gate")
+    if workload["mode"]=="mixed":
+        need(workload["platform"] in read_bench.MIXED_RESPONSE and workload["write_percent"]==20
+             and workload["write_response_contract"]==read_bench.MIXED_RESPONSE[workload["platform"]]
+             and trial["mutation_verified"] is True
+             and trial["mutation_counts"]=={"write_attempts":20,"valid_writes":20,"persisted_writes":20,
+                                             "restored_writes":20,"restore_failures":0},
+             "invalid remote mutation evidence")
+    validate_raw(workload,trial,raw)
+    window=trial["measurement_window"]
+    need(window["end_unix_ms"]-window["start_unix_ms"]==10000,"unexpected duration")
+    samples=capture["samples"]
+    need(45<=len(samples)<=70 and 55000<=samples[-1]["wall_ms"]-samples[0]["wall_ms"]<=65000
+         and before["observed_unix"]*1000<=samples[0]["wall_ms"]
+         and samples[-1]["wall_ms"]<(after["observed_unix"]+1)*1000,
+         "capture window not bracketed")
+    result=align(samples,window,offset_ms,uncertainty_ms)
+    return dict(result,kind="REMOTE_SUT_ALIGNMENT",status="REVIEW_REQUIRED",
+                platform=workload["platform"],trial_id=capture["trial_id"],
+                mode=workload["mode"],plan_sha256=workload["plan_sha256"],
+                service_count=before["snapshot"]["service_count"],profile=v.budget(),
+                competitive_admission="NOT_ESTABLISHED",independent_review="REQUIRED")
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    sub=p.add_subparsers(dest="mode",required=True)
+    c=sub.add_parser("capture")
+    for name in ("sut","generator","target-receipt","probe-receipt","trial-id","out"):
+        c.add_argument("--"+name,required=True)
+    c.add_argument("--platform",choices=v.PLATFORMS,required=True)
+    for name in ("project","original","effective","binary","archive"):
+        c.add_argument("--"+name)
+    c.add_argument("--pid",type=int)
+    c.add_argument("--port",type=int)
+    c.add_argument("--confirm-disposable",action="store_true")
+    j=sub.add_parser("reconcile")
+    for name in ("workload","capture","summary","out"):
+        j.add_argument("--"+name,required=True)
+    j.add_argument("--clock-offset-ms",required=True,type=int)
+    j.add_argument("--clock-uncertainty-ms",required=True,type=int)
+    j.add_argument("--confirm-clock-bound",action="store_true")
+    args=p.parse_args()
+    evidence={"kind":"REMOTE_SUT_CAPTURE" if args.mode=="capture" else "REMOTE_SUT_ALIGNMENT",
+              "status":"INCOMPLETE","ranked_ready":False}
+    try:
+        need(not Path(args.out).resolve().is_relative_to(v.ROOT),"output must be outside checkout")
+        if args.mode=="capture":
+            capture(args,evidence)
+        else:
+            need(args.confirm_clock_bound,"independently observed clock bound required")
+            workload,wh=read(args.workload)
+            raw,rh=read(args.capture)
+            summary,sh=read(args.summary)
+            evidence=reconcile(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms,summary)
+            evidence.update(workload_sha256=wh,capture_sha256=rh,summary_sha256=sh)
+        v.private_write(args.out,json.dumps(evidence,indent=2,allow_nan=False)+"\n")
+        return 0
+    except (ValueError,OSError,KeyError,TypeError,AttributeError,ArithmeticError,subprocess.SubprocessError) as exc:
+        evidence.update(status="INCOMPLETE",failure_class=type(exc).__name__)
+        try:
+            if not Path(args.out).resolve().is_relative_to(v.ROOT):
+                v.private_write(args.out,json.dumps(evidence,indent=2,allow_nan=False)+"\n")
+        except OSError:
+            pass
+        print("Remote resource evidence incomplete; no admission granted.",file=sys.stderr)
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

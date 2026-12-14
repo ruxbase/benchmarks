@@ -85,10 +85,11 @@ def io_summary(rows):
             "definition":"cgroup io.stat charged block-layer counters; cache hits excluded; stacked device double accounting not ruled out"}
 
 
-def summarize(samples,window):
+def summarize(samples,window,*,margin_ms=0):
     start,end=window["start_unix_ms"],window["end_unix_ms"]
     need(window["kind"]=="k6_nominal_arrival_window" and type(start) is int and type(end) is int
          and 10000<=end-start<=45000,"invalid nominal window")
+    need(type(margin_ms) is int and 0<=margin_ms<=100,"invalid clock margin")
     need(2<=len(samples)<=120,"invalid sample count")
     chosen=[]
     for row in samples:
@@ -99,7 +100,7 @@ def summarize(samples,window):
         need(0<dt<=2.5 and abs(dt-wall)<=.25 and wall>0,"sample gap or clock discontinuity")
         need(b["cpu_usage_usec"]>=a["cpu_usage_usec"] and b["oom"]==a["oom"] and b["oom_kill"]==a["oom_kill"],
              "counter reset or OOM observed")
-        if start<=a["wall_ms"] and b["wall_ms"]<=end:
+        if start+margin_ms<=a["wall_ms"] and b["wall_ms"]<=end-margin_ms:
             chosen.append((a,b,dt))
     covered=sum(dt for _,_,dt in chosen)
     need(len(chosen)>=2 and covered>=.7*(end-start)/1000,"insufficient in-window coverage")
@@ -140,6 +141,7 @@ def for_trial(platform):
 class Sampler:
     def __init__(self,receipt):
         self.receipt=receipt
+        self.profile=receipt["profile"]
         self.root=e.CG/e.SLICE
         self.paths={}
         self.samples=[]
@@ -157,7 +159,7 @@ class Sampler:
             need(native_runtime.generation(Path("/proc")/str(pid))==row["start_ticks"],"service generation changed")
             path=e.path_for(pid)
             need(self.paths[name]==(pid,path),"service cgroup changed")
-        e.verify_tree(e.CG,self.paths,p.PROFILE["cpu_cores"],p.PROFILE["memory_bytes"])
+        e.verify_tree(e.CG,self.paths,self.profile["cpu_cores"],self.profile["memory_bytes"])
 
     def sample(self):
         self.verify()
