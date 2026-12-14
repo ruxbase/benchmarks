@@ -31,3 +31,11 @@ python3 competitive_plan.py --out /private/competitive-plan.json
 ```
 
 Exact all-four order, optional --order comma-separated permutation. 32 rows (eight scenario dispositions per platform), 1320s per stack, 5280s workload reservation, 1920s overhead, hard 7200s measurement cap. B06 is concurrent, zero additive time. Appwrite B01/B02/B05 NOT_EQUIVALENT, no reassignment of excluded budgets; preserve TrailBase empty-ACK, Ruxbase same-user SSE and distinct storage cohorts. Timed CRUD and independent storage acceptance explicitly blocked; other stages NOT_RUN and review required. No rate schedule is frozen by this compiler. No child processes, credentials or network. This is the contract for the next runner implementation, not an execution engine. Existing quick runner unchanged. E01–E06 and actual two-host evidence remain HOLD.
+
+## Phase 04D.2 — execution-control rehearsal (no live adapter)
+
+```sh
+timeout 70s python3 competitive_runner.py --rehearse --out /private/campaign-rehearsal
+```
+
+The compiler is revalidated and expanded into 32 stage dispositions with 64 uniquely named synthetic control slots: B02/B03 three 100-RPS slots per eligible platform, B07 three repeats at each of 100/500/1000 RPS, B04/B05 one workflow slot each. Rates and 10-second nominal durations are PROPOSED_NOT_APPROVED labels only, not actual offers or a final schedule. B01, B08 and B06 remain blocked/not executed, Appwrite exclusions preserved. Actual stage state remains NOT_RUN or NOT_EQUIVALENT; rehearsal states are distinct. Each slot has its own bounded process-group deadline, with stage and global deadline minima, one-second termination reserve, stop-on-first-failure, retained partial/raw evidence and atomic campaign journal. No untrusted command arguments, network destination or credential input; fixed worker emits only a synthetic control receipt. No real platform switching, setup, live adapters, resource measurements or ranking. Rehearsal capped at 60s, external guard 70s; OS scheduling/kill/journal overhead is not a hard realtime guarantee. Competitive measurement reservation remains 7200s; no reuse of excluded budgets. Live execution remains DISABLED and E01–E06 HOLD. Full native workload adapter integration, timed CRUD, independent storage verification, exact rate/SLO approval and two-host admission remain open. Existing quick runner unchanged.

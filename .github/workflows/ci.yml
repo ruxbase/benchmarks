@@ -21,3 +21,7 @@ jobs:
           python3 dataset.py verify --dir datasets/generated
       - run: python3 deployment.py --help
       - run: python3 seed_ruxbase.py --help
+      - name: Competitive runner process rehearsal (synthetic only)
+        run: |
+          timeout 70s python3 competitive_runner.py --rehearse --out "$RUNNER_TEMP/competitive-rehearsal"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["actual_workloads_executed"]==0 and r["ranked_ready"] is False and r["status"]=="REHEARSAL_COMPLETE_WITH_BLOCKERS"; assert len(r["stages"])==32; assert sum(t["state"]=="REHEARSED" for s in r["stages"] for t in s["trials"])==64' "$RUNNER_TEMP/competitive-rehearsal/campaign.json"
