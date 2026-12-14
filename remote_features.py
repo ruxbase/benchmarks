@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import http.client
+import itertools
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import dataset
 import fixture_admission
 import read_bench
 import remote_transport as transport
+import seed_ruxbase
 import vps_envelope as v
 
 DATA=hashlib.sha256(b"ruxbase-benchmark-storage-v1").digest()*2048
@@ -113,7 +115,7 @@ def actors_for(platform,secret,mode):
 
 
 def actor_checks(platform,admission,manifest,actors):
-    rows=list(__import__("itertools").islice(dataset.rows("posts",manifest["post_count"],manifest["seed"]),2))
+    rows=list(itertools.islice(dataset.rows("posts",manifest["post_count"],manifest["seed"]),2))
     need(len(rows)==2 and rows[0]["tenant_id"]!=rows[1]["tenant_id"],"canonical tenant rows required")
     for i,name in enumerate(("owner","foreign")):
         own,other=rows[i],rows[1-i]
@@ -142,6 +144,7 @@ def actor_checks(platform,admission,manifest,actors):
 def realtime(platform,admission,manifest,actors,evidence):
     need(platform in ("ruxbase","trailbase") and admission.allow_mutations is True,
          "remote SSE requires supported platform and explicit mutation opt-in")
+    evidence.update(status="INCOMPLETE",fixture_reuse="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED")
     rows=actor_checks(platform,admission,manifest,actors)
     def send(method,path,token,body=None):
         status,raw,_,_=http_call(admission,method,path,headers_for(platform,actors,token),
@@ -169,8 +172,9 @@ def realtime(platform,admission,manifest,actors,evidence):
                    ("missing",0),("duplicates",0),("unexpected",0),("restored_posts",2)):
         need(type(evidence.get(k)) is int and evidence[k]==want,"SSE round accounting mismatch")
     need(evidence["frames_by_subscriber"]=={"A1":2,"A2":2,"B1":2},"SSE subscriber mismatch")
+    evidence["status"]="INCOMPLETE"
     actor_checks(platform,admission,manifest,actors)
-    evidence.update(round_count=1,producer="ordinary_owner",reconnect_replay_contract="NOT_TESTED",
+    evidence.update(status="DIAGNOSTIC_PASS",round_count=1,producer="ordinary_owner",reconnect_replay_contract="NOT_TESTED",
                     fixture_reuse="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED")
 
 
@@ -261,6 +265,7 @@ def run(args,evidence):
         else:
             if args.mode=="realtime":
                 need(args.platform in ("ruxbase","trailbase") and args.allow_mutations,"unsupported remote SSE scope")
+                evidence["fixture_reuse"]="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED"
                 evidence["realtime"]={}
                 realtime(args.platform,admission,manifest,actors_for(args.platform,secret,args.mode),evidence["realtime"])
             else:
@@ -297,7 +302,8 @@ def main():
         run(args,evidence)
         v.private_write(args.out,json.dumps(evidence,indent=2,allow_nan=False)+"\n")
         return 0
-    except (ValueError,OSError,TypeError,KeyError,AttributeError,RuntimeError,http.client.HTTPException,subprocess.SubprocessError) as exc:
+    except (ValueError,OSError,TypeError,KeyError,AttributeError,RuntimeError,StopIteration,
+            seed_ruxbase.SeedError,http.client.HTTPException,subprocess.SubprocessError) as exc:
         evidence.update(status="INCOMPLETE",failure_class=type(exc).__name__)
         try:
             if not Path(args.out).resolve().is_relative_to(v.ROOT):

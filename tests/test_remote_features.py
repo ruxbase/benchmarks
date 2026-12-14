@@ -96,3 +96,16 @@ class RemoteFeaturesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 f.realtime("ruxbase",adm,{}, {}, {})
             checks.assert_not_called()
+
+    def test_native_sse_exception_retains_incomplete_evidence(self):
+        import live_features
+        import seed_ruxbase
+        evidence={}
+        adm=self.admission()
+        with patch.object(f,"actor_checks",return_value=[]),patch.object(live_features,"realtime",
+                side_effect=seed_ruxbase.SeedError("private response")):
+            with self.assertRaises(seed_ruxbase.SeedError):
+                f.realtime("ruxbase",adm,{},{"owner":"a","foreign":"b"},evidence)
+        self.assertEqual(evidence["status"],"INCOMPLETE")
+        self.assertEqual(evidence["fixture_reuse"],"DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED")
+        self.assertNotIn("private response",str(evidence))
