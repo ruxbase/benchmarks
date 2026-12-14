@@ -14,7 +14,9 @@ import subprocess
 import sys
 import time
 from unittest.mock import patch
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, urlencode
+import itertools
+import live_fixture_scan
 
 import competitor_fixtures as fixtures
 import dataset
@@ -179,12 +181,78 @@ def login(client,user,password):
     return cookie,jwt
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False,timed_fixture=None):
+# Pinned Appwrite 2.8.0 upstream Create.php and app/init/constants.php:
+# POST /rows with {"rows":[{"$id":...,"$permissions":[...],...fields}]},
+# default APP_LIMIT_DATABASE_BATCH=100; only the scoped setup key may bulk create.
+BULK_SIZE=100
+# Pinned XList.php uses count(..., APP_LIMIT_COUNT); constants.php caps it at 5000.
+LIST_COUNT_CAP=5000
+
+def bulk_body(payloads):
+    check(1<=len(payloads)<=BULK_SIZE,"invalid bulk size")
+    return {"rows":[{"$id":p["rowId"],"$permissions":p["permissions"],**p["data"]} for p in payloads]}
+
+
+def canonical_row(saved,payload):
+    want={"id":payload["rowId"],**payload["data"]}
+    check(match(saved,want) and isinstance(saved.get("$permissions"),list)
+          and sorted(saved["$permissions"])==sorted(payload["permissions"]),"persisted row or ACL mismatch")
+    return {"id":saved["$id"],**{k:saved[k] for k in payload["data"]}}
+
+
+def verify_bulk_ack(payloads,response):
+    rows=response.get("rows")
+    check(isinstance(rows,list) and len(rows)==len(payloads) and response.get("total")==len(payloads),
+          "bulk acknowledgement count mismatch")
+    by_id={r["$id"]:r for r in rows}
+    check(len(by_id)==len(payloads) and set(by_id)=={p["rowId"] for p in payloads},"bulk acknowledgement identity mismatch")
+    for p in payloads: canonical_row(by_id[p["rowId"]],p)
+
+
+def scan_table(client,table,manifest,mapping,key):
+    payloads=iter(fixtures.appwrite_rows(table,manifest,mapping))
+    expected=manifest["tables"][table]["rows"]
+    def observed():
+        cursor=None
+        count=0
+        while True:
+            queries=[{"method":"orderAsc","attribute":"$id","values":[]},{"method":"limit","values":[BULK_SIZE]}]
+            if cursor is not None:
+                queries.append({"method":"cursorAfter","values":[cursor]})
+            path=table_path(table)+"/rows?"+urlencode([(f"queries[{i}]",json.dumps(q,separators=(",",":"))) for i,q in enumerate(queries)]
+                                                       +[("ttl",0),("total","true" if cursor is None else "false")])
+            reply=ok(client,"GET",path,(200,),key=key)
+            if cursor is None:
+                check(type(reply.get("total")) is int and reply["total"]==min(expected,LIST_COUNT_CAP),
+                      "persisted capped count mismatch")
+            rows=reply.get("rows")
+            check(isinstance(rows,list) and len(rows)<=BULK_SIZE,"invalid list response")
+            for row in rows:
+                payload=next(payloads,None)
+                check(payload is not None,"extra persisted row")
+                canonical=canonical_row(row,payload)
+                check(cursor is None or canonical["id"]>cursor,"cursor did not advance")
+                cursor=canonical["id"]
+                count+=1
+                yield canonical
+            if len(rows)<BULK_SIZE: break
+        check(count==expected and next(payloads,None) is None,"truncated scan")
+    return live_fixture_scan.verify_rows(table,manifest,observed())
+
+
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False,timed_fixture=None,*,medium_seed_only=False):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
     ordinary_cookies={}
     try:
+        if medium_seed_only:
+            import fixture_admission
+            live_fixture_scan.guard_medium(os.environ.get("BENCH_SHARED_ENVELOPE")=="true")
+            fixture_admission.scope(manifest)
+            check(not any((write_contract,realtime,storage,auth_concurrency,pagination,timed_fixture)),"medium seed-only cannot run timed features")
+            receipt.update(kind="APPWRITE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={},
+                           acknowledged_rows={})
         if write_contract or realtime or storage or auth_concurrency or pagination or timed_fixture is not None:
             check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
                   "write contract requires fresh hosted CI")
@@ -220,6 +288,20 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
         receipt["verified_rows"]={}
         for table in dataset.TABLES:
             p=table_path(table)+"/rows"
+            if medium_seed_only:
+                payloads=iter(fixtures.appwrite_rows(table,manifest,mapping))
+                count=0
+                stage=f"bulk import {table}"
+                receipt["acknowledged_rows"][table]=0
+                while batch:=list(itertools.islice(payloads,BULK_SIZE)):
+                    verify_bulk_ack(batch,ok(client,"POST",p,(201,),bulk_body(batch),key=key))
+                    count+=len(batch)
+                    receipt["acknowledged_rows"][table]=count
+                check(count==manifest["tables"][table]["rows"],"bulk import count mismatch")
+                stage=f"scan before {table}"
+                receipt["persisted_before"][table]=scan_table(client,table,manifest,mapping,key)
+                receipt["verified_rows"][table]=count
+                continue
             count=0
             for payload,want in zip(fixtures.appwrite_rows(table,manifest,mapping),
                                    dataset.rows(table,manifest["post_count"],manifest["seed"])):
@@ -359,6 +441,12 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             receipt["timed"]={}
             live_timed.run("appwrite",f"http://127.0.0.1:{client.port}",timed_fixture,manifest,ordinary_tokens[0],
                            Path(timed_fixture).parent/"timed",receipt["timed"],appwrite_project=client.project)
+        if medium_seed_only:
+            for table in dataset.TABLES:
+                stage=f"scan after {table}"
+                receipt["persisted_after"][table]=scan_table(client,table,manifest,mapping,key)
+            check(receipt["persisted_before"]==receipt["persisted_after"]==manifest["tables"],"medium fixture digest mismatch")
+            receipt["native_fixture_content_verified"]=True
         receipt["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
         receipt["failed_stage"]=stage

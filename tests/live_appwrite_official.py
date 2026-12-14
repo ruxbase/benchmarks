@@ -4,6 +4,7 @@ Never run on a shared Docker host. No development env, no security relaxation,
 no service exclusion. Installation/setup is not a measurement.
 """
 import argparse
+from contextlib import nullcontext
 import hashlib
 import http.client
 import json
@@ -170,7 +171,7 @@ def bootstrap():
         check(status==204,"console session cleanup failed")
 
 
-def run(out):
+def run(out,medium_seed_only=False):
     check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
           "fresh GitHub-hosted runner required")
     check(not cmd(DOCKER+["ps","-aq"]).strip(),"Docker host must have no existing containers")
@@ -197,6 +198,10 @@ def run(out):
         result["declared_services"]=validate_compose(model)
         result["compose_sha256"]=hashlib.sha256((folder/"docker-compose.yml").read_bytes()).hexdigest()
         import platform_envelope
+        if medium_seed_only:
+            import live_fixture_scan
+            live_fixture_scan.guard_medium(platform_envelope.enabled())
+            result.update(kind="APPWRITE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN")
         if platform_envelope.enabled():
             resource_override=out/"resource.override.yml"
             with os.fdopen(os.open(resource_override,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as handle:
@@ -230,17 +235,30 @@ def run(out):
         stage="console project and scoped key"
         secret=bootstrap()
         stage="native synthetic account and row probes"
-        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}}):
-            manifest=dataset.generate(out/"fixture")
+        with (nullcontext() if medium_seed_only else patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":200}})):
+            manifest=dataset.generate(out/"fixture","medium" if medium_seed_only else "small",42)
             dataset.verify(out/"fixture")
         result["fixture"]=manifest
         result["seed"]={"kind":"LIVE_APPWRITE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False}
-        app.seed(app.Client(PORT,PROJECT,840),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True,pagination=True,timed_fixture=out/"fixture")
+        if medium_seed_only:
+            import runtime_inventory
+            result["runtime_before"]={}
+            runtime_inventory.observe_ci("appwrite",PROJECT,ORIGIN,model["services"],out/"runtime-before",result["runtime_before"])
+            result["seed"]["setup_budget_seconds"]=1200
+            app.seed(app.Client(PORT,PROJECT,1200),manifest,secret,result["seed"],medium_seed_only=True)
+        else:
+            app.seed(app.Client(PORT,PROJECT,840),manifest,secret,result["seed"],write_contract=True,realtime=True,storage=True,auth_concurrency=True,pagination=True,timed_fixture=out/"fixture")
         check(result["seed"]["status"]=="DIAGNOSTIC_PASS","native seed or session cleanup failed")
         stage="runtime image identity observation"
         import runtime_inventory
         result["runtime_observation"]={}
         runtime_inventory.observe_ci("appwrite",PROJECT,ORIGIN,model["services"],out/"runtime",result["runtime_observation"])
+        if medium_seed_only:
+            before=result["runtime_before"]["inventory"]["services"]
+            after=result["runtime_observation"]["inventory"]["services"]
+            check(set(before)==set(after) and all(before[k]["container_id"]==after[k]["container_id"] and before[k]["image_id"]==after[k]["image_id"] for k in before),"runtime membership changed")
+            check(result["seed"].get("native_fixture_content_verified") is True,"missing medium fixture verification")
+            result["native_fixture_content_verified"]=True
         if platform_envelope.enabled():
             platform_envelope.check_continuity(result["shared_envelope_before"],result["runtime_observation"]["shared_envelope"])
             result["shared_envelope_pre_post_match"]=True
@@ -273,7 +291,8 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--medium-seed-only",action="store_true")
     a=p.parse_args()
     if not a.confirm_disposable:
         raise SystemExit(2)
-    raise SystemExit(run(a.out))
+    raise SystemExit(run(a.out,a.medium_seed_only))

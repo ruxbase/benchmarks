@@ -10,6 +10,12 @@ on:
       - 'dataset.py'
       - 'competitor_fixtures.py'
       - 'seed_supabase.py'
+      - 'seed_ruxbase.py'
+      - 'seed_appwrite.py'
+      - 'tests/live_ruxbase_seed.py'
+      - 'tests/live_appwrite_official.py'
+      - '.github/workflows/live-ruxbase.yml'
+      - '.github/workflows/live-appwrite.yml'
       - 'platforms/**'
       - '.github/workflows/medium-live.yml'
       - '.github/workflows/live-trailbase.yml'
@@ -24,5 +30,13 @@ jobs:
       medium_seed_only: true
   trailbase:
     uses: ./.github/workflows/live-trailbase.yml
+    with:
+      medium_seed_only: true
+  ruxbase:
+    uses: ./.github/workflows/live-ruxbase.yml
+    with:
+      medium_seed_only: true
+  appwrite:
+    uses: ./.github/workflows/live-appwrite.yml
     with:
       medium_seed_only: true
