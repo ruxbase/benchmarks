@@ -102,3 +102,35 @@ class AlignedNativeTests(unittest.TestCase):
             return evidence
         with patch.object(a,"for_trial",return_value=None):
             self.assertEqual(probe("appwrite",{}),{"status":"DIAGNOSTIC_PASS"})
+
+    def test_block_io_parser_and_selected_interval(self):
+        parsed=a.parse_io_stat("8:0 rbytes=100 wbytes=200 rios=1 wios=2 dbytes=0 dios=0\n")
+        self.assertEqual(parsed,{"8:0":{"rbytes":100,"wbytes":200,"rios":1,"wios":2}})
+        self.assertIsNone(a.parse_io_stat(""))
+        rows=self.samples()
+        for i,row in enumerate(rows):
+            row["io_devices"]={"8:0":{"rbytes":i*100,"wbytes":i*200,"rios":i,"wios":i*2}}
+        result=a.summarize(rows,self.window())
+        self.assertEqual(result["disk_io"]["status"],"OBSERVED_REVIEW_REQUIRED")
+        self.assertEqual(result["disk_io"]["read_bytes"],1000)
+        self.assertEqual(result["disk_io"]["write_bytes"],2000)
+        self.assertEqual(result["disk_io"]["read_operations"],10)
+        self.assertEqual(result["network_io"]["status"],"NOT_MEASURED")
+        full=a.summarize_workflow(rows,1000000000,11000000000)
+        self.assertEqual(full["disk_io"]["write_bytes"],2400)
+
+    def test_block_io_missingness_and_reset_not_zero(self):
+        for raw in ("8:0 rbytes=0","8:0 rbytes=-1 wbytes=0 rios=0 wios=0",
+                    "8:0 rbytes=0 rbytes=1 wbytes=0 rios=0 wios=0",
+                    "invalid rbytes=0 wbytes=0 rios=0 wios=0"):
+            with self.assertRaises(ValueError): a.parse_io_stat(raw)
+        rows=self.samples()
+        self.assertEqual(a.summarize(rows,self.window())["disk_io"]["status"],"NOT_MEASURED")
+        for row in rows:
+            row["io_devices"]={"8:0":{"rbytes":0,"wbytes":0,"rios":0,"wios":0}}
+        rows[4]["io_devices"]=None
+        self.assertEqual(a.summarize(rows,self.window())["disk_io"]["status"],"NOT_MEASURED")
+        rows[4]["io_devices"]={"8:1":{"rbytes":0,"wbytes":0,"rios":0,"wios":0}}
+        self.assertEqual(a.summarize(rows,self.window())["disk_io"]["status"],"NOT_MEASURED")
+        rows[4]["io_devices"]={"8:0":{"rbytes":1,"wbytes":0,"rios":0,"wios":0}}
+        with self.assertRaises(ValueError): a.summarize(rows,self.window())

@@ -64,12 +64,22 @@ def extract(path):
     elif "ci_direct_mixed" in r:
         raise ValueError("unexpected CI mixed marker")
     if topology=="official_envoy_gateway":
-        if (mode!="mixed" or r.get("ci_gateway_mixed") is not True or r["fixture"].get("profile")!="small"
-                or r["fixture"].get("post_count")!=4000 or r["fixture"].get("seed")!=42
-                or (rate,seconds,repeat,r.get("write_percent"),r.get("tenant"),r.get("owner"))!=(10,10,1,20,0,0)):
-            raise ValueError("invalid gateway mixed receipt")
-    elif "ci_gateway_mixed" in r:
-        raise ValueError("unexpected gateway mixed marker")
+        if (r["fixture"].get("profile")!="small" or r["fixture"].get("post_count")!=4000
+                or r["fixture"].get("seed")!=42):
+            raise ValueError("invalid gateway fixture")
+        if mode=="mixed":
+            if (r.get("ci_gateway_mixed") is not True or "ci_gateway_read" in r
+                    or (rate,seconds,repeat,r.get("write_percent"),r.get("tenant"),r.get("owner"))!=(10,10,1,20,0,0)):
+                raise ValueError("invalid gateway mixed receipt")
+        elif mode=="read":
+            if (r.get("ci_gateway_read") is not True or "ci_gateway_mixed" in r
+                    or rate not in (10,100,500) or (seconds,repeat,r.get("tenant"))!=(10,1,0)
+                    or r.get("arrival_scheduler")!=ARRIVAL_SCHEDULER):
+                raise ValueError("invalid gateway read receipt")
+        else:
+            raise ValueError("invalid gateway mode")
+    elif "ci_gateway_mixed" in r or "ci_gateway_read" in r:
+        raise ValueError("unexpected gateway marker")
     scheduler=r.get("arrival_scheduler","legacy_constant_arrival")
     if scheduler!=ARRIVAL_SCHEDULER and "arrival_scheduler" in r:
         raise ValueError("unknown receipt scheduler")
