@@ -171,12 +171,12 @@ def read_frame(stream):
 
 
 class Subscriber:
-    def __init__(self, port, client, name, token, events):
+    def __init__(self, port, client, name, token, events, *, host="127.0.0.1"):
         self.name = name
         self.events = events
         self.stop = threading.Event()
         self.failed = threading.Event()
-        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+        self.conn = http.client.HTTPConnection(host, port, timeout=8)
         self.thread = None
         try:
             self.conn.request("GET", "/api/realtime", headers={"Accept":"text/event-stream"})
@@ -237,7 +237,14 @@ def reconcile(events, expected, starts):
                                             "mean":sum(latencies)/len(latencies)}}
 
 
-def realtime(port,client,a,b,manifest):
+def realtime(port,client,a,b,manifest,*,remote_admission=None):
+    host="127.0.0.1"
+    if remote_admission is not None:
+        import remote_transport
+        require(isinstance(remote_admission,remote_transport.Admission) and remote_admission.allow_mutations is True
+                and remote_admission.args.port==port,"explicit remote mutation admission required")
+        remote_admission.validate(remote_admission.origin)
+        host=remote_admission.peer
     rows = dataset.rows("posts",manifest["post_count"],manifest["seed"])
     originals = [next(rows),next(rows)]
     tokens = [a,b]
@@ -247,7 +254,7 @@ def realtime(port,client,a,b,manifest):
     changed=set()
     try:
         for name,token in (("A1",a),("A2",a),("B1",b)):
-            subscribers.append(Subscriber(port,client,name,token,events))
+            subscribers.append(Subscriber(port,client,name,token,events,**({"host":host} if remote_admission is not None else {})))
         nonce=secrets.token_hex(6)
         for step in range(2):
             for tenant,row in enumerate(originals):
