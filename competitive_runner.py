@@ -47,13 +47,17 @@ def schedule(contract):
 
 
 def child(spec,deadline,path):
+    env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','TMPDIR')}
+    return run_process([sys.executable,'-I','-c',WORKER,encoded(spec).decode()],deadline,path,env)
+
+
+def run_process(argv,deadline,path,env):
+    """Internal process-group controller. Public CLIs construct fixed argv."""
     remaining=deadline-time.monotonic()-1
     if remaining<=0:
         return 'TIMEOUT',None
-    env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','TMPDIR')}
     with path.open('xb') as f:
-        p=subprocess.Popen([sys.executable,'-I','-c',WORKER,encoded(spec).decode()],
-            env=env,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.DEVNULL,start_new_session=True)
+        p=subprocess.Popen(argv,env=env,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.DEVNULL,start_new_session=True)
         try:
             rc=p.wait(timeout=max(0,deadline-time.monotonic()-1))
             return ('COMPLETED' if rc==0 else 'FAIL'),rc

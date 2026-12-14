@@ -39,3 +39,19 @@ timeout 70s python3 competitive_runner.py --rehearse --out /private/campaign-reh
 ```
 
 The compiler is revalidated and expanded into 32 stage dispositions with 64 uniquely named synthetic control slots: B02/B03 three 100-RPS slots per eligible platform, B07 three repeats at each of 100/500/1000 RPS, B04/B05 one workflow slot each. Rates and 10-second nominal durations are PROPOSED_NOT_APPROVED labels only, not actual offers or a final schedule. B01, B08 and B06 remain blocked/not executed, Appwrite exclusions preserved. Actual stage state remains NOT_RUN or NOT_EQUIVALENT; rehearsal states are distinct. Each slot has its own bounded process-group deadline, with stage and global deadline minima, one-second termination reserve, stop-on-first-failure, retained partial/raw evidence and atomic campaign journal. No untrusted command arguments, network destination or credential input; fixed worker emits only a synthetic control receipt. No real platform switching, setup, live adapters, resource measurements or ranking. Rehearsal capped at 60s, external guard 70s; OS scheduling/kill/journal overhead is not a hard realtime guarantee. Competitive measurement reservation remains 7200s; no reuse of excluded budgets. Live execution remains DISABLED and E01–E06 HOLD. Full native workload adapter integration, timed CRUD, independent storage verification, exact rate/SLO approval and two-host admission remain open. Existing quick runner unchanged.
+
+## Phase 04D.2b — one private native diagnostic adapter
+
+Use campaign_trial.py run on an explicitly admitted disposable generator, with the same host/link/dataset/credential arguments documented for remote_transport.py and remote_features.py. Start the SUT capture separately (60s HTTP, 120s features), with the exact same unique trial ID and same live host/link session. Example:
+
+```sh
+python3 campaign_trial.py run --platform ruxbase --mode read --local GENERATOR_PRIVATE_IP --peer SUT_PRIVATE_IP --port 18090 --sut /private/sut.json --generator /private/generator.json --target-receipt /private/link-sut.json --probe-receipt /private/link-generator.json --key-file /private/link.key --dataset /private/medium --trial-id TRIAL_ID --out /private/trial
+```
+
+Append both --confirm-disposable and --confirm-trusted-private-network; for mixed/realtime/storage-lifecycle explicitly add --allow-mutations; for auth/realtime/storage-lifecycle provide --credentials private JSON. Ordinary read credentials retain documented BENCH_* environment names. No supplied command, proxy, setup key or competitive rate option. Existing HTTP contract remains 10 RPS / 10s / one trial. Fixed process group time limits 90–120s including preflight and post-route verification; external timeout remains recommended. Output new private directory, campaign.json and original raw artifacts; a successful exit means workload observed, not admitted. Mutation timeout/failure preserves discard gate.
+
+```sh
+python3 campaign_trial.py reconcile --trial-dir /private/trial --capture /private/sut-capture.json --clock-offset-ms OBSERVED_OFFSET --clock-uncertainty-ms OBSERVED_BOUND --confirm-clock-bound --out /private/reconciled.json
+```
+
+Mutating modes require --post-scan /private/native-export (all five canonical JSONL tables, independently collected after the trial); storage-lifecycle additionally requires --storage-witness /private/storage-export.json. Recompute raw k6 summary and exact plan hash or feature resource alignment; verify workload/journal/host/link/trial identity, then check full scan content and storage witness. Keep raw artifacts private. A content match is not authenticated provenance, restoration authorization, continuous envelope enforcement, or B08 acceptance. No live capture adapter, automatic stack activation, cross-platform runner or competitive rate schedule activated; E01–E06 remain HOLD. Existing 64-slot synthetic rehearsal remains unchanged. 120-minute competitive measurement cap unchanged.
