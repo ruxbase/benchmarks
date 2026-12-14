@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import urllib.request
+import http.client
 
 import sources
 import native_runtime
@@ -171,13 +171,50 @@ def release_identity(release,tag):
             "asset_sha256":ARCHIVE_SHA,"source_commit":TRAIL_COMMIT,"signed_attestation":"NOT_ESTABLISHED"}
 
 
+class ReleaseAPIError(ValueError):
+    def __init__(self,status,category):
+        super().__init__("release metadata request failed")
+        self.status=status
+        self.category=category
+
+
 def api(path):
     require(path in ("releases/tags/v0.37.5","git/ref/tags/v0.37.5"),"unknown API path")
-    req=urllib.request.Request(API+path,headers={"Accept":"application/vnd.github+json","User-Agent":"ruxbase-benchmark-provenance"})
-    with urllib.request.urlopen(req,timeout=15) as resp:
+    headers={"Accept":"application/vnd.github+json","User-Agent":"ruxbase-benchmark-provenance",
+             "X-GitHub-Api-Version":"2022-11-28"}
+    token=os.environ.get("BENCH_RELEASE_READ_TOKEN")
+    if token is not None:
+        require(re.fullmatch(r"[A-Za-z0-9_]{20,512}",token) is not None,"invalid release read token")
+        headers["Authorization"]="Bearer "+token
+    # Fixed TLS endpoint, no proxies, redirects, or automatic retries.
+    conn=http.client.HTTPSConnection("api.github.com",timeout=15)
+    try:
+        conn.request("GET","/repos/trailbaseio/trailbase/"+path,headers=headers)
+        resp=conn.getresponse()
+        if resp.status!=200:
+            category=("RATE_LIMIT" if resp.status==429 or
+                      (resp.status==403 and (resp.getheader("X-RateLimit-Remaining")=="0" or
+                                            resp.getheader("Retry-After") is not None))
+                      else "HTTP_FAILURE")
+            raise ReleaseAPIError(resp.status,category)
         data=resp.read(1024*1024+1)
-    require(len(data)<=1024*1024,"oversized release metadata")
-    return json.loads(data)
+        require(len(data)<=1024*1024,"oversized release metadata")
+        return json.loads(data)
+    finally:
+        conn.close()
+
+
+def release(out):
+    result={"kind":"TRAILBASE_RELEASE_METADATA","status":"INCOMPLETE","ranked_ready":False,
+            "signed_attestation":"NOT_ESTABLISHED"}
+    try:
+        result=release_identity(api("releases/tags/v0.37.5"),api("git/ref/tags/v0.37.5"))
+    except ReleaseAPIError as exc:
+        result.update(failure_class=exc.category,http_status=exc.status)
+    except (ValueError,OSError,KeyError,TypeError,http.client.HTTPException) as exc:
+        result["failure_class"]=type(exc).__name__
+    write(out,result)
+    return 0 if result["status"]=="RELEASE_METADATA_MATCH_REVIEW_REQUIRED" else 2
 
 
 def main():
@@ -197,7 +234,7 @@ def main():
     elif a.mode=="pre-workload":
         pre_workload(a.deployment)
     else:
-        write(a.out,release_identity(api("releases/tags/v0.37.5"),api("git/ref/tags/v0.37.5")))
+        raise SystemExit(release(a.out))
 
 
 if __name__=="__main__":
