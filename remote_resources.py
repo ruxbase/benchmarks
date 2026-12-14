@@ -75,7 +75,22 @@ def capture(args,evidence):
     evidence["status"]="CAPTURED_REVIEW_REQUIRED"
 
 
-def reconcile(workload,capture,offset_ms,uncertainty_ms):
+def validate_raw(workload,trial,raw):
+    need(raw["arrival_scheduler"]==read_bench.ARRIVAL_SCHEDULER and
+         type(raw["private_post_checks"]) is int and raw["private_post_checks"]==3
+         and type(raw["scenario_start_ms"]) is int and raw["scenario_start_ms"]>0,
+         "raw scheduler or authorization evidence missing")
+    read_bench.validate_failures(raw,required=True)
+    measured=read_bench.validate_mode(raw,read_bench.validate_summary(raw,10,10),
+                                     workload["mode"],workload)
+    need(all(trial.get(k)==v for k,v in measured.items()),"raw summary differs from trial")
+    start=raw["scenario_start_ms"]
+    need(trial["measurement_window"]=={"kind":"k6_nominal_arrival_window",
+                                      "start_unix_ms":start,"end_unix_ms":start+10000},
+         "raw scenario window mismatch")
+
+
+def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
     need(capture["kind"]=="REMOTE_SUT_CAPTURE" and capture["status"]=="CAPTURED_REVIEW_REQUIRED"
          and capture["ranked_ready"] is False and capture["capture_seconds"]==CAPTURE_SECONDS
          and capture["error_class"] is None,"incomplete capture")
@@ -103,6 +118,7 @@ def reconcile(workload,capture,offset_ms,uncertainty_ms):
              and trial["mutation_counts"]=={"write_attempts":20,"valid_writes":20,"persisted_writes":20,
                                              "restored_writes":20,"restore_failures":0},
              "invalid remote mutation evidence")
+    validate_raw(workload,trial,raw)
     window=trial["measurement_window"]
     need(window["end_unix_ms"]-window["start_unix_ms"]==10000,"unexpected duration")
     samples=capture["samples"]
@@ -131,7 +147,7 @@ def main():
     c.add_argument("--port",type=int)
     c.add_argument("--confirm-disposable",action="store_true")
     j=sub.add_parser("reconcile")
-    for name in ("workload","capture","out"):
+    for name in ("workload","capture","summary","out"):
         j.add_argument("--"+name,required=True)
     j.add_argument("--clock-offset-ms",required=True,type=int)
     j.add_argument("--clock-uncertainty-ms",required=True,type=int)
@@ -147,8 +163,9 @@ def main():
             need(args.confirm_clock_bound,"independently observed clock bound required")
             workload,wh=read(args.workload)
             raw,rh=read(args.capture)
-            evidence=reconcile(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms)
-            evidence.update(workload_sha256=wh,capture_sha256=rh)
+            summary,sh=read(args.summary)
+            evidence=reconcile(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms,summary)
+            evidence.update(workload_sha256=wh,capture_sha256=rh,summary_sha256=sh)
         v.private_write(args.out,json.dumps(evidence,indent=2,allow_nan=False)+"\n")
         return 0
     except (ValueError,OSError,KeyError,TypeError,AttributeError,ArithmeticError,subprocess.SubprocessError) as exc:

@@ -44,3 +44,16 @@ class RemoteResourcesTests(unittest.TestCase):
                     dict(remote,link_receipt_sha256={})):
             with self.assertRaises(ValueError):
                 rr.match_binding(bad,binding,"a"*32)
+
+    def test_revalidate_raw_summary_and_reject_mismatched_window(self):
+        import read_bench as rb
+        raw={"arrival_scheduler":rb.ARRIVAL_SCHEDULER,"scenario_start_ms":101000,
+             "valid":100,"invalid":0,"dropped":0,"iterations":100,"within_slo":90,
+             "latency_ms":{"count":100,"p(50)":1,"p(95)":2,"p(99)":3},
+             "failure_counts":dict.fromkeys(rb.FAILURE_KEYS,0),"private_post_checks":3}
+        trial=dict(rb.validate_summary(raw,10,10),measurement_window=self.window(),private_post_checks=3)
+        rr.validate_raw({"mode":"read"},trial,raw)
+        for bad in (dict(raw,scenario_start_ms=101001),dict(raw,private_post_checks=2),
+                    dict(raw,within_slo=89),dict(raw,latency_ms={"count":100,"p(50)":1,"p(95)":2,"p(99)":4})):
+            with self.assertRaises(ValueError):
+                rr.validate_raw({"mode":"read"},trial,bad)

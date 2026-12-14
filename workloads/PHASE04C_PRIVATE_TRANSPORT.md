@@ -26,7 +26,9 @@ python3 remote_resources.py capture --platform ruxbase --project PROJECT --origi
 When the SUT sampler prints ready, run the preceding generator command with --trial-id TRIAL_ID (and optionally the explicit mixed flags). 60 seconds of bounded whole-parent cgroup sampling, before/after VPS identity snapshots, no service control. The 5 CPU/6 GiB profile remains proposed. Transfer the raw receipt privately and align using separately observed clock offset (SUT minus generator) and conservative uncertainty bound, in milliseconds, covering the entire trial:
 
 ```sh
-python3 remote_resources.py reconcile --workload /private/remote-read/receipt.json --capture /private/sut-capture.json --clock-offset-ms OBSERVED_OFFSET --clock-uncertainty-ms OBSERVED_BOUND --confirm-clock-bound --out /private/aligned.json
+python3 remote_resources.py reconcile --workload /private/remote-read/receipt.json --capture /private/sut-capture.json --summary /private/remote-read/trial-1.json --clock-offset-ms OBSERVED_OFFSET --clock-uncertainty-ms OBSERVED_BOUND --confirm-clock-bound --out /private/aligned.json
 ```
 
 The bound must be 1–100 ms; no default or inferred clock equality. Only intervals certainly inside the nominal arrival window contribute, with the existing >=70% coverage gate. A supplied bound is not authenticated or independently measured by this tool; reviewer must inspect actual time-sync evidence. Output is REVIEW_REQUIRED, not ranked or continuous resource enforcement. No cross-host network I/O attribution; preserve NOT_MEASURED. Keep raw artifacts private. No competitive run; no change to 120-minute measurement deadline.
+
+Reconciliation independently revalidates the raw k6 summary against the recorded counters, latency, mutation evidence and exact scenario timestamp; hashes the raw summary, capture and workload receipt. This is consistency checking, not authenticated evidence provenance.
