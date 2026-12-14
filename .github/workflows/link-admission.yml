@@ -1,0 +1,67 @@
+name: Private link and generator tooling diagnostic
+on:
+  pull_request:
+    paths:
+      - 'link_admission.py'
+      - 'configs/link-admission.json'
+      - 'tests/test_link_admission.py'
+      - 'workloads/link-*'
+      - '.github/workflows/link-admission.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  loopback-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p test_link_admission.py -v
+      - name: Build disposable synthetic target
+        run: go build -trimpath -o "$RUNNER_TEMP/link-target" workloads/link-target.go
+      - name: Install checksum-verified k6
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --max-time 60 -o "$RUNNER_TEMP/k6.tar.gz" https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
+          echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
+      - name: Verify loopback mechanism only
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -c 'import secrets; print(secrets.token_hex(32))' > "$RUNNER_TEMP/link.key"
+          BENCH_LINK_KEY=$(cat "$RUNNER_TEMP/link.key") "$RUNNER_TEMP/link-target" --bind 127.0.0.1 --peer 127.0.0.1 --hosted > "$RUNNER_TEMP/link-target.private" &
+          target=$!
+          trap 'kill "$target" 2>/dev/null || true; wait "$target" 2>/dev/null || true; rm -f "$RUNNER_TEMP/link.key"' EXIT
+          for i in $(seq 1 50); do
+            if grep -q '^READY$' "$RUNNER_TEMP/link-target.private"; then break; fi
+            sleep 0.1
+          done
+          grep -q '^READY$' "$RUNNER_TEMP/link-target.private"
+          python3 link_admission.py probe --local 127.0.0.1 --peer 127.0.0.1 --key-file "$RUNNER_TEMP/link.key" --out "$RUNNER_TEMP/link-probe.json" --hosted --confirm-disposable
+          kill -TERM "$target"
+          wait "$target"
+          python3 - "$RUNNER_TEMP/link-target.private" "$RUNNER_TEMP/link-probe.json" "$RUNNER_TEMP/link-target.json" <<'PY'
+          import json,sys
+          lines=open(sys.argv[1]).read().splitlines()
+          assert lines[0]=="READY" and len(lines)==2
+          r=json.loads(lines[1])
+          p=json.load(open(sys.argv[2]))
+          assert p["status"]=="HOSTED_LOOPBACK_DIAGNOSTIC_PASS" and not p["ranked_ready"]
+          assert r["accepted"]==r["total"]==20+sum(s["measurement"]["valid"] for s in p["stages"])
+          assert r["denied"]==0 and not r["ranked_ready"]
+          with open(sys.argv[3],"x") as f: json.dump(r,f,indent=2)
+          PY
+      - name: Upload sanitized loopback evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: link-loopback-only
+          path: |
+            ${{ runner.temp }}/link-probe.json
+            ${{ runner.temp }}/link-target.json
+          if-no-files-found: error
+          retention-days: 14
