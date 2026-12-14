@@ -55,3 +55,20 @@ python3 campaign_trial.py reconcile --trial-dir /private/trial --capture /privat
 ```
 
 Mutating modes require --post-scan /private/native-export (all five canonical JSONL tables, independently collected after the trial); storage-lifecycle additionally requires --storage-witness /private/storage-export.json. Recompute raw k6 summary and exact plan hash or feature resource alignment; verify workload/journal/host/link/trial identity, then check full scan content and storage witness. Keep raw artifacts private. A content match is not authenticated provenance, restoration authorization, continuous envelope enforcement, or B08 acceptance. No live capture adapter, automatic stack activation, cross-platform runner or competitive rate schedule activated; E01–E06 remain HOLD. Existing 64-slot synthetic rehearsal remains unchanged. 120-minute competitive measurement cap unchanged.
+
+## Phase 04D.3 — sequential operator diagnostic handoffs
+
+On the admitted generator, with a clean checkout and a single campaign nonce used for refreshed host preflights, run:
+
+```sh
+python3 campaign_orchestrator.py init --session /private/diagnostic-session --nonce CAMPAIGN_NONCE --confirm-disposable
+python3 campaign_orchestrator.py reserve --session /private/diagnostic-session --confirm-disposable
+```
+
+The reservation prints one platform/mode/trial ID. Operator activates exactly that disposable stack, verifies independent fixture/restoration, starts SUT capture and runs campaign_trial.py with the exact reserved ID. Use fresh host/link evidence as needed, same campaign nonce and OS identities. Record with:
+
+```sh
+python3 campaign_orchestrator.py record --session /private/diagnostic-session --trial-dir /private/trial --capture /private/sut-capture.json --sut /private/sut.json --generator /private/generator.json --clock-offset-ms OBSERVED_OFFSET --clock-uncertainty-ms OBSERVED_BOUND --confirm-clock-bound --confirm-disposable
+```
+
+Mutations require --post-scan and storage additionally --storage-witness. No next reservation until raw reconciliation completes; failed evidence stops the session. Use abort on any failed or interrupted workload. One controller lock, same checkout and boot, monotonic wall-time consistency, same host fingerprints and canonical fixture, distinct trial/journal hashes. Reconciliation artifacts kept privately. This is a diagnostic-only operator-controlled sequence (one per eligible mode, 22 slots), not the 64-slot proposed competitive repetition schedule. 2310s reserved diagnostic work +1920s overhead =4230s (70.5 min), all elapsed handoff time counted after init, including any setup done then; abort on cap/overhead breach, no excluded budget reuse. Time checks occur at CLI handoffs, not a continuous cross-host watchdog; existing child deadlines apply. No automated activation or guarantee only one stack is active, no authorization to reuse mutated fixtures, no independent evidence authentication. B01 timed CRUD and B08 independent native capture remain open, actual competitive states NOT_RUN/NOT_EQUIVALENT. E01–E06 HOLD, 7200s competitive cap unchanged.
