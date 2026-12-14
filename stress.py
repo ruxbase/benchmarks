@@ -42,7 +42,11 @@ def inspect(path,platform,manifest,tenant,rate,child_state,exit_code,topology="n
     summary=path.parent/"trial-1.json"
     require(plan.is_file() and summary.is_file() and
             hashlib.sha256(plan.read_bytes()).hexdigest()==raw["plan_sha256"],"missing raw evidence")
+    if topology=="official_envoy_gateway":
+        expected=read_bench.gateway_read_plan(read_bench.extend_plan(read_bench.plan(platform,"http://127.0.0.1:18080",manifest,tenant,rate,SECONDS),"read"),manifest)
+        require(json.loads(plan.read_text())==expected,"gateway ladder plan mismatch")
     check=read_bench.validate_summary(json.loads(summary.read_text()),rate,SECONDS)
+    require(check.get("arrival_scheduler")==trial.get("arrival_scheduler"),"raw scheduler mismatch")
     require(check["counts"]==trial["counts"] and check["latency_ms"]==trial["latency_ms"] and
             check.get("failure_counts")==trial.get("failure_counts"),"raw summary mismatch")
     require(row["status"] in ("DIAGNOSTIC_PASS","FAIL"),"incomplete step")
@@ -109,9 +113,11 @@ def failure_evidence(folder,exc):
 
 
 def run(platform,origin,fixture,out,tenant=0,confirmed=False,*,stage_runner=None,topology="native_api"):
-    require(topology in ("native_api","direct_rest") and
+    require(topology in ("native_api","direct_rest","official_envoy_gateway") and
             (topology=="native_api" or (platform=="supabase" and stage_runner is not None)),
             "invalid ladder topology")
+    if topology=="official_envoy_gateway":
+        require(origin=="http://127.0.0.1:18080" and tenant==0,"invalid hosted gateway origin")
     require(confirmed and platform in read_bench.RANKED and type(tenant) is int and 0<=tenant<100,"disposable confirmation required")
     read_bench.target_origin(origin)
     fixture=Path(fixture).resolve(strict=True)

@@ -350,6 +350,34 @@ def timed(out,fixture,manifest,token,anon,evidence):
     evidence["status"]="DIAGNOSTIC_PASS"
 
 
+def gateway_ladder(out,fixture,manifest,token,anon,evidence):
+    import stress
+    import live_timed
+    profiles=dataset.load_profiles()
+    profiles=dict(profiles,dataset_rows=dict(profiles["dataset_rows"],small=POSTS))
+    deadline=time.monotonic()+stress.CAP
+    evidence.update(status="INCOMPLETE",ranked_ready=False,topology="official_envoy_gateway")
+    with patch.object(dataset,"load_profiles",return_value=profiles),patch.dict(os.environ,
+            {"BENCH_USER_TOKEN":token,"BENCH_SUPABASE_ANON_KEY":anon}):
+        require(dataset.verify(fixture)==manifest,"gateway ladder fixture mismatch")
+        def stage(rate,folder,stage_deadline):
+            require(stage_deadline-time.monotonic()>=45,"insufficient gateway stage budget")
+            rc=read_bench.run("supabase",ORIGIN,fixture,0,rate,stress.SECONDS,1,True,mode="read",
+                              output=folder,ci_gateway_read=True)
+            return ("COMPLETED" if rc==0 else "FAIL"),rc
+        ladder=stress.run("supabase",ORIGIN,fixture,out/"gateway-ladder",confirmed=True,stage_runner=stage,
+                          topology="official_envoy_gateway")
+        evidence["ladder"]=ladder
+        if ladder["status"] in ("DIAGNOSTIC_PASS","LIMIT_OBSERVED"):
+            evidence["status"]=ladder["status"]
+        else:
+            evidence["post_limit_verification"]={}
+            live_timed.verify_after_availability_failure(ladder,stage,out/"gateway-post-limit",
+                "supabase",manifest,"official_envoy_gateway",deadline,evidence["post_limit_verification"])
+            evidence["status"]="OBSERVED_AVAILABILITY_FAILURE"
+        require(time.monotonic()<=deadline,"gateway ladder accounting deadline exceeded")
+
+
 def run(source,out):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
@@ -535,6 +563,9 @@ def run(source,out):
             require(receipt.get("topology")=="official_envoy_gateway","Storage route evidence mismatch")
         storage_repeat.run("supabase",storage_round,result["gateway_storage"])
         result["gateway_storage_verified"]=True
+        stage="gateway bounded read stress ladder"
+        result["gateway_stress"]={}
+        gateway_ladder(out,out/"fixture",manifest,tokens[0],anon,result["gateway_stress"])
         stage="verify final canonical rows and service identities"
         require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"final row scan mismatch")
         result["runtime_after"]={}
