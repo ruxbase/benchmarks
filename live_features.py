@@ -437,6 +437,11 @@ def run(deployment,seed_dir,out,confirmed):
                 seed.require(first.get("status")=="RUNNING_BUILD_BOUND_REVIEW_REQUIRED","missing pre-workload build binding")
                 build_provenance.check_generation(first,result["local_build_provenance"])
                 result["local_build_provenance"]["pre_post_generation_match"]=True
+            import platform_envelope
+            if platform_envelope.enabled():
+                first=json.loads((Path(deployment)/"resource-before.json").read_text())
+                platform_envelope.check_continuity(first,result["runtime_observation"]["shared_envelope"])
+                result["shared_envelope_pre_post_match"]=True
         result["status"]="DIAGNOSTIC_PASS"
     except seed.SeedError as exc:
         result["failure_reason"]=str(exc)

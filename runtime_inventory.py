@@ -252,6 +252,9 @@ def observe_ci(platform,project,origin,model,out,evidence):
         evidence["registry_binding_status"]="EXTERNAL_IDENTITIES_VERIFIED_REVIEW_REQUIRED"
     # A locally built image can have RepoDigests; that is not a registry or
     # source-to-image attestation. Keep provenance unresolved explicitly.
+    import platform_envelope
+    if platform_envelope.enabled():
+        evidence["shared_envelope"]=platform_envelope.capture(platform,project)
     evidence["local_build_services"]=sorted(name for name,svc in model.items() if svc.get("build"))
     evidence["reference_identity_verified"]=True
     evidence["status"]="OBSERVED_REVIEW_REQUIRED"

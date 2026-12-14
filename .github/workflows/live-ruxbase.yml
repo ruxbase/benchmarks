@@ -1,6 +1,10 @@
 name: Live Ruxbase diagnostic
 on:
   workflow_call:
+    inputs:
+      shared_envelope:
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -10,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BENCH_VERIFY_REGISTRY: 'true'
+      BENCH_SHARED_ENVELOPE: ${{ inputs.shared_envelope && 'true' || 'false' }}
     timeout-minutes: 26
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -22,6 +27,9 @@ jobs:
           ref: 45184bc3ee5eb05ea30e58bac8374c1bd958febf
           path: ruxbase-source
           persist-credentials: false
+      - name: Create disposable shared resource envelope
+        if: inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh setup
       - name: Prepare and build fresh disposable stack
         run: |
           set -euo pipefail
@@ -47,6 +55,11 @@ jobs:
           exit 1
       - name: Bind running build before any benchmark workload
         run: python3 build_provenance.py pre-workload --deployment "$RUNNER_TEMP/rb-deployment"
+      - name: Verify shared envelope before workload
+        if: inputs.shared_envelope
+        run: |
+          project=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project"])' "$RUNNER_TEMP/rb-deployment/receipt.json")
+          python3 platform_envelope.py --platform ruxbase --project "$project" --out "$RUNNER_TEMP/rb-deployment/resource-before.json"
       - name: Install checksum-verified k6
         run: |
           set -euo pipefail
@@ -79,6 +92,16 @@ jobs:
             ${{ runner.temp }}/rb-deployment/running-build-before.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload actual shared envelope receipts
+        if: always() && inputs.shared_envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ruxbase-actual-envelope
+          path: |
+            ${{ runner.temp }}/rb-deployment/resource-before.json
+            ${{ runner.temp }}/live-features.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Stop disposable project
         if: always()
         run: |
@@ -99,3 +122,6 @@ jobs:
           path: ${{ runner.temp }}/phase02-ruxbase.json
           if-no-files-found: error
           retention-days: 14
+      - name: Remove disposable shared resource envelope
+        if: always() && inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh cleanup
