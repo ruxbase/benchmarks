@@ -87,10 +87,11 @@ def io_summary(rows):
 
 def summarize(samples,window,*,margin_ms=0):
     start,end=window["start_unix_ms"],window["end_unix_ms"]
-    need(window["kind"]=="k6_nominal_arrival_window" and type(start) is int and type(end) is int
-         and 10000<=end-start<=45000,"invalid nominal window")
+    feature=window["kind"]=="remote_feature_workflow_window"
+    need((feature or window["kind"]=="k6_nominal_arrival_window") and type(start) is int and type(end) is int
+         and (3000<=end-start<=90000 if feature else 10000<=end-start<=45000),"invalid measurement window")
     need(type(margin_ms) is int and 0<=margin_ms<=100,"invalid clock margin")
-    need(2<=len(samples)<=120,"invalid sample count")
+    need(2<=len(samples)<=(160 if feature else 120),"invalid sample count")
     chosen=[]
     for row in samples:
         need(sample_shape(row),"invalid cgroup sample")

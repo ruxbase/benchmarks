@@ -142,7 +142,7 @@ def actor_checks(platform,admission,manifest,actors):
 
 
 def realtime(platform,admission,manifest,actors,evidence):
-    need(platform in ("ruxbase","trailbase") and admission.allow_mutations is True,
+    need(platform in ("ruxbase","trailbase","supabase") and admission.allow_mutations is True,
          "remote SSE requires supported platform and explicit mutation opt-in")
     evidence.update(status="INCOMPLETE",fixture_reuse="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED")
     rows=actor_checks(platform,admission,manifest,actors)
@@ -160,7 +160,7 @@ def realtime(platform,admission,manifest,actors,evidence):
                                                manifest,remote_admission=admission))
         evidence["anonymous_subscription_contract"]="NOT_TESTED"
         evidence["subscriber_identity"]="two connections of same tenant A user, one tenant B user"
-    else:
+    elif platform=="trailbase":
         import trailbase_realtime
         trailbase_realtime.run(admission.args.port,send,rows,actors["owner"],actors["peer"],actors["foreign"],
                                evidence,remote_admission=admission)
@@ -168,10 +168,34 @@ def realtime(platform,admission,manifest,actors,evidence):
              and evidence["cleanup_failures"]==[],"incomplete native SSE evidence")
         evidence["anonymous_subscription_contract"]="subscription_denied"
         evidence["subscriber_identity"]="three distinct ordinary users"
+    else:
+        admission.validate(admission.origin)
+        env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","SYSTEMROOT","TMPDIR")}
+        payload={"rows":rows,"tokens":[actors["owner"],actors["peer"],actors["foreign"]],"anon":actors["anon"],
+                 "topology":"private_official_envoy_gateway","remote_origin":admission.origin}
+        proc=subprocess.run(["node",str(Path(__file__).resolve().parent/"workloads/supabase-realtime.mjs")],
+                            input=json.dumps(payload),text=True,capture_output=True,timeout=55,check=False,env=env)
+        need(len(proc.stdout)<65536,"oversized WebSocket receipt")
+        raw=json.loads(proc.stdout)
+        # Keep only the existing sanitized contract, never raw subprocess output.
+        fields=("status","topology","acknowledged_mutations","expected_pairs","received_pairs","missing","duplicates",
+                "unexpected","restored_posts","frames_by_subscriber","ready_subscribers","ready_anonymous_observer",
+                "restore_expected_pairs","restore_received_frames","restore_received_pairs","closed_subscribers",
+                "stream_failures","request_start_to_receive_ms")
+        evidence.update({k:raw[k] for k in fields if k in raw and k!="status"})
+        need(proc.returncode==0 and raw.get("status")=="DIAGNOSTIC_PASS"
+             and raw.get("topology")=="private_official_envoy_gateway"
+             and raw.get("stream_failures")==[],"remote WebSocket incomplete")
+        for key,want in (("ready_subscribers",3),("ready_anonymous_observer",1),
+                         ("restore_expected_pairs",3),("restore_received_frames",3),
+                         ("restore_received_pairs",3),("closed_subscribers",4)):
+            need(type(raw.get(key)) is int and raw[key]==want,"remote WebSocket restore/close mismatch")
+        evidence["anonymous_subscription_contract"]="subscribed_observer"
+        evidence["subscriber_identity"]="three distinct ordinary users"
     for k,want in (("acknowledged_mutations",4),("expected_pairs",6),("received_pairs",6),
                    ("missing",0),("duplicates",0),("unexpected",0),("restored_posts",2)):
         need(type(evidence.get(k)) is int and evidence[k]==want,"SSE round accounting mismatch")
-    need(evidence["frames_by_subscriber"]=={"A1":2,"A2":2,"B1":2},"SSE subscriber mismatch")
+    need(evidence["frames_by_subscriber"]==({"A1":2,"A2":2,"B1":2,"anon":0} if platform=="supabase" else {"A1":2,"A2":2,"B1":2}),"subscriber mismatch")
     evidence["status"]="INCOMPLETE"
     actor_checks(platform,admission,manifest,actors)
     evidence.update(status="DIAGNOSTIC_PASS",round_count=1,producer="ordinary_owner",reconnect_replay_contract="NOT_TESTED",
@@ -234,6 +258,7 @@ def storage_download(platform,admission,manifest,actors,item,evidence):
     status,raw,_,_=get(actors["owner"])
     need(status==200 and raw==DATA,"post-probe protected bytes mismatch")
     actor_checks(platform,admission,manifest,actors)
+    return get
 
 
 def run(args,evidence):
@@ -247,6 +272,7 @@ def run(args,evidence):
     secret=private_json(args.credentials)
     evidence.update(platform=args.platform,mode=args.mode,fixture=manifest,remote_transport=binding)
     start=time.monotonic()
+    wall_start=time.time_ns()//1000000
     try:
         if args.mode=="auth":
             need(set(secret)==({"users","anon"} if args.platform=="supabase" else
@@ -264,18 +290,31 @@ def run(args,evidence):
             need(evidence["auth"]["status"]=="DIAGNOSTIC_PASS" and evidence["auth"]["passed"]==8,"auth incomplete")
         else:
             if args.mode=="realtime":
-                need(args.platform in ("ruxbase","trailbase") and args.allow_mutations,"unsupported remote SSE scope")
+                need(args.platform in ("ruxbase","trailbase","supabase") and args.allow_mutations,"unsupported remote Realtime scope")
                 evidence["fixture_reuse"]="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED"
                 evidence["realtime"]={}
                 realtime(args.platform,admission,manifest,actors_for(args.platform,secret,args.mode),evidence["realtime"])
+            elif args.mode=="storage-lifecycle":
+                import remote_storage
+                need(args.allow_mutations and not args.storage_object,"explicit lifecycle mutation opt-in required")
+                evidence["fixture_reuse"]="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED"
+                evidence["storage"]={}
+                remote_storage.run(args.platform,admission,manifest,actors_for(args.platform,secret,args.mode),evidence["storage"])
+                need(evidence["storage"]["status"]=="API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED","storage API incomplete")
             else:
                 need(args.mode=="storage-download" and args.storage_object,"preprovisioned object required")
                 evidence["storage"]={}
                 storage_download(args.platform,admission,manifest,actors_for(args.platform,secret,args.mode),
                                  json.loads(args.storage_object),evidence["storage"])
+        evidence["feature_window"]={"kind":"remote_feature_workflow_window","start_unix_ms":wall_start,
+                                    "end_unix_ms":time.time_ns()//1000000}
+        evidence["feature_monotonic_elapsed_ms"]=round((time.monotonic()-start)*1000)
+        need(abs(evidence["feature_window"]["end_unix_ms"]-wall_start-evidence["feature_monotonic_elapsed_ms"])<=250,
+             "generator wall clock discontinuity")
         need(admission.validate(admission.origin)==binding,"remote admission changed")
-        need(time.monotonic()-start<=(90 if args.mode=="auth" else 60),"remote feature deadline exceeded")
-        evidence["status"]="DIAGNOSTIC_PASS"
+        evidence["private_route_rechecked"]=True
+        need(time.monotonic()-start<=(90 if args.mode in ("auth","storage-lifecycle") else 60),"remote feature deadline exceeded")
+        evidence["status"]="API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED" if args.mode=="storage-lifecycle" else "DIAGNOSTIC_PASS"
     finally:
         evidence["elapsed_seconds"]=time.monotonic()-start
 
@@ -287,7 +326,7 @@ def main():
         p.add_argument("--"+name,required=True)
     p.add_argument("--port",type=int,required=True)
     p.add_argument("--platform",choices=read_bench.RANKED,required=True)
-    p.add_argument("--mode",choices=("auth","realtime","storage-download"),required=True)
+    p.add_argument("--mode",choices=("auth","realtime","storage-download","storage-lifecycle"),required=True)
     p.add_argument("--storage-object")
     p.add_argument("--allow-mutations",action="store_true")
     p.add_argument("--confirm-disposable",action="store_true")

@@ -35,10 +35,22 @@ export function reconcileRestoration(events,boundary,expected,starts,restoreExpe
   return reconcile(events.slice(boundary),restoreExpected,restoreStarts);
 }
 
-// A fixed diagnostic transport selector, never a caller-supplied remote origin.
-export function transport(topology,anon){
+// Explicit private literal only; Python launcher verifies live host/link admission.
+export function transport(topology,anon,remoteOrigin){
   check(typeof anon==='string'&&anon.length>0&&anon.length<=8192&&!/[\r\n]/.test(anon),'invalid anonymous key');
-  check(topology===undefined||topology==='official_envoy_gateway','unsupported topology');
+  if(topology==='private_official_envoy_gateway'){
+    check(typeof remoteOrigin==='string','private origin required');
+    const m=/^http:\/\/([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{4,5})$/.exec(remoteOrigin);
+    check(m!==null,'invalid private origin');
+    const octets=m[1].split('.').map(Number),port=Number(m[2]);
+    check(octets.every(x=>Number.isInteger(x)&&x>=0&&x<=255)&&octets.join('.')===m[1]
+       &&String(port)===m[2]&&port>=1024&&port<=65535,'invalid private address or port');
+    const [a,b]=octets;
+    check(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168),'RFC1918 required');
+    return {websocket:remoteOrigin.replace('http:','ws:')+'/realtime/v1/websocket?vsn=1.0.0&apikey='+encodeURIComponent(anon),
+      rest:remoteOrigin+'/rest/v1/bench_posts',headers:token=>({Authorization:'Bearer '+token,apikey:anon})};
+  }
+  check(remoteOrigin===undefined&&(topology===undefined||topology==='official_envoy_gateway'),'unsupported topology');
   const gateway=topology==='official_envoy_gateway';
   const websocket=(gateway?'ws://127.0.0.1:18080/realtime/v1/websocket':'ws://realtime-dev.localhost:18401/socket/websocket')+'?vsn=1.0.0&apikey='+encodeURIComponent(anon);
   return {websocket,rest:gateway?'http://127.0.0.1:18080/rest/v1/bench_posts':'http://127.0.0.1:18300/bench_posts',
@@ -93,7 +105,7 @@ class Subscriber {
 async function run(input,evidence) {
   check(Array.isArray(input.rows)&&input.rows.length===2&&input.rows[0].tenant_id!==input.rows[1].tenant_id,'invalid fixture');
   check(Array.isArray(input.tokens)&&input.tokens.length===3&&input.tokens.every(t=>typeof t==='string'&&t.length>0)&&typeof input.anon==='string','invalid credentials');
-  const route=transport(input.topology,input.anon);
+  const route=transport(input.topology,input.anon,input.remote_origin);
   evidence.topology=input.topology===undefined?'direct_backend':input.topology;
   const rows=input.rows,tokens=[input.tokens[0],input.tokens[2]],events=[],expected=new Map(),starts=new Map(),subs=[],changed=new Set();
   let timer, boundary=null;

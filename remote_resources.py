@@ -16,6 +16,7 @@ import read_bench
 import vps_envelope as v
 
 CAPTURE_SECONDS=60
+FEATURE_CAPTURE_SECONDS=120
 MAX_BYTES=2*1024*1024
 
 
@@ -54,13 +55,15 @@ def capture(args,evidence):
     need(re.fullmatch(r"[a-f0-9]{32}",args.trial_id),"invalid trial id")
     args.phase="before"
     before=v.capture(args)
+    duration=FEATURE_CAPTURE_SECONDS if getattr(args,"feature_window",False) else CAPTURE_SECONDS
     evidence.update(before=before,trial_id=args.trial_id,platform=args.platform,
-                    capture_seconds=CAPTURE_SECONDS)
+                    capture_seconds=duration)
     sampler=a.Sampler(before["snapshot"])
+    if duration==FEATURE_CAPTURE_SECONDS: sampler.sample_cap=160
     try:
         sampler.start()
         print("SUT sampler ready; run the single generator trial now.",flush=True)
-        deadline=time.monotonic()+CAPTURE_SECONDS
+        deadline=time.monotonic()+duration
         while time.monotonic()<deadline:
             need(sampler.error is None,"sampling failed")
             time.sleep(min(0.25,max(0,deadline-time.monotonic())))
@@ -134,6 +137,68 @@ def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
                 competitive_admission="NOT_ESTABLISHED",independent_review="REQUIRED")
 
 
+def feature_window(workload,cap):
+    window=workload["feature_window"]
+    start,end=window["start_unix_ms"],window["end_unix_ms"]
+    mono=workload["feature_monotonic_elapsed_ms"]
+    need(window["kind"]=="remote_feature_workflow_window" and type(start) is int and type(end) is int
+         and type(mono) is int and 3000<=end-start<=cap*1000 and 0<mono<=cap*1000
+         and abs(end-start-mono)<=250,"invalid feature workflow timing")
+    return window
+
+
+def reconcile_feature(workload,capture,offset_ms,uncertainty_ms):
+    need(workload["kind"]=="PRIVATE_REMOTE_FEATURE_DIAGNOSTIC" and workload["ranked_ready"] is False
+         and workload["private_route_rechecked"] is True and workload["platform"]==capture["platform"],
+         "invalid feature receipt")
+    mode=workload["mode"]
+    need(mode in ("auth","realtime","storage-download","storage-lifecycle"),"unsupported feature mode")
+    need(workload["status"]==("API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED" if mode=="storage-lifecycle" else "DIAGNOSTIC_PASS"),
+         "feature not complete")
+    fixture_admission.scope(workload["fixture"])
+    if mode=="auth":
+        row=workload["auth"]
+        need(row["status"]=="DIAGNOSTIC_PASS" and row["passed"]==8 and row["failed"]==row["not_run"]==0
+             and len(row["attempts"])==8 and all(x["status"]=="DIAGNOSTIC_PASS" and x["cross_tenant_denied"] is True
+             and x["anonymous_denied"] is True and bool(x["session_cleanup"]) for x in row["attempts"]),
+             "auth evidence incomplete")
+    elif mode=="realtime":
+        row=workload["realtime"]
+        need(row["status"]=="DIAGNOSTIC_PASS" and (row["acknowledged_mutations"],row["expected_pairs"],
+             row["received_pairs"],row["restored_posts"],row["missing"],row["duplicates"],row["unexpected"])==(4,6,6,2,0,0,0),
+             "Realtime evidence incomplete")
+        if workload["platform"]=="supabase":
+            need(row["restore_received_pairs"]==row["restore_expected_pairs"]==3 and row["closed_subscribers"]==4
+                 and row["stream_failures"]==[],"WebSocket cleanup incomplete")
+    else:
+        import storage_repeat
+        row=workload["storage"]
+        need(row["download_verified"] is True and row["file_bytes"]==len(storage_repeat.DATA)
+             and row["file_sha256"]==storage_repeat.DIGEST and row["denied_downloads"]==2,"storage evidence incomplete")
+        if mode=="storage-lifecycle":
+            need(row["status"]=="API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED" and row["uploaded"]==row["deleted"]==1
+                 and row["independent_sut_verification"]=="REQUIRED","storage API lifecycle incomplete")
+    window=feature_window(workload,90 if mode in ("auth","storage-lifecycle") else 60)
+    need(capture["kind"]=="REMOTE_SUT_CAPTURE" and capture["status"]=="CAPTURED_REVIEW_REQUIRED"
+         and capture["ranked_ready"] is False and capture["capture_seconds"]==FEATURE_CAPTURE_SECONDS
+         and capture["error_class"] is None,"incomplete feature capture")
+    before,after=capture["before"],capture["after"]
+    v.compare(before,after)
+    need(before["platform"]==capture["platform"],"snapshot platform mismatch")
+    match_binding(workload["remote_transport"],before["session"],capture["trial_id"])
+    samples=capture["samples"]
+    need(85<=len(samples)<=140 and 115000<=samples[-1]["wall_ms"]-samples[0]["wall_ms"]<=125000
+         and before["observed_unix"]*1000<=samples[0]["wall_ms"]
+         and samples[-1]["wall_ms"]<(after["observed_unix"]+1)*1000,"feature capture window not bracketed")
+    result=align(samples,window,offset_ms,uncertainty_ms)
+    return dict(result,kind="REMOTE_FEATURE_SUT_ALIGNMENT",status="REVIEW_REQUIRED",
+                platform=workload["platform"],trial_id=capture["trial_id"],mode=mode,
+                service_count=before["snapshot"]["service_count"],profile=v.budget(),
+                independent_review="REQUIRED",competitive_admission="NOT_ESTABLISHED",
+                measurement_scope="whole feature workflow including authorization and cleanup",
+                evidence_provenance="OPERATOR_SUPPLIED_NOT_ATTESTED")
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="mode",required=True)
@@ -146,9 +211,15 @@ def main():
     c.add_argument("--pid",type=int)
     c.add_argument("--port",type=int)
     c.add_argument("--confirm-disposable",action="store_true")
+    c.add_argument("--feature-window",action="store_true")
     j=sub.add_parser("reconcile")
     for name in ("workload","capture","summary","out"):
         j.add_argument("--"+name,required=True)
+    j.add_argument("--clock-offset-ms",required=True,type=int)
+    j.add_argument("--clock-uncertainty-ms",required=True,type=int)
+    j.add_argument("--confirm-clock-bound",action="store_true")
+    j=sub.add_parser("reconcile-feature")
+    for name in ("workload","capture","out"): j.add_argument("--"+name,required=True)
     j.add_argument("--clock-offset-ms",required=True,type=int)
     j.add_argument("--clock-uncertainty-ms",required=True,type=int)
     j.add_argument("--confirm-clock-bound",action="store_true")
@@ -163,9 +234,13 @@ def main():
             need(args.confirm_clock_bound,"independently observed clock bound required")
             workload,wh=read(args.workload)
             raw,rh=read(args.capture)
-            summary,sh=read(args.summary)
-            evidence=reconcile(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms,summary)
-            evidence.update(workload_sha256=wh,capture_sha256=rh,summary_sha256=sh)
+            if args.mode=="reconcile-feature":
+                evidence=reconcile_feature(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms)
+                evidence.update(workload_sha256=wh,capture_sha256=rh)
+            else:
+                summary,sh=read(args.summary)
+                evidence=reconcile(workload,raw,args.clock_offset_ms,args.clock_uncertainty_ms,summary)
+                evidence.update(workload_sha256=wh,capture_sha256=rh,summary_sha256=sh)
         v.private_write(args.out,json.dumps(evidence,indent=2,allow_nan=False)+"\n")
         return 0
     except (ValueError,OSError,KeyError,TypeError,AttributeError,ArithmeticError,subprocess.SubprocessError) as exc:
