@@ -187,8 +187,9 @@ def same_row(actual, expected):
                                             for k, v in expected.items())
 
 
-def verify_table(client, table, manifest, token):
+def verify_table(client, table, manifest, token, *, evidence=None):
     iterator = iter(expected_rows(table, manifest))
+    hasher = hashlib.sha256()
     count = 0
     page = 1
     expected_count = manifest["tables"][table]["rows"]
@@ -201,12 +202,18 @@ def verify_table(client, table, manifest, token):
         for item in items:
             expected = next(iterator, None)
             require(expected is not None and same_row(item, expected), f"{table}: persisted row mismatch")
+            if evidence is not None:
+                hasher.update(dataset.encoded({k:item[k] for k in expected}))
             count += 1
         if count >= expected_count:
             break
         require(len(items) == PAGE, f"{table}: truncated list")
         page += 1
     require(next(iterator, None) is None and count == expected_count, f"{table}: missing rows")
+    if evidence is not None:
+        digest={"rows":count,"sha256":hasher.hexdigest()}
+        require(digest==manifest["tables"][table],f"{table}: persisted digest mismatch")
+        evidence[table]=digest
     return count
 
 
@@ -254,7 +261,11 @@ def probe(client, manifest, passwords, admin):
             "own_update_persisted_and_restored": 1}
 
 
-def seed(client, manifest, admin_email, admin_password, out):
+def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only=False):
+    if medium_seed_only:
+        import live_fixture_scan,fixture_admission
+        live_fixture_scan.guard_medium(os.environ.get('BENCH_SHARED_ENVELOPE')=='true')
+        fixture_admission.scope(manifest)
     admin = auth(client, "_superusers", admin_email, admin_password)
     # Never delete or replace existing collections, or modify server settings.
     for name in NAMES.values():
@@ -273,6 +284,8 @@ def seed(client, manifest, admin_email, admin_password, out):
     receipt = {"status": "INCOMPLETE", "platform": "ruxbase", "kind": "DIAGNOSTIC_ONLY",
                "ranked_ready": False, "strict_rls_verified": False,
                "verified_rows": {}, "probes": {}, "fixture": manifest}
+    if medium_seed_only:
+        receipt.update(kind="RUXBASE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={})
     def save():
         (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     save()
@@ -301,9 +314,15 @@ def seed(client, manifest, admin_email, admin_password, out):
                 if len(pending) == BATCH:
                     flush()
             flush()
-            receipt["verified_rows"][table] = verify_table(client, table, manifest, admin)
+            receipt["verified_rows"][table] = verify_table(client, table, manifest, admin,
+                evidence=receipt.get("persisted_before"))
             save()
         receipt["probes"] = probe(client, manifest, passwords, admin)
+        if medium_seed_only:
+            for table in dataset.TABLES:
+                verify_table(client,table,manifest,admin,evidence=receipt["persisted_after"])
+            require(receipt["persisted_before"]==receipt["persisted_after"]==manifest["tables"],"medium fixture digest mismatch")
+            receipt["native_fixture_content_verified"]=True
         receipt["status"] = "DIAGNOSTIC_PASS"
     finally:
         receipt["http_calls"] = client.calls

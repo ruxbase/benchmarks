@@ -5,6 +5,9 @@ on:
       shared_envelope:
         type: boolean
         default: false
+      medium_seed_only:
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -61,6 +64,7 @@ jobs:
           project=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project"])' "$RUNNER_TEMP/rb-deployment/receipt.json")
           python3 platform_envelope.py --platform ruxbase --project "$project" --out "$RUNNER_TEMP/rb-deployment/resource-before.json"
       - name: Install checksum-verified k6
+        if: '!inputs.medium_seed_only'
         run: |
           set -euo pipefail
           curl --fail --location --silent --show-error --max-time 60 -o "$RUNNER_TEMP/k6.tar.gz" https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
@@ -70,8 +74,9 @@ jobs:
       - name: Real API seed and authorization probes (CI-only 8700 rows)
         run: |
           set -euo pipefail
-          timeout 750s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable
+          timeout 750s python3 tests/live_ruxbase_seed.py --deployment "$RUNNER_TEMP/rb-deployment" --out "$RUNNER_TEMP/rb-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
       - name: Live CRUD, protected storage and SSE diagnostics
+        if: '!inputs.medium_seed_only'
         run: |
           set -euo pipefail
           timeout 510s python3 live_features.py --deployment "$RUNNER_TEMP/rb-deployment" --seed "$RUNNER_TEMP/rb-live/seed" --out "$RUNNER_TEMP/live-features.json" --confirm-disposable
@@ -110,16 +115,24 @@ jobs:
             timeout 30s docker compose --env-file .env -f compose.json down
           fi
       - name: Capture allowlisted phase 02 evidence
-        if: always()
+        if: always() && !inputs.medium_seed_only
         env:
           PRIOR_JOB_STATUS: ${{ job.status }}
         run: python3 phase02.py capture --platform ruxbase --input seed="$RUNNER_TEMP/rb-live/seed/receipt.json" --input auth="$RUNNER_TEMP/rb-live/auth.json" --input timed="$RUNNER_TEMP/rb-live/timed/live-timed.json" --input mixed="$RUNNER_TEMP/rb-live/mixed/mixed.json" --input features="$RUNNER_TEMP/live-features.json" --out "$RUNNER_TEMP/phase02-ruxbase.json"
       - name: Upload phase 02 evidence only
-        if: always()
+        if: always() && !inputs.medium_seed_only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: phase02-ruxbase
           path: ${{ runner.temp }}/phase02-ruxbase.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload medium native seed receipt
+        if: always() && inputs.medium_seed_only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ruxbase-medium-native-seed
+          path: ${{ runner.temp }}/rb-live/seed/receipt.json
           if-no-files-found: error
           retention-days: 14
       - name: Upload aligned native resource evidence only

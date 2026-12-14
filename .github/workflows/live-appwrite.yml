@@ -5,6 +5,9 @@ on:
       shared_envelope:
         type: boolean
         default: false
+      medium_seed_only:
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -24,6 +27,7 @@ jobs:
         if: inputs.shared_envelope
         run: bash scripts/hosted-envelope.sh setup
       - name: Install checksum-verified k6
+        if: '!inputs.medium_seed_only'
         run: |
           set -euo pipefail
           curl --fail --location --silent --show-error --max-time 60 -o "$RUNNER_TEMP/k6.tar.gz" https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
@@ -31,7 +35,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
       - name: Official installer and bounded native API validation
-        run: timeout 1250s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable
+        run: timeout 1250s python3 tests/live_appwrite_official.py --out "$RUNNER_TEMP/appwrite-live" --confirm-disposable ${{ inputs.medium_seed_only && '--medium-seed-only' || '' }}
       - name: Print sanitized receipt
         if: always()
         run: |
@@ -45,16 +49,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Capture allowlisted phase 02 evidence
-        if: always()
+        if: always() && !inputs.medium_seed_only
         env:
           PRIOR_JOB_STATUS: ${{ job.status }}
         run: python3 phase02.py capture --platform appwrite --input live="$RUNNER_TEMP/appwrite-live/receipt.json" --out "$RUNNER_TEMP/phase02-appwrite.json"
       - name: Upload phase 02 evidence only
-        if: always()
+        if: always() && !inputs.medium_seed_only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: phase02-appwrite
           path: ${{ runner.temp }}/phase02-appwrite.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload medium native seed receipt
+        if: always() && inputs.medium_seed_only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrite-medium-native-seed
+          path: ${{ runner.temp }}/appwrite-live/receipt.json
           if-no-files-found: error
           retention-days: 14
       - name: Upload aligned native resource evidence only

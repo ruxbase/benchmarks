@@ -1,5 +1,6 @@
 """Short live-stack diagnostic on a fresh receipt-bound Docker deployment only."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,10 +19,14 @@ def main():
     p.add_argument("--deployment",required=True)
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--medium-seed-only",action="store_true")
     a=p.parse_args()
     seed.require(a.confirm_disposable,"disposable confirmation required")
     port=seed.deployment_origin(a.deployment)
-    client=seed.Client(port,300)
+    if a.medium_seed_only:
+        import live_fixture_scan,platform_envelope
+        live_fixture_scan.guard_medium(platform_envelope.enabled())
+    client=seed.Client(port,720 if a.medium_seed_only else 300)
     email=os.environ["BENCH_ADMIN_EMAIL"]
     password=os.environ["BENCH_ADMIN_PASSWORD"]
     admin=seed.auth(client,"_superusers",email,password)
@@ -30,11 +35,23 @@ def main():
     out=Path(a.out)
     out.mkdir(mode=0o700,exist_ok=False)
     # Shared CI-only 4000-post dataset for distinct ordinary mixed updates.
-    with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
-        dataset.generate(out/"fixture","small",42)
+    with (nullcontext() if a.medium_seed_only else patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}})):
+        dataset.generate(out/"fixture","medium" if a.medium_seed_only else "small",42)
         manifest=dataset.verify(out/"fixture")
-        result=seed.seed(client,manifest,email,password,out/"seed")
+        result=seed.seed(client,manifest,email,password,out/"seed",medium_seed_only=a.medium_seed_only)
     seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==manifest["total_rows"],"live seed validation failed")
+    if a.medium_seed_only:
+        import build_provenance as b
+        deployment=Path(a.deployment)
+        before=json.loads((deployment/"running-build-before.json").read_text())
+        cid=b.cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
+        image=b.cmd(["docker","inspect","--format","{{.Image}}",cid])
+        after=b.running(deployment,{"inventory":{"services":{"app":{"container_id":cid,"image_id":image}}}})
+        b.check_generation(before,after)
+        result["runtime_generation_verified"]=True
+        (out/"seed/receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+        print(json.dumps(result,indent=2))
+        return 0
     import platform_envelope
     if platform_envelope.enabled():
         import aligned_native
