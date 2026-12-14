@@ -105,7 +105,7 @@ class BuildProvenanceTests(unittest.TestCase):
                 self.assertEqual(p.api("releases/tags/v0.37.5"),{"id":1})
                 self.assertEqual(conn.request.call_args.kwargs["headers"]["Authorization"],"Bearer "+token)
         for token in ("","abc\r\nX-Injected: true","token with spaces","x"*16385,"abc\x00def"):
-            with patch.dict(os.environ,{"BENCH_RELEASE_READ_TOKEN":token},clear=True),patch.object(p.http.client,"HTTPSConnection") as ctor:
+            with patch.object(p.os.environ,"get",return_value=token),patch.object(p.http.client,"HTTPSConnection") as ctor:
                 with self.assertRaises(ValueError):
                     p.api("releases/tags/v0.37.5")
                 ctor.assert_not_called()
