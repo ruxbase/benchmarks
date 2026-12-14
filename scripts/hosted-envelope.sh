@@ -19,6 +19,9 @@ case "${1:-}" in
   cleanup)
     if test -f "$marker"; then
       test -z "$(docker ps -aq)"
+      if test "$(systemctl show rbbenchbudget-trailbase.service -p LoadState --value)" != not-found; then
+        sudo systemctl stop rbbenchbudget-trailbase.service
+      fi
       sudo systemctl stop rbbenchbudget.slice
       sudo rm -f "$unit"
       sudo systemctl daemon-reload

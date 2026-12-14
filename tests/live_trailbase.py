@@ -23,6 +23,8 @@ import crud_records
 import auth_load
 import live_mixed
 import native_runtime
+import native_envelope
+import platform_envelope
 
 PORT=18400
 
@@ -65,10 +67,12 @@ def run(binary,out,archive):
     result={"kind":"LIVE_TRAILBASE_DIAGNOSTIC","status":"INCOMPLETE","ranked_ready":False,"release":"v0.37.5"}
     stage="initialize"
     server=None
+    shared=False
     migration=None
     storage_migration=None
     log_handle=None
     try:
+        shared=platform_envelope.enabled()
         # Same CI-only canonical 4000-post fixture as Ruxbase and Supabase.
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}}):
             manifest=dataset.generate(out/"fixture")
@@ -137,8 +141,9 @@ def run(binary,out,archive):
         entries.append(crud_records.trailbase_config())
         (depot/"config.textproto").write_text(config+"record_apis: ["+",\n".join(entries)+"]\n")
         log_handle=fixtures.private_file(out/"server.private.log")
-        server=subprocess.Popen([str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)],
-                                stdout=log_handle,stderr=log_handle)
+        args=[str(binary),"--depot",str(depot),"run","--address","127.0.0.1:"+str(PORT)]
+        server=(native_envelope.HostedServer(args,log_handle) if shared else
+                subprocess.Popen(args,stdout=log_handle,stderr=log_handle))
         for _ in range(40):
             require(server.poll() is None,"TrailBase process exited during startup")
             try:
@@ -156,6 +161,9 @@ def run(binary,out,archive):
         native_runtime.capture(server.pid,binary,archive,PORT,result["native_runtime"],confirmed=True)
         require(result["native_runtime"]["status"]=="REVIEW_REQUIRED" and result["native_runtime"].get("archive_binary_match") is True
                 and result["native_runtime"].get("stable_snapshot") is True,"native runtime identity incomplete")
+        if shared:
+            stage="native shared envelope before workload"
+            result["shared_envelope_before"]=native_envelope.capture(server.pid,result["native_runtime"])
         stage="ordinary-user login and access probes"
         tokens=[]
         for i in (0,2):
@@ -321,6 +329,13 @@ def run(binary,out,archive):
             result["independently_restored_rows"]=counts
         finally:
             db.close()
+        if shared:
+            stage="native shared envelope after workload"
+            result["native_runtime_after"]={}
+            native_runtime.capture(server.pid,binary,archive,PORT,result["native_runtime_after"],confirmed=True)
+            result["shared_envelope_after"]=native_envelope.capture(server.pid,result["native_runtime_after"])
+            platform_envelope.check_continuity(result["shared_envelope_before"],result["shared_envelope_after"])
+            result["shared_envelope_pre_post_match"]=True
         result.update(private_auth_map_denied=True,status="DIAGNOSTIC_PASS",ordinary_logins=2,positive_reads=positive,
                       foreign_reads_denied=negative,anonymous_reads_denied=1,ordered_queries=queries)
     except (ValueError,OSError,EOFError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError,http.client.HTTPException) as e:
@@ -330,7 +345,13 @@ def run(binary,out,archive):
             "native password login failed","TrailBase process exited during startup","foreign read not denied",
             "anonymous read not denied","TrailBase API not ready","invalid record","private auth map API must be absent (HTTP 405)",*trailbase_realtime.REASONS) else type(e).__name__
     finally:
-        if server is not None and server.poll() is None:
+        if server is not None and shared:
+            try:
+                server.stop()
+                result["shared_envelope_cleanup"]="PASS"
+            except (ValueError,OSError,subprocess.SubprocessError):
+                result.update(status="INCOMPLETE",shared_envelope_cleanup="FAIL")
+        elif server is not None and server.poll() is None:
             server.terminate()
             try: server.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -348,7 +369,7 @@ def run(binary,out,archive):
                             "runtime":("panic","failed to initialize","permission denied","unsupported"),
                             "schema":("primary key","strict","column","table","schema")}
                 result["startup_diagnostic_categories"]=[k for k,words in categories.items() if any(w in log for w in words)]
-                result["startup_exit_code"]=server.returncode
+                result["startup_exit_code"]=server.returncode if server is not None else None
                 # Fixed allowlist: never emit arbitrary raw log content.
                 result["startup_matched_terms"]=sorted({w for words in categories.values() for w in words if w in log})
         for private_migration in (migration,storage_migration):

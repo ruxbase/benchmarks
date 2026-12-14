@@ -1,6 +1,10 @@
 name: Live TrailBase diagnostic
 on:
   workflow_call:
+    inputs:
+      shared_envelope:
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -8,11 +12,16 @@ permissions:
 jobs:
   live-trailbase:
     runs-on: ubuntu-latest
+    env:
+      BENCH_SHARED_ENVELOPE: ${{ inputs.shared_envelope && 'true' || 'false' }}
     timeout-minutes: 16
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Create disposable shared resource envelope
+        if: inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh setup
       - name: Verify official release asset metadata and tag
         run: python3 build_provenance.py release --out "$RUNNER_TEMP/trailbase-release.json"
       - name: Fetch checksum-pinned official TrailBase binary
@@ -53,3 +62,14 @@ jobs:
           path: ${{ runner.temp }}/phase02-trailbase.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload actual native envelope receipt
+        if: always() && inputs.shared_envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: trailbase-actual-envelope
+          path: ${{ runner.temp }}/trailbase-live/receipt.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove disposable shared resource envelope
+        if: always() && inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh cleanup
