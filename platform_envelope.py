@@ -107,6 +107,11 @@ def overlay(model,platform):
 
 def capture(platform,project):
     require(enabled(),"explicit hosted envelope required")
+    return _capture(platform,project,PROFILE)
+
+
+def _capture(platform,project,profile):
+    """Shared read-only implementation; callers enforce their execution guard."""
     require(re.fullmatch(r"rbbench-[a-z0-9][a-z0-9_-]{1,54}",project),"invalid project")
     require(resources.docker(time.monotonic()+10,"info","--format","{{.CgroupDriver}}")=="systemd",
             "systemd Docker cgroup driver required")
@@ -134,13 +139,13 @@ def capture(platform,project):
                            "image_id":row["image_id"]}
         return details,paths
     first,paths=members()
-    snapshot=e.verify_tree(e.CG,paths,PROFILE["cpu_cores"],PROFILE["memory_bytes"])
+    snapshot=e.verify_tree(e.CG,paths,profile["cpu_cores"],profile["memory_bytes"])
     require(members()==(first,paths),"platform membership changed")
-    second=e.verify_tree(e.CG,paths,PROFILE["cpu_cores"],PROFILE["memory_bytes"])
+    second=e.verify_tree(e.CG,paths,profile["cpu_cores"],profile["memory_bytes"])
     require({k:v for k,v in snapshot.items() if k!="process_count"}==
             {k:v for k,v in second.items() if k!="process_count"},"resource envelope changed")
     return {**second,"kind":"ACTUAL_DOCKER_SHARED_ENVELOPE","status":STATUS,"platform":platform,
-            "profile":PROFILE,"services":first,"stable_snapshot":True,
+            "profile":profile,"services":first,"stable_snapshot":True,
             "competitive_profile_verified":False,"host_exclusivity":"NOT_ESTABLISHED",
             "generator_admission":"NOT_ESTABLISHED"}
 
