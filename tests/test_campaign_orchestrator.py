@@ -107,3 +107,27 @@ class OrchestratorTests(unittest.TestCase):
                     with c.lock(root): pass
             row,_=c.resources.read(root/"campaign.json")
             self.assertEqual(row,j)
+
+    def test_failed_artifact_write_never_advances_slot(self):
+        j=self.new()
+        slot=c.reserve(j,1001,101000,"b"*32)
+        result={"status":"CONTENT_MATCH_REVIEW_REQUIRED","ranked_ready":False}
+        evidence={"platform":slot["platform"],"mode":slot["mode"],"trial_id":slot["trial_id"],
+                  "source_commit":"1"*40,"source_tree":"2"*40,"nonce":"a"*32,
+                  "host_pair":{"sut_machine":"3"*64,"sut_boot":"4"*64,
+                               "generator_machine":"5"*64,"generator_boot":"6"*64},
+                  "fixture_sha256":"7"*64,"journal_sha256":"8"*64,
+                  "reconciliation_sha256":c.runner.digest(result),
+                  "start_unix_ms":102000,"end_unix_ms":112000,"workload_elapsed_seconds":20}
+        with tempfile.TemporaryDirectory() as d,patch.object(c.v,"private_write",side_effect=OSError("disk full")):
+            root=Path(d)
+            c.runner.save(root,j)
+            with self.assertRaises(OSError): c.persist_record(root,j,evidence,result,1025,125000)
+            self.assertEqual(slot["state"],"RESERVED")
+            self.assertEqual(c.resources.read(root/"campaign.json")[0]["slots"][0]["state"],"RESERVED")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            saved=c.persist_record(root,j,evidence,result,1025,125000)
+            self.assertEqual(saved["slots"][0]["state"],"CONTENT_MATCH_REVIEW_REQUIRED")
+            self.assertEqual(c.runner.digest(c.resources.read(root/("b"*32+".reconciled.json"))[0]),
+                             evidence["reconciliation_sha256"])

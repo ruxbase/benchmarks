@@ -2,6 +2,7 @@
 """Operator-stepped private diagnostic campaign; competitive execution stays disabled."""
 import argparse
 from contextlib import contextmanager
+import copy
 import fcntl
 import hashlib
 import json
@@ -173,6 +174,17 @@ def read_evidence(a,j):
             "workload_elapsed_seconds":journal["elapsed_seconds"]},result
 
 
+def persist_record(root,j,evidence,result,mono,wall):
+    # Do not advance the authoritative journal before the reconciliation
+    # artifact is durably written. An orphan artifact is not an accepted slot.
+    candidate=copy.deepcopy(j)
+    accept(candidate,evidence,mono,wall)
+    need(runner.digest(result)==evidence["reconciliation_sha256"],"reconciliation digest differs")
+    v.private_write(root/(evidence["trial_id"]+".reconciled.json"),json.dumps(result,indent=2,allow_nan=False)+"\n")
+    runner.save(root,candidate)
+    return candidate
+
+
 def now():
     return time.monotonic(),time.time_ns()//1000000
 
@@ -230,9 +242,7 @@ def main():
                     return 0
                 need(a.confirm_clock_bound,"explicit clock bound required")
                 evidence,result=read_evidence(a,j)
-                accept(j,evidence,*now())
-                v.private_write(root/(evidence["trial_id"]+".reconciled.json"),json.dumps(result,indent=2,allow_nan=False)+"\n")
-                runner.save(root,j)
+                j=persist_record(root,j,evidence,result,*now())
                 print(j["status"])
                 return 0 if j["status"]!="INCOMPLETE" else 2
             except (ValueError,OSError,KeyError,TypeError,AttributeError,ArithmeticError,subprocess.SubprocessError):
