@@ -58,6 +58,10 @@ def prepare_ruxbase(checkout, out, port=18090):
         raise ValueError("use a fresh checkout without ignored build-context files")
     project = "rbbench-" + secrets.token_hex(6)
     model = compose_model(checkout, verified["commit"], project, port)
+    import platform_envelope
+    shared=platform_envelope.enabled()
+    if shared:
+        model=platform_envelope.transform(model,"ruxbase")
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
     compose = out / "compose.json"
     compose.write_text(json.dumps(model, indent=2) + "\n")
@@ -70,7 +74,8 @@ def prepare_ruxbase(checkout, out, port=18090):
         "source_commit": verified["commit"], "source_tree": verified["tree"],
         "project": project, "origin": f"http://127.0.0.1:{port}",
         "compose_sha256": hashlib.sha256(compose.read_bytes()).hexdigest(),
-        "cpu_budget": 5, "memory_bytes": 6 * GIB,
+        "cpu_budget": 3 if shared else 5, "memory_bytes": 6 * GIB,
+        "shared_envelope_diagnostic": shared,
         "database_image_requested": PG_IMAGE, "app_image_verified": False,
         "database_role_profile": "legacy owner-capable bootstrap; not strict RLS qualification",
     }

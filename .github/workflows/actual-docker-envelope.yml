@@ -1,0 +1,25 @@
+name: Actual full Docker stack envelope diagnostic
+on:
+  pull_request:
+    paths:
+      - 'platform_envelope.py'
+      - 'resource_envelope.py'
+      - 'scripts/hosted-envelope.sh'
+      - 'tests/test_platform_envelope.py'
+      - '.github/workflows/actual-docker-envelope.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ruxbase:
+    uses: ./.github/workflows/live-ruxbase.yml
+    with:
+      shared_envelope: true
+  supabase:
+    uses: ./.github/workflows/live-supabase-full.yml
+    with:
+      shared_envelope: true
+  appwrite:
+    uses: ./.github/workflows/live-appwrite.yml
+    with:
+      shared_envelope: true

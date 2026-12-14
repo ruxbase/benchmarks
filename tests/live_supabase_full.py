@@ -389,6 +389,15 @@ def run(source,out):
         model=json.loads(cmd(candidate+["config","--format","json"],stack))
         result["effective_source_inventory"]=topology.inspect_supabase(model,pin,sorted(topology.SUBSET))
         validate_isolation(model,stack)
+        import platform_envelope
+        if platform_envelope.enabled():
+            resource_override=out/"resource.override.yml"
+            private(resource_override,platform_envelope.overlay(model,"supabase"))
+            candidate=candidate+["-f",str(resource_override)]
+            effective=json.loads(cmd(candidate+["config","--format","json"],stack))
+            platform_envelope.verify_model(model,effective,"supabase")
+            validate_isolation(effective,stack)
+            model=effective
         compose=candidate
         stage="start all eleven official default services"
         setup=time.monotonic()
@@ -497,6 +506,10 @@ def run(source,out):
         require(before==after and result["runtime_before"].get("registry_runtime_binding")==
                 result["runtime_after"].get("registry_runtime_binding"),"full topology changed during gateway checks")
         require(time.monotonic()-started<=CAP,"full diagnostic cap exceeded")
+        if platform_envelope.enabled():
+            platform_envelope.check_continuity(result["runtime_before"]["shared_envelope"],
+                                               result["runtime_after"]["shared_envelope"])
+            result["shared_envelope_pre_post_match"]=True
         result.update(status="DIAGNOSTIC_PASS",full_topology_runtime_verified=True,gateway_http_verified=True)
     except (ValueError,OSError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as e:
         result.update(failed_stage=stage,failure_class=type(e).__name__)

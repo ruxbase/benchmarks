@@ -1,6 +1,10 @@
 name: Live official Appwrite diagnostic
 on:
   workflow_call:
+    inputs:
+      shared_envelope:
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -10,11 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BENCH_VERIFY_REGISTRY: 'true'
+      BENCH_SHARED_ENVELOPE: ${{ inputs.shared_envelope && 'true' || 'false' }}
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Create disposable shared resource envelope
+        if: inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh setup
       - name: Install checksum-verified k6
         run: |
           set -euo pipefail
@@ -28,6 +36,14 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/appwrite-live/receipt.json"; then cat "$RUNNER_TEMP/appwrite-live/receipt.json"; fi
+      - name: Upload actual shared envelope receipt
+        if: always() && inputs.shared_envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrite-actual-envelope
+          path: ${{ runner.temp }}/appwrite-live/receipt.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Capture allowlisted phase 02 evidence
         if: always()
         env:
@@ -41,3 +57,6 @@ jobs:
           path: ${{ runner.temp }}/phase02-appwrite.json
           if-no-files-found: error
           retention-days: 14
+      - name: Remove disposable shared resource envelope
+        if: always() && inputs.shared_envelope
+        run: bash scripts/hosted-envelope.sh cleanup

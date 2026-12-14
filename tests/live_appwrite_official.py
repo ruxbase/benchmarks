@@ -196,6 +196,16 @@ def run(out):
         result["compose_checks"]={name:passed for name,passed in compose_checks(model).items()}
         result["declared_services"]=validate_compose(model)
         result["compose_sha256"]=hashlib.sha256((folder/"docker-compose.yml").read_bytes()).hexdigest()
+        import platform_envelope
+        if platform_envelope.enabled():
+            resource_override=out/"resource.override.yml"
+            with os.fdopen(os.open(resource_override,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as handle:
+                handle.write(platform_envelope.overlay(model,"appwrite"))
+            compose=compose+["-f",str(resource_override)]
+            effective=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
+            platform_envelope.verify_model(model,effective,"appwrite")
+            validate_compose(effective)
+            model=effective
         stage="start official full topology"
         cmd(compose+["up","-d"],timeout=300,cwd=folder)
         deadline=time.monotonic()+90
@@ -212,6 +222,9 @@ def run(out):
             raise ValueError("official API readiness deadline exceeded")
         app.guard(ORIGIN,PROJECT,PROJECT)
         result["setup_elapsed_seconds"]=round(time.monotonic()-start,3)
+        if platform_envelope.enabled():
+            stage="capture actual shared envelope before workload"
+            result["shared_envelope_before"]=platform_envelope.capture("appwrite",PROJECT)
         stage="console project and scoped key"
         secret=bootstrap()
         stage="native synthetic account and row probes"
@@ -226,6 +239,9 @@ def run(out):
         import runtime_inventory
         result["runtime_observation"]={}
         runtime_inventory.observe_ci("appwrite",PROJECT,ORIGIN,model["services"],out/"runtime",result["runtime_observation"])
+        if platform_envelope.enabled():
+            platform_envelope.check_continuity(result["shared_envelope_before"],result["runtime_observation"]["shared_envelope"])
+            result["shared_envelope_pre_post_match"]=True
         result["status"]="DIAGNOSTIC_PASS"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError,http.client.HTTPException) as e:
         result["failed_stage"]=stage
