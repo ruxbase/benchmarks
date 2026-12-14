@@ -10,7 +10,7 @@ import statistics
 import sys
 
 from bench import RANKED
-from read_bench import validate_summary, validate_mode, MIXED_RESPONSE
+from read_bench import validate_summary, validate_mode, MIXED_RESPONSE, ARRIVAL_SCHEDULER
 
 KINDS={"POINT_READ_DIAGNOSTIC":"read","QUERY_DIAGNOSTIC":"query","MIXED_DIAGNOSTIC":"mixed"}
 COLUMNS=("platform","mode","status","rate","seconds","trial","valid","invalid","dropped","goodput_ops_s","slo_goodput_ops_s","p50_ms","p95_ms","p99_ms","error_fraction","receipt_sha256","failure_counts")
@@ -70,7 +70,10 @@ def extract(path):
             raise ValueError("invalid gateway mixed receipt")
     elif "ci_gateway_mixed" in r:
         raise ValueError("unexpected gateway mixed marker")
-    group={"topology":topology,"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
+    scheduler=r.get("arrival_scheduler","legacy_constant_arrival")
+    if scheduler!=ARRIVAL_SCHEDULER and "arrival_scheduler" in r:
+        raise ValueError("unknown receipt scheduler")
+    group={"arrival_scheduler":scheduler,"topology":topology,"write_response_contract":response_contract,"platform":r["platform"],"mode":mode,"rate":rate,"seconds":seconds,
            "tenant":r["tenant"],"fixture_sha256":fixture,
            "write_percent":r.get("write_percent") if mode=="mixed" else None,
            "owner":r.get("owner") if mode=="mixed" else None,
@@ -82,6 +85,12 @@ def extract(path):
         row=dict(platform=r["platform"],mode=mode,status=t["status"],rate=rate,seconds=seconds,trial=i,receipt_sha256=digest)
         if "counts" in t:
             summary=dict(t["counts"],latency_ms=t["latency_ms"])
+            if scheduler==ARRIVAL_SCHEDULER:
+                if t.get("arrival_scheduler")!=scheduler:
+                    raise ValueError("trial scheduler mismatch")
+                summary["arrival_scheduler"]=scheduler
+            elif "arrival_scheduler" in t:
+                raise ValueError("unexpected trial scheduler")
             if "failure_counts" in t:
                 summary["failure_counts"]=t["failure_counts"]
             result=validate_summary(summary,rate,seconds)
