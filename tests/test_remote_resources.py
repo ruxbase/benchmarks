@@ -77,3 +77,10 @@ class RemoteResourcesTests(unittest.TestCase):
                     dict(receipt,feature_monotonic_elapsed_ms=True),
                     dict(receipt,feature_window=dict(receipt["feature_window"],kind="k6_nominal_arrival_window"))):
             with self.assertRaises(ValueError): rr.feature_window(bad,90)
+
+    def test_feature_capture_must_bracket_both_uncertain_boundaries(self):
+        window=dict(kind="remote_feature_workflow_window",start_unix_ms=101000,end_unix_ms=111000)
+        rr.feature_capture_brackets(self.samples(),window,0,100)
+        for rows in (self.samples()[1:],self.samples()[:-1]):
+            with self.assertRaises(ValueError):
+                rr.feature_capture_brackets(rows,window,0,100)

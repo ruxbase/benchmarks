@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import dataset
 import auth_probe
 import auth_load
@@ -147,8 +147,10 @@ class RemoteFeaturesTests(unittest.TestCase):
             with self.assertRaises(ValueError): remote_storage.run("appwrite",adm,{},actors,evidence)
             send.assert_not_called()
         adm.allow_mutations=True
-        with patch.object(f,"actor_checks"),patch.object(f,"http_call",return_value=(201,b"{}",[],1)):
+        with patch.object(f,"actor_checks"),patch.object(f,"http_call",side_effect=[(404,b"",[],1),(201,b"{}",[],1)]) as send:
             with self.assertRaises(ValueError): remote_storage.run("appwrite",adm,{},actors,evidence)
+        self.assertEqual(send.call_count,2)
+        self.assertEqual(evidence["negative_object_ids"],[remote_storage.identifier(adm.trial_id,"foreign")])
         self.assertEqual(evidence["independent_sut_verification"],"REQUIRED")
         self.assertEqual(evidence["fixture_reuse"],"DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED")
         self.assertEqual(evidence["status"],"INCOMPLETE")
@@ -164,12 +166,11 @@ class RemoteFeaturesTests(unittest.TestCase):
         replies=[(404,b"",[],1),(403,b"",[],1),(403,b"",[],1),(201,meta,[],1),(200,meta,[],1),
                  (403,b"",[],1),(200,meta,[],1),(403,b"",[],1),(200,meta,[],1),
                  (204,b"",[],1),(404,b"",[],1)]
-        with patch.object(f,"actor_checks"),patch.object(f,"http_call",side_effect=replies) as send, \
-             patch.object(f,"storage_download",return_value=lambda token:(404,b"",[],1)):
+        with patch.object(f,"actor_checks"),patch.object(f,"http_call",side_effect=replies) as send:
             def verified(*args):
                 args[-1].update(download_verified=True,owner_download_ms=1,denied_downloads=2,file_bytes=len(f.DATA),
                                 file_sha256=remote_storage.hashlib.sha256(f.DATA).hexdigest())
-                return __import__("unittest.mock",fromlist=["Mock"]).Mock(side_effect=[(200,f.DATA,[],1),(200,f.DATA,[],1),(404,b"",[],1)])
+                return Mock(side_effect=[(200,f.DATA,[],1),(200,f.DATA,[],1),(404,b"",[],1)])
             with patch.object(f,"storage_download",side_effect=verified):
                 remote_storage.run("appwrite",adm,{},actors,evidence)
         self.assertEqual(evidence["status"],"API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED")

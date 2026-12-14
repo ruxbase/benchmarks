@@ -18,13 +18,14 @@ def run(platform,admission,manifest,actors,evidence):
            "explicit private mutation admission required")
     f.need(platform in ("ruxbase","supabase","appwrite","trailbase"),"unsupported storage platform")
     fid=identifier(admission.trial_id,"owner")
+    owner_object_id="x"+fid[1:] if platform=="ruxbase" else fid
     t0,t1=dataset.record_id("t",0),dataset.record_id("t",1)
     u0,u1=dataset.record_id("u",0),dataset.record_id("u",1)
     owner,foreign=actors["owner"],actors["foreign"]
     denied=(400,401,403,404) if platform in ("ruxbase","supabase") else f.DENIED
     evidence.update(status="INCOMPLETE",independent_sut_verification="REQUIRED",
                     fixture_reuse="DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED",
-                    trial_object_id=fid,denied_uploads=0,denied_deletes=0,denied_updates=0,
+                    trial_object_id=owner_object_id,denied_uploads=0,denied_deletes=0,denied_updates=0,
                     uploaded=0,deleted=0,negative_object_ids=[],scope="ordinary API lifecycle; preprovisioned schema")
     f.actor_checks(platform,admission,manifest,actors)
     def send(method,path,actor,body=None,content_type="application/json"):
@@ -184,5 +185,6 @@ def run(platform,admission,manifest,actors,evidence):
     expect_denied(get(owner))
     f.actor_checks(platform,admission,manifest,actors)
     evidence.update(deleted=1,phase="complete",status="API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED",
-                    storage_lifecycle="API_ONLY",independent_sut_verification="REQUIRED",
+                    storage_lifecycle="API_ONLY",scope="ordinary API lifecycle; independent SUT verification required",
+                    independent_sut_verification="REQUIRED",
                     cleanup="NOT_ESTABLISHED",negative_upload_persistence="NOT_ESTABLISHED")

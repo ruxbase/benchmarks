@@ -137,6 +137,14 @@ def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
                 competitive_admission="NOT_ESTABLISHED",independent_review="REQUIRED")
 
 
+def feature_capture_brackets(samples,window,offset_ms,uncertainty_ms):
+    need(type(offset_ms) is int and abs(offset_ms)<=1000 and type(uncertainty_ms) is int
+         and 1<=uncertainty_ms<=100,"invalid declared clock bound")
+    need(samples[0]["wall_ms"]<=window["start_unix_ms"]+offset_ms-uncertainty_ms
+         and samples[-1]["wall_ms"]>=window["end_unix_ms"]+offset_ms+uncertainty_ms,
+         "feature capture does not fully bracket workflow")
+
+
 def feature_window(workload,cap):
     window=workload["feature_window"]
     start,end=window["start_unix_ms"],window["end_unix_ms"]
@@ -190,6 +198,7 @@ def reconcile_feature(workload,capture,offset_ms,uncertainty_ms):
     need(85<=len(samples)<=140 and 115000<=samples[-1]["wall_ms"]-samples[0]["wall_ms"]<=125000
          and before["observed_unix"]*1000<=samples[0]["wall_ms"]
          and samples[-1]["wall_ms"]<(after["observed_unix"]+1)*1000,"feature capture window not bracketed")
+    feature_capture_brackets(samples,window,offset_ms,uncertainty_ms)
     result=align(samples,window,offset_ms,uncertainty_ms)
     return dict(result,kind="REMOTE_FEATURE_SUT_ALIGNMENT",status="REVIEW_REQUIRED",
                 platform=workload["platform"],trial_id=capture["trial_id"],mode=mode,
