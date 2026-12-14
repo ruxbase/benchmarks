@@ -103,6 +103,7 @@ def cgroup_observation():
     affinity=len(os.sched_getaffinity(0))
     limits=[]
     memory_limits=[]
+    memory_headroom=[]
     current=leaf
     for _ in range(64):
         for filename,parse,dest in (("cpu.max",native_runtime.parse_cpu,limits),
@@ -112,6 +113,10 @@ def cgroup_observation():
                 value=parse(path.read_text().strip())
                 if value is not None:
                     dest.append(value)
+                    if filename=="memory.max":
+                        used=int((current/"memory.current").read_text().strip())
+                        require(used>=0,"invalid cgroup memory usage")
+                        memory_headroom.append(max(0,value-used))
         if current==root:
             break
         current=current.parent
@@ -120,7 +125,8 @@ def cgroup_observation():
     require(affinity>0,"empty CPU affinity")
     controllers=set((root/"cgroup.controllers").read_text().split())
     require({"cpu","memory","cpuset"}<=controllers,"required cgroup controllers missing")
-    return min([Decimal(affinity),*limits]),min(memory_limits) if memory_limits else None
+    return (min([Decimal(affinity),*limits]),min(memory_limits) if memory_limits else None,
+            min(memory_headroom) if memory_headroom else None)
 
 
 def issues(row):
@@ -186,7 +192,7 @@ def collect(role,nonce,directory):
         result["boot_fingerprint"]=fingerprint("boot",nonce,Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-",""))
         result["architecture"]=platform.machine()
         result["kernel"]=re.match(r"\d+\.\d+\.\d+",platform.release())[0]
-        cpu,memcap=cgroup_observation()
+        cpu,memcap,headroom=cgroup_observation()
         result.update(effective_cpus=float(cpu),full_cgroup_v2=True)
         result["disk_free_bytes"]=shutil.disk_usage(directory).free
         result["tools"]={"python":".".join(map(str,sys.version_info[:3])),
@@ -203,7 +209,7 @@ def collect(role,nonce,directory):
         before_count=docker_count()
         first=memory(Path("/proc/meminfo").read_text())
         result["memory_bytes"]=min(first["memory_bytes"],memcap) if memcap is not None else first["memory_bytes"]
-        available=[first["available_bytes"]]
+        available=[min(first["available_bytes"],headroom) if headroom is not None else first["available_bytes"]]
         swaps=[first["swap_bytes"]]
         prior=cpu_ticks(Path("/proc/stat").read_text())
         result["samples"]=[]
@@ -216,18 +222,18 @@ def collect(role,nonce,directory):
             prior=current
             mem=memory(Path("/proc/meminfo").read_text())
             require(mem["memory_bytes"]==first["memory_bytes"],"host memory changed")
-            available.append(mem["available_bytes"])
+            sampled_cpu,sampled_cap,headroom=cgroup_observation()
+            require((sampled_cpu,sampled_cap)==(cpu,memcap),"host limits changed")
+            available.append(min(mem["available_bytes"],headroom) if headroom is not None else mem["available_bytes"])
             swaps.append(mem["swap_bytes"])
         result["elapsed_seconds"]=time.monotonic()-start
         result["ended_unix"]=int(time.time())
         result["available_bytes_min"]=min(available)
-        # Available host memory is not necessarily available to a constrained
-        # operator cgroup; reject a finite lower memory cap conservatively.
-        if memcap is not None:
-            result["available_bytes_min"]=min(result["available_bytes_min"],memcap)
         result["swap_bytes"]=max(swaps)
         result["docker_container_count"]=max(before_count,docker_count())
-        require(cgroup_observation()==(cpu,memcap),"host limits changed")
+        require(cgroup_observation()[:2]==(cpu,memcap),"host limits changed")
+        require(command(["git","rev-parse","HEAD"])==result["source_commit"] and
+                command(["git","rev-parse","HEAD^{tree}"])==result["source_tree"],"checkout changed")
         require(fingerprint("boot",nonce,Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-",""))==
                 result["boot_fingerprint"],"host rebooted")
         result["tracked_clean"]=result["tracked_clean"] and not command(["git","status","--porcelain","--untracked-files=all"])
@@ -295,10 +301,13 @@ def main():
             def read(path):
                 path=Path(path)
                 require(path.stat().st_size<=65536,"oversized receipt")
-                return json.loads(path.read_bytes())
-            result=pair(read(a.sut),read(a.generator))
-            result["receipt_sha256"]={name:hashlib.sha256(Path(path).read_bytes()).hexdigest()
-                                      for name,path in (("sut",a.sut),("generator",a.generator))}
+                raw=path.read_bytes()
+                require(len(raw)<=65536,"oversized receipt")
+                return json.loads(raw),hashlib.sha256(raw).hexdigest()
+            sut,sut_sha=read(a.sut)
+            generator,generator_sha=read(a.generator)
+            result=pair(sut,generator)
+            result["receipt_sha256"]={"sut":sut_sha,"generator":generator_sha}
         write(a.out,result)
         return 0 if result["status"].endswith("REVIEW_REQUIRED") else 2
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):

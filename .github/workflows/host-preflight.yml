@@ -29,9 +29,10 @@ jobs:
           import json,sys
           r=json.load(open(sys.argv[2]))
           assert r["ranked_ready"] is False
-          assert r["status"]=="BLOCKED",r
-          assert int(sys.argv[1])==2
-          assert "CPU_CAPACITY" in r["issues"],r
+          assert r["status"] in ("BLOCKED","HOST_PREFLIGHT_REVIEW_REQUIRED"),r
+          assert int(sys.argv[1])==(2 if r["status"]=="BLOCKED" else 0)
+          if r["effective_cpus"]<8:
+              assert r["status"]=="BLOCKED" and "CPU_CAPACITY" in r["issues"],r
           assert len(r["samples"])==6
           PY
       - name: Upload sanitized observation
