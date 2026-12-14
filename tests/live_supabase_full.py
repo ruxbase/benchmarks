@@ -28,6 +28,7 @@ import sources
 import strict_gateway
 import crud_records
 import mutation_repeat
+import live_mixed
 from live_supabase import cmd, persisted, point
 
 PORT=18080
@@ -494,6 +495,15 @@ def run(source,out):
         result["gateway_crud"]={}
         mutation_repeat.repeat_crud("supabase",ORIGIN,[tokens[0],peer_token,tokens[1]],scan_crud,result["gateway_crud"],anon_key=anon,gateway=True)
         require(result["gateway_crud"]["topology"]=="official_envoy_gateway" and scan_crud()==[],"gateway CRUD scope mismatch")
+        stage="gateway repeated timed ordinary 80/20 mixed workload"
+        result["gateway_mixed"]={}
+        def verify_mixed_posts():
+            counts=canonical_scan(stack,compose,manifest)
+            require(counts==result["verified_rows"],"gateway mixed fixture changed")
+            return counts["posts"]
+        live_mixed.run("supabase",ORIGIN,out/"fixture",manifest,tokens[0],out/"gateway-mixed",
+                       result["gateway_mixed"],verify_mixed_posts,anon_key=anon,gateway=True)
+        require(result["gateway_mixed"]["topology"]=="official_envoy_gateway","gateway mixed route mismatch")
         stage="gateway Realtime exact repeated delivery"
         persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
         payload={"rows":[a,b],"tokens":[tokens[0],peer_token,tokens[1]],"anon":anon,

@@ -24,11 +24,18 @@ def require(ok,reason):
         raise ValueError(reason)
 
 
-def inspect(folder,platform,manifest,rc,origin):
+def latency_cohort(platform):
+    require(platform in read_bench.MIXED_RESPONSE,"unsupported mixed platform")
+    return ("FULL_RECORD_HTTP_ACK" if read_bench.MIXED_RESPONSE[platform]=="full_record"
+            else "EMPTY_HTTP_ACK_WITH_UNTIMED_READBACK")
+
+
+def inspect(folder,platform,manifest,rc,origin,*,gateway=False):
     path=folder/"receipt.json"
     group,rows=report.extract(path)
     raw=json.loads(path.read_text())
-    topology="direct_rest" if platform=="supabase" else "native_api"
+    require(not gateway or platform=="supabase","gateway requires Supabase")
+    topology="official_envoy_gateway" if gateway else ("direct_rest" if platform=="supabase" else "native_api")
     require(group["platform"]==platform and group["mode"]=="mixed" and group["topology"]==topology and
             group["write_response_contract"]==read_bench.MIXED_RESPONSE[platform] and
             group["tenant"]==group["owner"]==0 and group["rate"]==RATE and group["seconds"]==SECONDS and
@@ -41,7 +48,9 @@ def inspect(folder,platform,manifest,rc,origin):
     planned=json.loads(plan_bytes)
     # Reconstruct the plan from the verified fixture, not the trial's claimed row set.
     expected=read_bench.extend_plan(read_bench.plan(platform,origin,manifest,0,RATE,SECONDS),"mixed",20,0)
-    if platform=="supabase":
+    if gateway:
+        read_bench.gateway_mixed_plan(expected,manifest)
+    elif platform=="supabase":
         read_bench.direct_rest_plan(expected,allow_ci_mixed=True)
     require(planned==expected and len(expected["writes"])==WRITES,"mixed planned rows mismatch")
     summary_bytes=(folder/"trial-1.json").read_bytes()
@@ -60,11 +69,12 @@ def inspect(folder,platform,manifest,rc,origin):
                 plan_sha256=raw["plan_sha256"])
 
 
-def run(platform,origin,fixture,manifest,token,out,evidence,scan_posts,*,anon_key=None):
+def run(platform,origin,fixture,manifest,token,out,evidence,scan_posts,*,anon_key=None,gateway=False):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
     require(platform in read_bench.MIXED_RESPONSE and auth_probe.valid_token(token),"ordinary eligible platform required")
     read_bench.target_origin(origin)
+    require(not gateway or (platform=="supabase" and origin=="http://127.0.0.1:18080"),"explicit full gateway required")
     require(manifest["profile"]=="small" and manifest["post_count"]==POSTS and manifest["seed"]==42,"mixed CI fixture mismatch")
     env={"BENCH_USER_TOKEN":token}
     if platform=="supabase":
@@ -74,7 +84,9 @@ def run(platform,origin,fixture,manifest,token,out,evidence,scan_posts,*,anon_ke
     out.mkdir(mode=0o700,exist_ok=False)
     deadline=time.monotonic()+CAP
     evidence.update(kind="REPEATED_ACTUAL_STACK_TIMED_MIXED",platform=platform,status="INCOMPLETE",ranked_ready=False,
-                    topology="direct_rest" if platform=="supabase" else "native_api",
+                    topology="official_envoy_gateway" if gateway else ("direct_rest" if platform=="supabase" else "native_api"),
+                    latency_cohort=latency_cohort(platform),latency_cross_cohort_comparable=False,
+                    persistence_and_restore_timed=False,
                     response_contract=read_bench.MIXED_RESPONSE[platform],fixture=manifest,
                     rate=RATE,seconds_per_trial=SECONDS,write_percent=20,cap_seconds=CAP,
                     completed_rounds=0,measured_reads=0,measured_updates=0,
@@ -98,10 +110,11 @@ def run(platform,origin,fixture,manifest,token,out,evidence,scan_posts,*,anon_ke
                 folder=out/str(cycle["round"])
                 try:
                     rc=read_bench.run(platform,origin,fixture,0,RATE,SECONDS,1,True,mode="mixed",
-                                      write_percent=20,owner=0,output=folder,direct_rest=platform=="supabase",
-                                      ci_direct_mixed=platform=="supabase")
+                                      write_percent=20,owner=0,output=folder,direct_rest=platform=="supabase" and not gateway,
+                                      ci_direct_mixed=platform=="supabase" and not gateway,
+                                      **({"ci_gateway_mixed":True} if gateway else {}))
                     cycle["exit_code"]=rc
-                    cycle["measurement"]=inspect(folder,platform,manifest,rc,origin)
+                    cycle["measurement"]=inspect(folder,platform,manifest,rc,origin,**({"gateway":True} if gateway else {}))
                 finally:
                     # A failed or timed-out request may have committed. Never
                     # start another round until independent exact state is proved.

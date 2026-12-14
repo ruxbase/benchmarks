@@ -243,13 +243,33 @@ def direct_rest_plan(workload, *, allow_ci_mixed=False):
     return workload
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False):
+def gateway_mixed_plan(workload,manifest):
+    """Explicit hosted full-gateway diagnostic, never competitive admission."""
+    if (os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
+            or workload["platform"]!="supabase" or workload["origin"]!="http://127.0.0.1:18080"
+            or workload["mode"]!="mixed" or workload.get("topology","native_api")!="native_api"
+            or "ci_direct_mixed" in workload or manifest.get("profile")!="small"
+            or manifest.get("post_count")!=4000 or manifest.get("seed")!=42
+            or (workload["rate"],workload["seconds"],workload["write_percent"],workload["tenant"],workload["owner"])!=(10,10,20,0,0)):
+        raise ValueError("explicit bounded hosted gateway mixed contract required")
+    for item in [*workload["records"],workload["foreign"],*workload["reads"],*workload["writes"]]:
+        if not item["path"].startswith("/rest/v1/bench_posts?"):
+            raise ValueError("mixed gateway route mismatch")
+    workload.update(topology="official_envoy_gateway",ci_gateway_mixed=True)
+    return workload
+
+
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False, ci_gateway_mixed=False):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
     manifest=dataset.verify(fixture)
     workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
     if ci_direct_mixed and (not direct_rest or mode!="mixed" or manifest["post_count"]!=4000 or manifest["seed"]!=42):
         raise ValueError("invalid CI-only mixed fixture or mode")
+    if ci_gateway_mixed:
+        if direct_rest or ci_direct_mixed or repeat!=1:
+            raise ValueError("conflicting gateway mixed flags")
+        gateway_mixed_plan(workload,manifest)
     if direct_rest:
         direct_rest_plan(workload,allow_ci_mixed=ci_direct_mixed)
     if mode=="mixed" and repeat!=1:
@@ -275,6 +295,8 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
              "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[]}
     if ci_direct_mixed:
         receipt["ci_direct_mixed"]=True
+    if ci_gateway_mixed:
+        receipt["ci_gateway_mixed"]=True
     def save():
         (out/"receipt.json").write_text(json.dumps(receipt,indent=2,allow_nan=False)+"\n")
     save()
