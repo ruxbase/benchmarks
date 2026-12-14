@@ -1,0 +1,33 @@
+name: Competitive fixture preparation
+on:
+  pull_request:
+    paths:
+      - 'fixture_admission.py'
+      - 'tests/test_fixture_admission.py'
+      - 'tests/medium_fixture_preparation.py'
+      - 'dataset.py'
+      - 'competitor_fixtures.py'
+      - 'seed_supabase.py'
+      - 'platforms/**'
+      - '.github/workflows/medium-fixture.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  medium-preparation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify canonical 100k fixture and existing export paths
+        run: python3 tests/medium_fixture_preparation.py "$RUNNER_TEMP/medium-preparation"
+      - name: Upload sanitized preparation receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: medium-fixture-preparation
+          path: ${{ runner.temp }}/medium-preparation/receipt.json
+          if-no-files-found: error
+          retention-days: 14
