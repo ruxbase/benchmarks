@@ -30,11 +30,20 @@ def summarize(values):
 
 
 @aligned_native.workflow("B04")
-def run(platform,origin,manifest,credentials,evidence,*,anon_key=None,appwrite_project=None,supabase_auth_origin=None):
-    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
-            "fresh hosted CI required")
+def run(platform,origin,manifest,credentials,evidence,*,anon_key=None,appwrite_project=None,supabase_auth_origin=None,remote_admission=None):
+    if remote_admission is None:
+        require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+                "fresh hosted CI required")
+    else:
+        import remote_transport
+        import vps_envelope
+        vps_envelope.guard(True)
+        require(isinstance(remote_admission,remote_transport.Admission) and supabase_auth_origin is None,
+                "explicit private admission and official gateway required")
+        remote_admission.validate(origin)
     require(platform in read_bench.RANKED,"unsupported platform")
-    read_bench.target_origin(origin)
+    if remote_admission is None:
+        read_bench.target_origin(origin)
     if supabase_auth_origin:
         require(platform=="supabase","invalid direct auth origin")
         read_bench.target_origin(supabase_auth_origin)
@@ -62,7 +71,8 @@ def run(platform,origin,manifest,credentials,evidence,*,anon_key=None,appwrite_p
             require(start<deadline,"deadline expired")
             item["start_offset_ms"]=(start-started)*1000
             receipt=auth_probe.probe(platform,origin,manifest,slot,0,entry["email"],entry["password"],
-                                     anon_key,appwrite_project,supabase_auth_origin)
+                                     anon_key,appwrite_project,supabase_auth_origin,
+                                     **({"remote_admission":remote_admission} if remote_admission is not None else {}))
             require(receipt.get("platform")==platform and receipt.get("status")=="DIAGNOSTIC_PASS" and
                     receipt.get("ranked_ready") is False and receipt.get("cross_tenant_denied") is True and
                     receipt.get("anonymous_denied") is True and bool(receipt.get("session_cleanup")),"incomplete auth evidence")

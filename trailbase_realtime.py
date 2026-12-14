@@ -59,13 +59,13 @@ def frame(stream):
 
 
 class Subscriber:
-    def __init__(self,port,name,token,events):
+    def __init__(self,port,name,token,events,*,host="127.0.0.1"):
         self.name=name
         self.events=events
         self.stop=threading.Event()
         self.failed=threading.Event()
         self.failure_reason=None
-        self.conn=http.client.HTTPConnection("127.0.0.1",port,timeout=12)
+        self.conn=http.client.HTTPConnection(host,port,timeout=12)
         self.thread=None
         try:
             self.conn.request("GET",PATH+"*",headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"})
@@ -134,8 +134,8 @@ def reconcile(events,expected,starts):
             "request_start_to_receive_ms":{"min":min(latencies),"mean":sum(latencies)/len(latencies),"max":max(latencies)}}
 
 
-def deny_subscription(port,path,token=None):
-    conn=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
+def deny_subscription(port,path,token=None,*,host="127.0.0.1"):
+    conn=http.client.HTTPConnection(host,port,timeout=4)
     try:
         headers={"Accept":"text/event-stream"}
         if token:
@@ -147,7 +147,14 @@ def deny_subscription(port,path,token=None):
         conn.close()
 
 
-def run(port,request,rows,owner,peer,foreign,evidence=None):
+def run(port,request,rows,owner,peer,foreign,evidence=None,*,remote_admission=None):
+    options={}
+    if remote_admission is not None:
+        import remote_transport
+        require(isinstance(remote_admission,remote_transport.Admission) and remote_admission.allow_mutations is True
+                and remote_admission.args.port==port,"explicit remote mutation admission required")
+        remote_admission.validate(remote_admission.origin)
+        options={"host":remote_admission.peer}
     if evidence is None:
         evidence={}
     evidence.update(status="INCOMPLETE",phase="preflight",subscribers_ready=0,
@@ -164,14 +171,14 @@ def run(port,request,rows,owner,peer,foreign,evidence=None):
         require(status==200 and auth_probe.matching("trailbase",body,want),"SSE mutation readback mismatch")
     try:
         evidence["phase"]="anonymous subscription denial"
-        deny_subscription(port,PATH+"*")
+        deny_subscription(port,PATH+"*",**options)
         evidence["forbidden_subscriptions_denied"]+=1
         evidence["phase"]="foreign record subscription denial"
-        deny_subscription(port,PATH+str(int(rows[0]["id"][1:],16)+1),foreign)
+        deny_subscription(port,PATH+str(int(rows[0]["id"][1:],16)+1),foreign,**options)
         evidence["forbidden_subscriptions_denied"]+=1
         evidence["phase"]="subscribe"
         for name,token in (("A1",owner),("A2",peer),("B1",foreign)):
-            subscribers.append(Subscriber(port,name,token,events))
+            subscribers.append(Subscriber(port,name,token,events,**options))
             evidence["subscribers_ready"]+=1
         evidence["phase"]="mutate and verify"
         nonce=secrets.token_hex(6)

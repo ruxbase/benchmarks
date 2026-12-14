@@ -69,15 +69,20 @@ def trailbase_identity(token,email):
           claims.get("admin",False) is False,"TrailBase ordinary identity mismatch")
 
 
-def competitor_probe(platform,origin,expected_user,own,foreign,password,project):
+def competitor_probe(platform,origin,expected_user,own,foreign,password,project,*,remote_admission=None):
     headers={"Content-Type":"application/json","Accept":"application/json"}
     start=time.monotonic()
     if platform=="appwrite":
         import seed_appwrite as app
-        check(urlsplit(origin).hostname=="127.0.0.1","Appwrite requires IPv4 loopback")
+        if remote_admission is None:
+            check(urlsplit(origin).hostname=="127.0.0.1","Appwrite requires IPv4 loopback")
         check(isinstance(project,str) and bool(re.fullmatch(r"rbbench-[a-z0-9][a-z0-9-]{2,24}",project)),
               "disposable Appwrite project required")
-        client=app.Client(urlsplit(origin).port,project,35)
+        if remote_admission is None:
+            client=app.Client(urlsplit(origin).port,project,35)
+        else:
+            from remote_features import OrdinaryAppwrite
+            client=OrdinaryAppwrite(remote_admission,project)
         status,body,response_headers=client.request("POST","/v1/account/sessions/email",
             {"email":expected_user["email"],"password":password})
         login_ms=(time.monotonic()-start)*1000
@@ -132,19 +137,26 @@ def competitor_probe(platform,origin,expected_user,own,foreign,password,project)
             "session_cleanup":cleanup}
 
 
-def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,appwrite_project=None,supabase_auth_origin=None):
+def probe(platform,origin,manifest,tenant,owner,email,password,anon_key=None,appwrite_project=None,supabase_auth_origin=None,*,remote_admission=None):
     check(platform in read_bench.RANKED,"unsupported auth adapter")
-    read_bench.target_origin(origin)
+    if remote_admission is None:
+        read_bench.target_origin(origin)
+    else:
+        import remote_transport
+        check(isinstance(remote_admission,remote_transport.Admission) and supabase_auth_origin is None,
+              "explicit private admission and official gateway required")
+        remote_admission.validate(origin)
     if supabase_auth_origin is not None:
         check(platform=="supabase","direct auth origin requires Supabase")
         read_bench.target_origin(supabase_auth_origin)
     check(type(tenant) is int and 0<=tenant<dataset.TENANTS and owner in (0,1),"invalid ordinary user")
     expected_user=next(r for r in dataset.rows("users",manifest["post_count"],manifest["seed"]) if r["id"]==dataset.record_id("u",tenant*2+owner))
     check(email==expected_user["email"] and isinstance(password,str) and 1<=len(password)<=4096,"canonical email or password missing")
-    plan=read_bench.plan(platform,origin,manifest,tenant,10,10)
+    plan=read_bench.plan(platform,origin if remote_admission is None else "http://127.0.0.1:18090",manifest,tenant,10,10)
     own=next(r for r in plan["records"] if r["expected"]["author_id"]==expected_user["id"])
     if platform in ("appwrite","trailbase"):
-        return competitor_probe(platform,origin,expected_user,own,plan["foreign"],password,appwrite_project)
+        return competitor_probe(platform,origin,expected_user,own,plan["foreign"],password,appwrite_project,
+                                remote_admission=remote_admission)
     headers={"Content-Type":"application/json","Accept":"application/json"}
     if platform=="supabase":
         check(isinstance(anon_key,str) and 1<=len(anon_key)<=8192 and not re.search(r"[\r\n]",anon_key),"anon key missing")
