@@ -278,11 +278,25 @@ def gateway_read_plan(workload,manifest):
     return workload
 
 
-def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False, ci_gateway_mixed=False, ci_gateway_read=False):
+def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mode='read', write_percent=20, owner=0, output=None, *, direct_rest=False, ci_direct_mixed=False, ci_gateway_mixed=False, ci_gateway_read=False, remote_admission=None):
     if not confirmed or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("disposable confirmation and 1..3 repeats required")
+    remote=None
+    if remote_admission is not None:
+        import remote_transport
+        if not isinstance(remote_admission,remote_transport.Admission) or any((direct_rest,ci_direct_mixed,ci_gateway_mixed,ci_gateway_read)):
+            raise ValueError("explicit private admission required; hosted modes excluded")
+        remote_transport.check_workload(mode,rate,seconds,repeat)
+        remote=remote_admission.validate(origin)
     manifest=dataset.verify(fixture)
-    workload=extend_plan(plan(platform,origin,manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if remote is not None:
+        import fixture_admission
+        fixture_admission.scope(manifest)
+    # Build the same canonical paths and budgets. Only the explicitly
+    # validated private transport may replace the loopback destination.
+    workload=extend_plan(plan(platform,origin if remote is None else "http://127.0.0.1:18090",manifest,tenant,rate,seconds),mode,write_percent,owner)
+    if remote is not None:
+        workload.update(origin=origin,private_remote=True)
     if ci_direct_mixed and (not direct_rest or mode!="mixed" or manifest["post_count"]!=4000 or manifest["seed"]!=42):
         raise ValueError("invalid CI-only mixed fixture or mode")
     if ci_gateway_read:
@@ -317,6 +331,10 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
              "write_response_contract":workload.get("write_response_contract"),
              "topology":workload.get("topology","native_api"),"fixture":manifest,"plan_sha256":hashlib.sha256(plan_file.read_bytes()).hexdigest(),"trials":[],
              "arrival_scheduler":ARRIVAL_SCHEDULER}
+    if remote is not None:
+        # Separate receipt kind deliberately prevents accidental pooling
+        # with local diagnostics by the existing report extractor.
+        receipt.update(kind="PRIVATE_REMOTE_"+mode.upper()+"_DIAGNOSTIC",remote_transport=remote)
     if ci_direct_mixed:
         receipt["ci_direct_mixed"]=True
     if ci_gateway_mixed:
@@ -334,7 +352,11 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         sampler=None
         try:
             import aligned_native
-            sampler=aligned_native.for_trial(platform)
+            sampler=aligned_native.for_trial(platform) if remote is None else None
+            if remote is not None:
+                stage="PRIVATE_ROUTE_BEFORE"
+                if remote_admission.validate(origin)!=remote:
+                    raise ValueError("private transport evidence changed")
             if sampler is not None:
                 stage="ALIGNED_RESOURCE_START"
                 sampler.start()
@@ -346,6 +368,11 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
                 if sampler is not None:
                     sampler.stop()
             trial["exit_code"]=proc.returncode
+            if remote is not None:
+                stage="PRIVATE_ROUTE_AFTER"
+                if remote_admission.validate(origin)!=remote:
+                    raise ValueError("private transport evidence changed")
+                trial["private_route_rechecked"]=True
             if summary.is_file():
                 stage="SUMMARY_PARSE"
                 raw=json.loads(summary.read_text())
@@ -360,6 +387,11 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
                 if raw.get("arrival_scheduler")!=ARRIVAL_SCHEDULER:
                     raise ValueError("missing finite scheduler evidence")
                 trial.update(validate_mode(raw,validate_summary(raw,rate,seconds),mode,workload))
+                if remote is not None:
+                    stage="PRIVATE_POST_AUTHORIZATION"
+                    if type(raw.get("private_post_checks")) is not int or raw["private_post_checks"]!=3:
+                        raise ValueError("missing private post-authorization evidence")
+                    trial["private_post_checks"]=3
                 if proc.returncode==0 and trial["counts"]["invalid"]==0 and trial["counts"]["dropped"]==0 and trial.get("mutation_verified",True):
                     trial["status"]="DIAGNOSTIC_PASS"
             else:
