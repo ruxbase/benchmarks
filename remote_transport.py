@@ -77,4 +77,6 @@ def main():
 
 
 if __name__=="__main__":
-    raise SystemExit(main())
+    # Use the canonical module class also imported by read_bench.
+    from remote_transport import main as canonical_main
+    raise SystemExit(canonical_main())

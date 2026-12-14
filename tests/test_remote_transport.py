@@ -60,3 +60,17 @@ class RemoteTransportTests(unittest.TestCase):
         for context in (object(),True,{"ranked_ready":False}):
             with self.assertRaises(ValueError):
                 r.run("ruxbase","http://10.1.2.3:18090","nonexistent",0,10,10,1,True,remote_admission=context)
+
+    def test_script_entrypoint_uses_canonical_admission(self):
+        import runpy
+        import sys
+        argv=["remote_transport.py","--local","10.1.2.4","--peer","10.1.2.3","--port","18090",
+              "--sut","s","--generator","g","--target-receipt","t","--probe-receipt","p",
+              "--key-file","k","--dataset","d","--out","o","--platform","ruxbase",
+              "--confirm-disposable","--confirm-trusted-private-network"]
+        def launch(*args,**kwargs):
+            self.assertIsInstance(kwargs["remote_admission"],t.Admission)
+            return 0
+        with patch.object(sys,"argv",argv),patch.object(r,"run",side_effect=launch),self.assertRaises(SystemExit) as ex:
+            runpy.run_module("remote_transport",run_name="__main__")
+        self.assertEqual(ex.exception.code,0)
