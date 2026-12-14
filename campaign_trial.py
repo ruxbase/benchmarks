@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -80,13 +81,16 @@ def validate_workload(j,row):
         need(row["private_route_rechecked"] is True,"post-route check missing")
 
 
-def run(a,out):
+def run(a,out,*,absolute_deadline=None):
     v.guard(a.confirm_disposable)
     out=Path(out).resolve()
     need(not out.is_relative_to(ROOT),"private output outside checkout required")
     argv,relative=command(a,out)
     out.mkdir(mode=0o700,parents=False,exist_ok=False)
     start=time.monotonic()
+    need(absolute_deadline is None or (type(absolute_deadline) in (int,float) and math.isfinite(absolute_deadline)),
+         "invalid inherited deadline")
+    deadline=min(start+BUDGET[a.mode],absolute_deadline) if absolute_deadline is not None else start+BUDGET[a.mode]
     j={"kind":"CAMPAIGN_PRIVATE_TRIAL","status":"INCOMPLETE","ranked_ready":False,
        "competitive_admission":"HOLD","platform":a.platform,"mode":a.mode,"scenario":SCENARIO[a.mode],
        "trial_id":a.trial_id,"budget_seconds":BUDGET[a.mode],"actual_competitive_workloads":0,
@@ -94,11 +98,17 @@ def run(a,out):
        "fixture_reuse":"DISCARD_UNLESS_INDEPENDENT_FULL_SCAN_VERIFIED" if a.mode in MUTATING else "REVIEW_REQUIRED"}
     try:
         runner.save(out,j)
+        if time.monotonic()>=deadline:
+            j["status"]="TIMEOUT"
+            return j
         admission=transport.Admission(a)
         binding=admission.validate(admission.origin)
         j.update(binding=binding,fixture=fixture_admission.fixture(a.dataset),status="STARTED")
         runner.save(out,j)
-        state,rc=runner.run_process(argv,start+BUDGET[a.mode],out/"child.stdout",environment(a,os.environ))
+        if time.monotonic()>=deadline:
+            j["status"]="TIMEOUT"
+            return j
+        state,rc=runner.run_process(argv,deadline,out/"child.stdout",environment(a,os.environ))
         j["exit_code"]=rc
         receipt=out/relative
         if receipt.is_file() and not receipt.is_symlink():
@@ -115,9 +125,9 @@ def run(a,out):
             validate_workload(j,row)
             need(admission.validate(admission.origin)==binding,"live admission changed")
             j["status"]="WORKLOAD_OBSERVED_REVIEW_REQUIRED"
-        if time.monotonic()-start>=BUDGET[a.mode]: j["status"]="TIMEOUT"
+        if time.monotonic()>=deadline: j["status"]="TIMEOUT"
     except (ValueError,OSError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
-        j.update(status="INVALID_EVIDENCE",failure_class=type(exc).__name__)
+        j.update(status="TIMEOUT" if time.monotonic()>=deadline else "INVALID_EVIDENCE",failure_class=type(exc).__name__)
     finally:
         if j["status"]=="STARTED": j["status"]="INTERRUPTED"
         j["elapsed_seconds"]=round(time.monotonic()-start,6)

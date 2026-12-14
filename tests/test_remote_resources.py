@@ -84,3 +84,24 @@ class RemoteResourcesTests(unittest.TestCase):
         for rows in (self.samples()[1:],self.samples()[:-1]):
             with self.assertRaises(ValueError):
                 rr.feature_capture_brackets(rows,window,0,100)
+
+    def test_sampled_docker_inventory_fails_on_extra_or_missing_container(self):
+        snapshot={"platform":"ruxbase","services":{"app":{"container_id":"a"*64},"postgres":{"container_id":"b"*64}}}
+        for ids in (["a"*64,"b"*64],["a"*64],["a"*64,"b"*64,"c"*64],["a"*64,"a"*64]):
+            with patch.object(rr.docker_resources,"docker",return_value="\n".join(ids)):
+                if len(ids)==2 and len(set(ids))==2:
+                    self.assertEqual(rr.check_container_inventory(snapshot),2)
+                else:
+                    with self.assertRaises(ValueError): rr.check_container_inventory(snapshot)
+        with patch.object(rr.docker_resources,"docker",return_value=""):
+            self.assertEqual(rr.check_container_inventory({"platform":"trailbase","services":{}}),0)
+
+    def test_inventory_receipt_rejects_missing_checks(self):
+        samples=self.samples()
+        capture={"samples":samples,"before":{"snapshot":{"platform":"ruxbase","service_count":2}},
+                 "sampled_inventory":{"scope":"LOCAL_DOCKER_INVENTORY_ONLY","checks":len(samples)+1,
+                                      "expected_container_count":2}}
+        rr.validate_sampled_inventory(capture)
+        for count in (0,len(samples),len(samples)+2):
+            bad=dict(capture,sampled_inventory=dict(capture["sampled_inventory"],checks=count))
+            with self.assertRaises(ValueError): rr.validate_sampled_inventory(bad)

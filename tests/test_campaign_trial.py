@@ -106,3 +106,26 @@ class CampaignTrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(c.v,"guard"),patch.object(c.runner,"run_process") as child:
             with self.assertRaises(FileExistsError): c.run(self.args(),Path(d))
             child.assert_not_called()
+
+    def test_inherited_deadline_refuses_launch_after_preflight(self):
+        import time
+        a=self.args()
+        with tempfile.TemporaryDirectory() as d,patch.object(c.v,"guard"), \
+             patch.object(c.transport.Admission,"validate",return_value={"trial_id":a.trial_id}), \
+             patch.object(c.fixture_admission,"fixture",return_value={}), \
+             patch.object(c.runner,"run_process") as child:
+            result=c.run(a,Path(d)/"trial",absolute_deadline=time.monotonic()-1)
+            child.assert_not_called()
+            self.assertEqual(result["status"],"TIMEOUT")
+
+    def test_child_inherits_earliest_deadline(self):
+        import time
+        a=self.args()
+        limit=time.monotonic()+30
+        with tempfile.TemporaryDirectory() as d,patch.object(c.v,"guard"), \
+             patch.object(c.transport.Admission,"validate",return_value={"trial_id":a.trial_id}), \
+             patch.object(c.fixture_admission,"fixture",return_value={}), \
+             patch.object(c.runner,"run_process",return_value=("TIMEOUT",None)) as child:
+            result=c.run(a,Path(d)/"trial",absolute_deadline=limit)
+            self.assertEqual(child.call_args.args[1],limit)
+            self.assertEqual(result["status"],"TIMEOUT")

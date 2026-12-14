@@ -13,6 +13,7 @@ import aligned_native as a
 import fixture_admission
 import host_admission as h
 import read_bench
+import resources as docker_resources
 import vps_envelope as v
 
 CAPTURE_SECONDS=60
@@ -50,6 +51,39 @@ def align(samples,window,offset_ms,uncertainty_ms):
                 clock_uncertainty_ms=uncertainty_ms,clock_evidence="OPERATOR_DECLARED_NOT_ATTESTED")
 
 
+def check_container_inventory(snapshot):
+    expected=set() if snapshot["platform"]=="trailbase" else {
+        row["container_id"] for row in snapshot["services"].values()}
+    ids=docker_resources.docker(time.monotonic()+1,"ps","-aq","--no-trunc").splitlines()
+    need(all(re.fullmatch(r"[a-f0-9]{64}",x) for x in ids)
+         and len(ids)==len(set(ids)) and set(ids)==expected,"unexpected Docker inventory during capture")
+    return len(ids)
+
+
+class InventorySampler(a.Sampler):
+    def __init__(self,receipt):
+        super().__init__(receipt)
+        self.inventory_checks=0
+
+    def verify(self):
+        super().verify()
+        try:
+            check_container_inventory(self.receipt)
+        except subprocess.SubprocessError as exc:
+            raise ValueError("Docker inventory unavailable") from exc
+        self.inventory_checks+=1
+
+
+def validate_sampled_inventory(capture):
+    row=capture["sampled_inventory"]
+    snapshot=capture["before"]["snapshot"]
+    expected=0 if snapshot["platform"]=="trailbase" else snapshot["service_count"]
+    need(row["scope"]=="LOCAL_DOCKER_INVENTORY_ONLY"
+         and type(row["checks"]) is int and row["checks"]==len(capture["samples"])+1
+         and type(row["expected_container_count"]) is int and row["expected_container_count"]==expected,
+         "sampled inventory evidence incomplete")
+
+
 def capture(args,evidence):
     v.guard(args.confirm_disposable)
     need(re.fullmatch(r"[a-f0-9]{32}",args.trial_id),"invalid trial id")
@@ -58,7 +92,7 @@ def capture(args,evidence):
     duration=FEATURE_CAPTURE_SECONDS if getattr(args,"feature_window",False) else CAPTURE_SECONDS
     evidence.update(before=before,trial_id=args.trial_id,platform=args.platform,
                     capture_seconds=duration)
-    sampler=a.Sampler(before["snapshot"])
+    sampler=InventorySampler(before["snapshot"])
     if duration==FEATURE_CAPTURE_SECONDS: sampler.sample_cap=160
     try:
         sampler.start()
@@ -69,8 +103,11 @@ def capture(args,evidence):
             time.sleep(min(0.25,max(0,deadline-time.monotonic())))
     finally:
         sampler.stop()
-        evidence.update(samples=sampler.samples,error_class=sampler.error)
+        evidence.update(samples=sampler.samples,error_class=sampler.error,
+                        sampled_inventory={"scope":"LOCAL_DOCKER_INVENTORY_ONLY","checks":sampler.inventory_checks,
+                            "expected_container_count":0 if args.platform=="trailbase" else before["snapshot"]["service_count"]})
     need(sampler.error is None,"incomplete sampler")
+    validate_sampled_inventory(evidence)
     args.phase="after"
     after=v.capture(args)
     evidence["after"]=after
@@ -105,6 +142,7 @@ def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
          and workload["platform"]==capture["platform"] and len(workload["trials"])==1,
          "invalid remote workload")
     fixture_admission.scope(workload["fixture"])
+    validate_sampled_inventory(capture)
     before,after=capture["before"],capture["after"]
     v.compare(before,after)
     need(before["platform"]==capture["platform"],"snapshot platform mismatch")
@@ -190,6 +228,7 @@ def reconcile_feature(workload,capture,offset_ms,uncertainty_ms):
     need(capture["kind"]=="REMOTE_SUT_CAPTURE" and capture["status"]=="CAPTURED_REVIEW_REQUIRED"
          and capture["ranked_ready"] is False and capture["capture_seconds"]==FEATURE_CAPTURE_SECONDS
          and capture["error_class"] is None,"incomplete feature capture")
+    validate_sampled_inventory(capture)
     before,after=capture["before"],capture["after"]
     v.compare(before,after)
     need(before["platform"]==capture["platform"],"snapshot platform mismatch")

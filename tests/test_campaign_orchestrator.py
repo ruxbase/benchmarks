@@ -131,3 +131,37 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(saved["slots"][0]["state"],"CONTENT_MATCH_REVIEW_REQUIRED")
             self.assertEqual(c.runner.digest(c.resources.read(root/("b"*32+".reconciled.json"))[0]),
                              evidence["reconciliation_sha256"])
+
+    def test_reserved_run_has_absolute_deadline_and_no_duplicate_launch(self):
+        from types import SimpleNamespace
+        j=self.new()
+        s=c.reserve(j,1001,101000,"b"*32)
+        a=SimpleNamespace(platform=s["platform"],mode=s["mode"],trial_id=s["trial_id"])
+        with tempfile.TemporaryDirectory() as d,patch.object(c,"now",side_effect=[(1002,102000),(1025,125000)]), \
+             patch.object(c.trial,"run",return_value={"status":"TIMEOUT","ranked_ready":False}) as run:
+            root=Path(d)
+            result=c.execute_reserved(root,j,a,root/"native-trial")
+            self.assertEqual(result["status"],"TIMEOUT")
+            self.assertEqual(run.call_args.kwargs["absolute_deadline"],1111)
+            self.assertEqual(j["status"],"INCOMPLETE")
+            self.assertEqual(s["execution_state"],"TIMEOUT")
+            with self.assertRaises(ValueError): c.execute_reserved(root,j,a,root/"another")
+            self.assertEqual(run.call_count,1)
+
+    def test_reserved_run_rejects_wrong_identity(self):
+        from types import SimpleNamespace
+        j=self.new()
+        s=c.reserve(j,1001,101000,"b"*32)
+        a=SimpleNamespace(platform="supabase",mode=s["mode"],trial_id=s["trial_id"])
+        with tempfile.TemporaryDirectory() as d,patch.object(c,"now",return_value=(1002,102000)), \
+             patch.object(c.trial,"run") as run:
+            with self.assertRaises(ValueError): c.execute_reserved(Path(d),j,a,Path(d)/"trial")
+            run.assert_not_called()
+
+    def test_reservation_rejects_insufficient_campaign_time(self):
+        j=self.new()
+        end=j["started_monotonic"]+j["diagnostic_cap_seconds"]
+        with self.assertRaises(ValueError):
+            c.reserve(j,end-2,j["started_unix_ms"]+(j["diagnostic_cap_seconds"]-2)*1000,"b"*32)
+        self.assertEqual(j["status"],"INCOMPLETE")
+        self.assertEqual(j["stop_reason"],"INSUFFICIENT_REMAINING_BUDGET")
