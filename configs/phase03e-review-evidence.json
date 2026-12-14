@@ -1,0 +1,199 @@
+{
+  "schema": 1,
+  "kind": "PHASE03E_DIAGNOSTIC_REVIEW_PACKAGE",
+  "status": "AUTHOR_EVIDENCE_RECONCILED_INDEPENDENT_REVIEW_REQUIRED",
+  "tested_candidate": "f2d7808b7cf89c14fb9afb546ef16b10a3f279c9",
+  "tested_tree": "773c037b6e079628007f4ad5ce5a586af78c0d8b",
+  "integrated_main": "2811ae24b00f524d64887eec789b3b3058379aff",
+  "integrated_tree": "773c037b6e079628007f4ad5ce5a586af78c0d8b",
+  "ranked_ready": false,
+  "competitive_execution": "NOT_RUN",
+  "independent_review": "NOT_ESTABLISHED",
+  "owner_approval": "REQUIRED",
+  "ci": [
+    {
+      "id": 49269224025,
+      "name": "Live Supabase core diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269224053,
+      "name": "Actual full Docker stack envelope diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223912,
+      "name": "Full default Supabase gateway diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269224008,
+      "name": "Live Ruxbase diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269224047,
+      "name": "Aligned campaign resource diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223979,
+      "name": "Supabase fixture SQL diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223926,
+      "name": "PostgreSQL reference and Docker resources diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269224004,
+      "name": "Live TrailBase diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223990,
+      "name": "Actual native TrailBase shared envelope diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223917,
+      "name": "Benchmark engine checks",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223870,
+      "name": "k6 point-read query and mixed diagnostics",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 49269223972,
+      "name": "Live official Appwrite diagnostic",
+      "status": "completed",
+      "conclusion": "success"
+    }
+  ],
+  "artifacts": [
+    {
+      "platform": "ruxbase",
+      "run": 49269224053,
+      "job": 151582843721,
+      "artifact": 16742855195,
+      "zip_sha256": "911d5b891338399c5033d1e704a84cad42e58e8cbc3fefe6073ac6faceb3402a",
+      "entries": 12,
+      "workflow": 4,
+      "entry_sha256": [
+        "05a1c67b37862d3c25a6b3e9667540412a42ddb800721a069d6bd11357acc0e1",
+        "132bf90ad69f43ef8105e50b226796ad4f5444a9d4667e985dcaab3b4e01e653",
+        "38d0144cbb6e627c90d416ee2cef798ffc83f469ac65c3d2e84ada007cfe1f1d",
+        "75f5965ddf07686251e7ad840f317b1ab696cca779f5b8e3e0864846b75068d3",
+        "8ca4e2415f786135bbcffd463611ae1c5e9a7f59fda38dd7503c5b17b2bc65ab",
+        "9f8f30139c6b1b193059e2e5fd5aba2ec84647e87da7201795be56d87e8d6176",
+        "b2b0e3d13878acf555c837d719222383b4181caaa60bff63a94c55449367fb76",
+        "b60ec04bcc93e1cf8360a4905fb469a10fdbc6609655fc72397407ebedeeb168",
+        "c6ee915aedb28fca7455610598967818c2e6d266b3b6d472db45488f3e2c1068",
+        "c932cb529ef14f2a73331954e962ebf891b6f721a6cddc1fc1d0d59c7cdfd131",
+        "e03f2339d6ed184c7eed8a930656abcade1a8f45cd090bc56f47b4cc60d3b824",
+        "ee3fad0ffd4e804151853215a8ece7afb2d7bebb6c6086cb729518944d0d21ea"
+      ]
+    },
+    {
+      "platform": "supabase",
+      "run": 49269224053,
+      "job": 151582843709,
+      "artifact": 16742825774,
+      "zip_sha256": "0e7ebec6b9ced811d29c35119b1c731513f41b7d66900e75baf663fdff1fc0bb",
+      "entries": 12,
+      "workflow": 4,
+      "entry_sha256": [
+        "200c03cb3bdaabefdf6ddbe1291b46cedd9e690d2dec005bf69592cec96b6190",
+        "2078e85ad463badb177f291d7ad056dc67be72cff8a0ba447f34854adfd57833",
+        "3cc64502cfe3254f8784b2b7ed6a85780da61ab23fa01c4bcae72a8d9962c734",
+        "7920d6f21b43ef74e2415839c7e0bcca8fc1667299990a1729f4c3ce30989ac3",
+        "7cae8201a7a36845acd8f1613e9d61e1968ee6dfc08a01d9000d2e7d411f1af7",
+        "90cb45d5e7b0dc73e6eb147a14dc9896ea73381d102fba229a83510bb7fd5440",
+        "9cac41c9332dbbc20d8400bc8fdf4a56678d2bafa1d56df524f6d561ebd3dae3",
+        "aa8ec2ad9d4a5693bb82764b4b38525ea9de38b4681dbaea6b3a50f356644363",
+        "e1bceffe6b84a0e34db739616dac68814f358e21c357038aa94c4f31a986bdc0",
+        "f1f842fefb172c74630c9607e812a15bae3369c2ee028d0d930634879459b8e7",
+        "f256d5b6ded001ed288c6fb9717bd341e5d81b472d4206dfbd1e3a6603794994",
+        "ffd9b526c557f5c5dad730456a977b8aed20c9edb7c138c9c2652e48524317b7"
+      ]
+    },
+    {
+      "platform": "appwrite",
+      "run": 49269224053,
+      "job": 151582843304,
+      "artifact": 16742980453,
+      "zip_sha256": "ab06e927732dcad3515d55297ded761fd57d096536aaa79373867b2a3e11dadd",
+      "entries": 9,
+      "workflow": 3,
+      "entry_sha256": [
+        "064461b133ca6de8a602149cc2dd1c5664dcae282a5b259d96d00a3ab4bf4248",
+        "360e09bcc34670e5c09e6307d38e6038f2656b3b58f12981d311d3805afcf109",
+        "3c5f6b9b2216f684390462744e30bd680b9e34e460510cbeb9e40c13681c041f",
+        "593fdb8185ca46b951f54a1a5259ea0f4e992e58ad07fdbf49693b9464b8538c",
+        "8ebf54656168cdf3a5fea7152ad1b4b50a829f70f1b3c00935a193d5fd395172",
+        "b777ef424831f79faedce4cf2f9b77795d312f480017a8ef3881a55934cd8d67",
+        "ca9f92fb8a98aec39ef8d0bc92c265d1224bbd79185053882a299d60b0267a20",
+        "d7e9a2e4b6558faf3bd1b49c902137d0292d078f8002072c95613ad62b3d4363",
+        "f37cd8b4a7a3174769a581102bbed8f3471634d2c510d1c062f29bfa9c9855dd"
+      ]
+    },
+    {
+      "platform": "trailbase",
+      "run": 49269223990,
+      "job": 151582843567,
+      "artifact": 16741258554,
+      "zip_sha256": "7ef0b27db34328d9f0128f65af23892979479a1fcde090d78748b54fa524233a",
+      "entries": 12,
+      "workflow": 4,
+      "entry_sha256": [
+        "18307fc96d583db77c19c59b2176a64819a0f7abd35f5cc4dd26e8e72702890b",
+        "1b0bd6741b6f8986aaa45f5c1a1a96af83467cfa69456b0f238d34e53a7c0bc3",
+        "490294ee8c36696ac2f7c768fb35788db3704eecc2fe2cbe270ddda0a54412a5",
+        "8bc4deb2f4b96e7a848f603c9835f1717be382afd62e8b840ec9d7f2ae225677",
+        "9b6bd1eabd6bcee5a50823d9a4b1bd56ba69957a298733b3b5be84eb8539dd88",
+        "a4e4172b2748d6c28d2b39c904be519ba7bde16002f6b88b3da84f5544281431",
+        "a8c77a7e8b2ec3b1fbc09e463555268122c73d8cf2fec7337989b08ef014c856",
+        "c8a0f5acd9fc19455f7857a3d90428829ffef5e44d63b1c5c46923a995748f55",
+        "cb0b3285f867dc0139814bcc564a22f42c5499cc372b43de4032b29bd4bdeb20",
+        "e50e421210a80e639608eb8dac05dc643f3735f7791a5fbd29c5d67b9af381b8",
+        "e85e7a1adfd78914cbf492f5e6554f83d91ac8a57d1c089cdc33061d12bd3161",
+        "f7552a4e5c830b124d770dac82f51b2741d93125e580dceb76bf8f1c7f63944c"
+      ]
+    }
+  ],
+  "author_local_recheck": {
+    "archives_sha256_matched": 4,
+    "archive_crc_pass": 4,
+    "raw_entries": 45,
+    "entry_hash_sets_matched": 45,
+    "nominal_window_entries": 30,
+    "whole_workflow_entries": 15,
+    "counter_window_rechecks_pass": 45,
+    "scope": "author recheck only, not independent certification or full raw HTTP receipt reconstruction"
+  },
+  "competitive_gate": {
+    "matched_100k_fixture": "NOT_ESTABLISHED",
+    "actual_vps": "NOT_RUN",
+    "independent_generator": "NOT_RUN",
+    "private_workload_transport": "NOT_ESTABLISHED",
+    "full_campaign_runner": "NOT_ESTABLISHED",
+    "continuous_vps_envelope": "NOT_ESTABLISHED",
+    "network_attribution": "NOT_MEASURED",
+    "methodology_independent_review": "REQUIRED",
+    "owner_decision": "REQUIRED"
+  }
+}
