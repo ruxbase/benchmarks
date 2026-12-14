@@ -2,6 +2,7 @@
 """Bounded synthetic private-link and generator diagnostic; never ranked admission."""
 import argparse
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -36,6 +37,10 @@ def config():
             value["seconds_per_stage"]==10 and value["port"]==PORT and value["payload_bytes"]==len(BODY),
             "invalid link profile")
     return value
+
+
+def profile_hash():
+    return hashlib.sha256(CONFIG.read_bytes()).hexdigest()
 
 
 def private_ip(value):
@@ -84,12 +89,19 @@ def receipt(path):
     return json.loads(raw),hashlib.sha256(raw).hexdigest()
 
 
+def session_identity(sut,generator,sh,gh):
+    pair=h.pair(sut,generator)
+    return {"execution":"OPERATOR_PRIVATE_LINK","host_pair_verified":True,
+            "source_commit":pair["source_commit"],"source_tree":pair["source_tree"],
+            "host_receipt_sha256":{"sut":sh,"generator":gh},"nonce":sut["nonce"]}
+
+
 def bind_session(args,role):
     if args.hosted:
         return {"execution":"HOSTED_LOOPBACK_ONLY","host_pair_verified":False}
     sut,sh=receipt(args.sut)
     generator,gh=receipt(args.generator)
-    pair=h.pair(sut,generator)
+    pair=session_identity(sut,generator,sh,gh)
     own=sut if role=="sut" else generator
     nonce=own["nonce"]
     require(h.fingerprint("machine",nonce,Path("/etc/machine-id").read_text().strip())==own["machine_fingerprint"]
@@ -98,9 +110,7 @@ def bind_session(args,role):
     require(h.command(["git","rev-parse","HEAD"])==pair["source_commit"] and
             h.command(["git","rev-parse","HEAD^{tree}"])==pair["source_tree"] and
             not h.command(["git","status","--porcelain","--untracked-files=all"]),"checkout differs from preflight")
-    return {"execution":"OPERATOR_PRIVATE_LINK","host_pair_verified":True,
-            "source_commit":pair["source_commit"],"source_tree":pair["source_tree"],
-            "host_receipt_sha256":{"sut":sh,"generator":gh},"nonce":nonce}
+    return pair
 
 
 def probe_p95(values):
@@ -194,10 +204,56 @@ def stage(rate,peer,key,folder,hosted,evidence):
         evidence["elapsed_seconds"]=time.monotonic()-start
 
 
+def reconcile(target,generator,session,now=None):
+    now=int(time.time()) if now is None else now
+    for mode,row in (("serve",target),("probe",generator)):
+        require(row["kind"]=="PRIVATE_LINK_GENERATOR_DIAGNOSTIC" and row["mode"]==mode
+                and row["status"]=="PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED" and row["ranked_ready"] is False
+                and row["profile_sha256"]==profile_hash() and all(row[k]==v for k,v in session.items()),
+                "link evidence session mismatch")
+        require(isinstance(row["link_session_fingerprint"],str) and h.HEX64.fullmatch(row["link_session_fingerprint"]),
+                "invalid link fingerprint")
+        start,end=row["started_unix"],row["ended_unix"]
+        require(type(start) is int and type(end) is int and 0<end-start<=155
+                and 0<=now-end<=h.profile()["max_pair_age_seconds"],"invalid link window")
+    require(target["link_session_fingerprint"]==generator["link_session_fingerprint"],"link session changed")
+    require(target["started_unix"]-2<=generator["started_unix"] and
+            generator["ended_unix"]<=target["ended_unix"]+2,"link windows not aligned")
+    require(probe_p95(generator["probe_ms"])==generator["probe_p95_ms"],"probe evidence mismatch")
+    rows=generator["stages"]
+    require([r["rate"] for r in rows]==config()["capacity_rates"],"incomplete generator stages")
+    count=config()["probe_count"]
+    for row in rows:
+        require(row["status"]=="DIAGNOSTIC_PASS" and row["exit_code"]==0 and
+                row["headroom_status"]=="OBSERVED_REVIEW_REQUIRED" and
+                type(row["elapsed_seconds"]) in (int,float) and 10<=row["elapsed_seconds"]<=25 and
+                h.HEX64.fullmatch(row["summary_sha256"]),"invalid generator stage")
+        m=row["measurement"]
+        check={"valid":m["valid"],"invalid":m["invalid"],"dropped":m["dropped"],
+               "iterations":m["valid"],"requests":m["valid"],
+               "latency":{"count":m["valid"],"p(50)":m["p50_ms"],"p(95)":m["p95_ms"],"p(99)":m["p99_ms"]}}
+        require(validate_summary(check,row["rate"])==m,"invalid generator measurement")
+        validate_headroom(row["samples"],10)
+        count+=m["valid"]
+    t=target["target"]
+    require(t["kind"]=="SYNTHETIC_LINK_TARGET" and t["hosted"] is False and t["ranked_ready"] is False
+            and all(type(t[k]) is int for k in ("accepted","total","denied")) and
+            t["accepted"]==t["total"]==count and t["denied"]==0,"target and generator counters differ")
+    return {"kind":"PRIVATE_LINK_PAIR","status":"PRIVATE_LINK_PAIR_REVIEW_REQUIRED","ranked_ready":False,
+            "source_commit":session["source_commit"],"source_tree":session["source_tree"],
+            "host_receipt_sha256":session["host_receipt_sha256"],"profile_sha256":profile_hash(),
+            "matched_requests":count,"highest_tested_rate":rows[-1]["rate"],
+            "physical_host_independence":"NOT_ESTABLISHED","owner_approval":"REQUIRED",
+            "independent_review":"REQUIRED","competitive_admission":"NOT_ESTABLISHED"}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("serve","probe"))
-    for k in ("local","peer","key-file","out"): p.add_argument("--"+k,required=True)
+    p.add_argument("mode",choices=("serve","probe","pair"))
+    for k in ("local","peer","key-file"): p.add_argument("--"+k)
+    p.add_argument("--out",required=True)
+    p.add_argument("--target-receipt")
+    p.add_argument("--probe-receipt")
     p.add_argument("--sut")
     p.add_argument("--generator")
     p.add_argument("--binary")
@@ -208,11 +264,24 @@ def main():
             "mode":a.mode,"competitive_admission":"NOT_ESTABLISHED","physical_host_independence":"NOT_ESTABLISHED"}
     try:
         require(a.confirm_disposable,"explicit disposable confirmation required")
+        if a.mode=="pair":
+            require(not a.hosted and not any((a.local,a.peer,a.key_file,a.binary)),"invalid pair arguments")
+            sut,sh=receipt(a.sut)
+            generator,gh=receipt(a.generator)
+            target,th=receipt(a.target_receipt)
+            probe,ph=receipt(a.probe_receipt)
+            result=reconcile(target,probe,session_identity(sut,generator,sh,gh))
+            result["link_receipt_sha256"]={"target":th,"generator":ph}
+            h.write(a.out,result)
+            return 0
+        require(all((a.local,a.peer,a.key_file)) and not a.target_receipt and not a.probe_receipt,"explicit link arguments required")
         local,peer=addresses(a.local,a.peer,a.hosted)
         result.update(bind_session(a,"sut" if a.mode=="serve" else "generator"))
         route(local,peer,a.hosted)
         key=secret(a.key_file)
-        result["profile_sha256"]=hashlib.sha256(CONFIG.read_bytes()).hexdigest()
+        result["profile_sha256"]=profile_hash()
+        result["link_session_fingerprint"]=hmac.new(bytes.fromhex(key),("rb-link-v1:"+result.get("nonce","hosted")+":"+":".join(sorted((local,peer)))).encode(),hashlib.sha256).hexdigest()
+        result["started_unix"]=int(time.time())
         if a.mode=="serve":
             require(a.binary is not None,"compiled synthetic target required")
             binary=Path(a.binary).resolve(strict=True)
@@ -240,6 +309,7 @@ def main():
                 result["stages"].append(row)
                 stage(rate,peer,key,folder/str(rate),a.hosted,row)
             route(local,peer,a.hosted)
+        result["ended_unix"]=int(time.time())
         result["status"]="HOSTED_LOOPBACK_DIAGNOSTIC_PASS" if a.hosted else "PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED"
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError) as exc:
         result["failure_class"]=type(exc).__name__
