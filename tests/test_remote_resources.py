@@ -57,3 +57,30 @@ class RemoteResourcesTests(unittest.TestCase):
                     dict(raw,within_slo=89),dict(raw,latency_ms={"count":100,"p(50)":1,"p(95)":2,"p(99)":4})):
             with self.assertRaises(ValueError):
                 rr.validate_raw({"mode":"read"},trial,bad)
+
+    def test_feature_window_distinct_from_k6_and_short_window_rejected(self):
+        import remote_resources as rr
+        rows=self.samples()
+        window=dict(kind="remote_feature_workflow_window",start_unix_ms=101000,end_unix_ms=111000)
+        result=rr.align(rows,window,0,100)
+        self.assertEqual(result["covered_seconds"],8)
+        self.assertEqual(result["generator_window"]["kind"],"remote_feature_workflow_window")
+        with self.assertRaises(ValueError):
+            rr.align(rows,dict(window,end_unix_ms=102000),0,100)
+
+    def test_feature_timing_rejects_wall_clock_jump(self):
+        import remote_resources as rr
+        receipt={"feature_window":{"kind":"remote_feature_workflow_window","start_unix_ms":101000,"end_unix_ms":111000},
+                 "feature_monotonic_elapsed_ms":10000}
+        self.assertEqual(rr.feature_window(receipt,90)["end_unix_ms"],111000)
+        for bad in (dict(receipt,feature_monotonic_elapsed_ms=12000),
+                    dict(receipt,feature_monotonic_elapsed_ms=True),
+                    dict(receipt,feature_window=dict(receipt["feature_window"],kind="k6_nominal_arrival_window"))):
+            with self.assertRaises(ValueError): rr.feature_window(bad,90)
+
+    def test_feature_capture_must_bracket_both_uncertain_boundaries(self):
+        window=dict(kind="remote_feature_workflow_window",start_unix_ms=101000,end_unix_ms=111000)
+        rr.feature_capture_brackets(self.samples(),window,0,100)
+        for rows in (self.samples()[1:],self.samples()[:-1]):
+            with self.assertRaises(ValueError):
+                rr.feature_capture_brackets(rows,window,0,100)

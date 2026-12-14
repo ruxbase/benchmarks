@@ -50,3 +50,20 @@ assert.deepEqual(direct.headers('owner-token'),{Authorization:'Bearer owner-toke
 for(const bad of ['https://external.invalid',null,'native_api',{}])assert.throws(()=>transport(bad,'anon-key'));
 """.replace("MODULE",repr(module))
         subprocess.run(["node","--input-type=module","-e",script],check=True,timeout=10,capture_output=True)
+
+    def test_private_gateway_literal_only(self):
+        module=(Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs").as_uri()
+        script=r"""
+import {transport} from MODULE;
+import assert from 'node:assert/strict';
+const route=transport('private_official_envoy_gateway','anon','http://10.1.2.3:18080');
+assert.equal(route.rest,'http://10.1.2.3:18080/rest/v1/bench_posts');
+assert.equal(new URL(route.websocket).origin,'ws://10.1.2.3:18080');
+for(const bad of ['http://127.0.0.1:18080','http://8.8.8.8:18080','http://10.1.2.3:80',
+ 'http://10.1.2.3:18080/','http://10.1.2.3:18080/path','http://10.1.2.3:18080@8.8.8.8',
+ 'http://010.1.2.3:18080','http://172.32.0.1:18080','https://10.1.2.3:18080']) {
+ assert.throws(()=>transport('private_official_envoy_gateway','anon',bad));
+}
+assert.throws(()=>transport('official_envoy_gateway','anon','http://10.1.2.3:18080'));
+""".replace("MODULE",repr(module))
+        subprocess.run(["node","--input-type=module","-e",script],check=True,timeout=10,capture_output=True)
