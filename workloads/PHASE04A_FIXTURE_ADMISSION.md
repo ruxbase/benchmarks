@@ -1,0 +1,30 @@
+# Phase 04A — exact competitive fixture content gate (E04, partial)
+
+PR #56 merged 867346f6af26ffe8f69fd2af1deeb68f0c8a9016, 9/9 CI on 7973eac3d06e551207c7a701a48b6be566f4a4ee. No independent review submission observed on PR #56; E01 remains REQUIRED. No operator admission or actual VPS run authorized by this merge. Continue only bounded preparation of execution blockers.
+
+## Canonical fixture
+
+Use the existing medium profile, seed 42: 100,000 posts, 100,000 comments, 100 tenants, 200 users, 400 categories, **200,700 total rows**. Generate once outside the checkout and verify on each host.
+
+```sh
+python3 dataset.py generate --profile medium --seed 42 --out /tmp/rb-medium
+python3 dataset.py verify --dir /tmp/rb-medium
+```
+
+The dedicated 5-minute CI preparation checks the existing Appwrite read-only ACL payload export, Supabase SQL export and actual SQLite import (synthetic auth shim) at full medium size. This is not native API provisioning or performance measurement. Ruxbase uses the same canonical fixture via its existing ordinary schema/batch setup path; medium API provisioning is untested. No credentials or generated datasets are uploaded.
+
+## Operator scan contract (after explicit host authorization)
+
+After each actual platform load and before measurement, use a separate read-only persisted scan of all five tables. Ruxbase existing paginated privileged verification, Supabase read-only SQL, Appwrite existing setup-key readback, TrailBase read-only SQLite are starting points; their actual medium export integration is still pending. Do not use the generator or seed file as if it were a runtime scan. Normalize only native metadata (logical ID, native boolean representation, omit private auth IDs); never regenerate content, repair errors or discard missing/extra rows. Write exactly five canonical ASCII JSONL files named tenants/users/categories/posts/comments.jsonl, in logical-ID order, via dataset.encoded; no credentials or user metadata beyond synthetic canonical columns. Preserve raw native evidence privately and bind it to the actual runtime, source revision, operator, timestamps, auth mapping, ACLs and indexes for independent review. Privileged scan is setup/verification only, not timed.
+
+```sh
+python3 fixture_admission.py scan --platform ruxbase --fixture /tmp/rb-medium --scan /tmp/rb-ruxbase-scan --out /tmp/rb-ruxbase-scan.json
+# Repeat for supabase, appwrite, trailbase with distinct actual scan folders.
+python3 fixture_admission.py compare --fixture /tmp/rb-medium --ruxbase /tmp/rb-ruxbase-scan.json --supabase /tmp/rb-supabase-scan.json --appwrite /tmp/rb-appwrite-scan.json --trailbase /tmp/rb-trailbase-scan.json --out /tmp/rb-fixture-comparison.json
+```
+
+The checker compares every canonical byte against the deterministic fixture, rejects altered values/types, truncated/extra/duplicate/out-of-order rows, missing files and symlinks. A successful result means only content matches; submitted scan provenance is not authenticated. An attacker can copy fixture files or fabricate receipts, so E04 remains HOLD until live platform export adapters and independent runtime/auth/index verification exist. No claim of equivalent native ACLs. Appwrite B01/B02/B05 exclusions and TrailBase ACK cohorts preserved.
+
+## Next bounded execution gates
+
+E01 independent review and owner decision; E02 actual two-host preflight/link; E03 actual shared 5 CPU/6 GiB envelope and continuous enforcement; E04 real platform 100k loads plus scans; E05 private remote transport and unified runner; E06 approved cohorts/SLOs. Phase 04A changes only preparation and content reconciliation, not production, workload timing, fixture schema or policies. Competitive cap 7200 seconds (5280 planned workload). No ranked execution.
