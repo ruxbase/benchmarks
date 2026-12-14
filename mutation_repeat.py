@@ -29,19 +29,21 @@ def actors(platform,origin,tokens,anon_key):
         require(auth_probe.valid_token(anon_key) and anon_key not in tokens,"anonymous key required")
 
 
-def repeat_crud(platform,origin,tokens,scan,evidence,*,anon_key=None):
+def repeat_crud(platform,origin,tokens,scan,evidence,*,anon_key=None,gateway=False):
     actors(platform,origin,tokens,anon_key)
     start=time.monotonic()
     deadline=start+CRUD_CAP
+    require(not gateway or platform=="supabase","gateway requires Supabase")
     evidence.update(kind="REPEATED_CREATE_READ_DELETE_DIAGNOSTIC",platform=platform,status="INCOMPLETE",
-                    ranked_ready=False,cap_seconds=CRUD_CAP,rounds=[{"round":i+1,"status":"NOT_RUN"} for i in range(ROUNDS)],
+                    ranked_ready=False,topology="official_envoy_gateway" if gateway else ("direct_rest" if platform=="supabase" else "native_api"),
+                    cap_seconds=CRUD_CAP,rounds=[{"round":i+1,"status":"NOT_RUN"} for i in range(ROUNDS)],
                     completed_rounds=0,cleanup="NOT_VERIFIED")
     seen=set()
     try:
         for cycle in evidence["rounds"]:
             require(time.monotonic()<deadline-10,"insufficient CRUD budget")
             cycle["status"]="INCOMPLETE"
-            crud_records.run(platform,origin,tokens,scan,cycle,anon_key=anon_key,deadline=deadline)
+            crud_records.run(platform,origin,tokens,scan,cycle,anon_key=anon_key,deadline=deadline,**({"gateway":True} if gateway else {}))
             require(cycle["status"]=="DIAGNOSTIC_PASS" and cycle["cleanup"]=="PASS" and
                     tuple(cycle[k] for k in ("created","read_verified","deleted","create_denied","read_denied","delete_denied"))==(1,2,1,4,2,3),
                     "incomplete lifecycle evidence")

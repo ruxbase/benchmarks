@@ -25,6 +25,9 @@ import realtime_repeat
 import storage_repeat
 import supabase_storage
 import sources
+import strict_gateway
+import crud_records
+import mutation_repeat
 from live_supabase import cmd, persisted, point
 
 PORT=18080
@@ -476,6 +479,21 @@ def run(source,out):
         require(code==200 and body["user"]["id"]==mapping[peer["id"]],"gateway peer login failed")
         peer_token=body["access_token"]
         require(len(set(tokens+[peer_token,anon,service]))==5,"gateway peer identity mismatch")
+        stage="gateway strict ordinary update authorization"
+        peer_row=posts[100]
+        def policy_snapshot():
+            sql="SELECT row_to_json(q) FROM (SELECT "+",".join(seed_supabase.COLUMNS["posts"])+" FROM public.bench_posts WHERE id IN ("+",".join("'"+x["id"]+"'" for x in (a,b,peer_row))+") ORDER BY id) q;"
+            return [json.loads(line) for line in persisted(stack,compose,sql).splitlines() if line]
+        result["gateway_strict_policy"]={}
+        strict_gateway.run(api,policy_snapshot,a,b,peer_row,[tokens[0],peer_token,tokens[1]],anon,result["gateway_strict_policy"])
+        require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"strict policy changed canonical fixture")
+        stage="gateway repeated ordinary CRUD lifecycle"
+        persisted(stack,compose,crud_records.PG_SCHEMA)
+        def scan_crud():
+            return [json.loads(line) for line in persisted(stack,compose,"SELECT row_to_json(q) FROM public.bench_crud q ORDER BY id;").splitlines() if line]
+        result["gateway_crud"]={}
+        mutation_repeat.repeat_crud("supabase",ORIGIN,[tokens[0],peer_token,tokens[1]],scan_crud,result["gateway_crud"],anon_key=anon,gateway=True)
+        require(result["gateway_crud"]["topology"]=="official_envoy_gateway" and scan_crud()==[],"gateway CRUD scope mismatch")
         stage="gateway Realtime exact repeated delivery"
         persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
         payload={"rows":[a,b],"tokens":[tokens[0],peer_token,tokens[1]],"anon":anon,
