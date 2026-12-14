@@ -18,6 +18,7 @@ class StorageWitnessTests(unittest.TestCase):
                  "private_route_rechecked":True,"remote_transport":binding,
                  "feature_window":{"kind":"remote_feature_workflow_window","start_unix_ms":10000,"end_unix_ms":20000},
                  "storage":{"status":"API_LIFECYCLE_OBSERVED_REVIEW_REQUIRED","trial_object_id":owner,
+                            "live_checkpoint_start_unix_ms":14000,"live_checkpoint_end_unix_ms":16000,
                             "negative_object_ids":negatives,"denied_uploads":2,"denied_deletes":2,"denied_downloads":2,
                             "uploaded":1,"deleted":1,"download_verified":True,"file_bytes":65536,
                             "file_sha256":storage_repeat.DIGEST,"independent_sut_verification":"REQUIRED"}}
@@ -60,3 +61,13 @@ class StorageWitnessTests(unittest.TestCase):
             elif field=="negative_object_ids": bad["storage"][field]=[]
             else: bad["storage"][field]=1
             with self.assertRaises(ValueError): w.reconcile(bad,s,0,100)
+
+    def test_live_snapshot_must_be_inside_confirmed_present_interval(self):
+        r,s=self.inputs()
+        for timestamp in (13999,14000,16000,16001):
+            bad=copy.deepcopy(s)
+            bad["snapshots"][1]["observed_unix_ms"]=timestamp
+            with self.assertRaises(ValueError): w.reconcile(r,bad,0,100)
+        bad=copy.deepcopy(r)
+        bad["storage"]["live_checkpoint_end_unix_ms"]=14000
+        with self.assertRaises(ValueError): w.reconcile(bad,s,0,100)

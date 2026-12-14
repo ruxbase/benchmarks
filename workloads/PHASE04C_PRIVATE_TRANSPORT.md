@@ -64,3 +64,5 @@ python3 storage_witness.py --workload /private/feature.json --witness /private/s
 ```
 
 Result remains CONTENT_MATCH_REVIEW_REQUIRED / HOLD. No actual SUT evidence collected in CI or by this change. Automated platform-specific capture adapters and independent review remain required; do not claim B08 PASS or reuse a mutated fixture on this basis alone.
+
+The live checkpoint must fall conservatively within the generator's confirmed-present interval: after successful owner/peer and denial download checks and before the owner delete. A missed or too-short interval remains incomplete; the timed operation is not delayed to manufacture a checkpoint. Pre-change receipts without these timestamps are not eligible for this checker.

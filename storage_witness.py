@@ -56,6 +56,9 @@ def reconcile(receipt,witness,offset_ms,uncertainty_ms):
     start,end=window["start_unix_ms"],window["end_unix_ms"]
     need(window["kind"]=="remote_feature_workflow_window" and type(start) is int and type(end) is int
          and 0<end-start<=90000,"invalid feature window")
+    live_start,live_end=row["live_checkpoint_start_unix_ms"],row["live_checkpoint_end_unix_ms"]
+    need(type(live_start) is int and type(live_end) is int and start<=live_start<live_end<=end,
+         "invalid confirmed live interval")
     snapshots=witness["snapshots"]
     need(isinstance(snapshots,list) and len(snapshots)==3,"exact three checkpoints required")
     for snap,phase in zip(snapshots,("before","live","after")):
@@ -64,7 +67,7 @@ def reconcile(receipt,witness,offset_ms,uncertainty_ms):
              and re.fullmatch(r"[a-f0-9]{64}",snap["native_export_sha256"]),"invalid storage checkpoint")
     before,live,after=snapshots
     need(before["observed_unix_ms"]<=start+offset_ms-uncertainty_ms
-         and start+offset_ms+uncertainty_ms<=live["observed_unix_ms"]<=end+offset_ms-uncertainty_ms
+         and live_start+offset_ms+uncertainty_ms<=live["observed_unix_ms"]<=live_end+offset_ms-uncertainty_ms
          and after["observed_unix_ms"]>=end+offset_ms+uncertainty_ms
          and after["observed_unix_ms"]-before["observed_unix_ms"]<=180000,"unbracketed checkpoints")
     for snap in (before,after):
