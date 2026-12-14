@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 
 import dataset
 import remote_features as f
@@ -172,11 +173,14 @@ def run(platform,admission,manifest,actors,evidence):
     evidence.update(uploaded=1,owner_upload_ms=upload_ms,phase="download_and_isolation")
     verify()
     get=f.storage_download(platform,admission,manifest,actors,item,evidence)
+    # The object is confirmed present after every negative create attempt.
+    evidence["live_checkpoint_start_unix_ms"]=time.time_ns()//1000000
     for actor in ([actors["peer"],foreign,None] if platform in ("supabase","trailbase") else [foreign,None]):
         delete_denied(delete(actor))
         verify()
         expect_bytes(get)
         evidence["denied_deletes"]+=1
+    evidence["live_checkpoint_end_unix_ms"]=time.time_ns()//1000000
     evidence["phase"]="owner_delete"
     reply=delete(owner)
     deleted(reply)
