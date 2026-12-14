@@ -1,5 +1,6 @@
 """Full default Supabase stack and Envoy HTTP diagnostic on isolated hosted CI."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import http.client
 import json
@@ -16,6 +17,8 @@ from urllib.parse import urlencode
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
+import live_fixture_scan
+import fixture_admission
 import phase03_topology as topology
 import read_bench
 import report
@@ -378,7 +381,7 @@ def gateway_ladder(out,fixture,manifest,token,anon,evidence):
         require(time.monotonic()<=deadline,"gateway ladder accounting deadline exceeded")
 
 
-def run(source,out):
+def run(source,out,medium_seed_only=False):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")
     require(not cmd(["docker","ps","-aq"]).strip() and not cmd(["docker","volume","ls","-q"]).strip(),
@@ -397,6 +400,8 @@ def run(source,out):
             "gateway_realtime_verified":False,"gateway_storage_verified":False,
             "resource_equivalence":"NOT_ESTABLISHED","registry_digests_verified":False,
             "optional_overlays":"NOT_REVIEWED","cleanup":"NOT_RUN"}
+    if medium_seed_only:
+        result.update(kind="SUPABASE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",fixture_profile="medium")
     stage="generate private config"
     compose=None
     try:
@@ -424,6 +429,8 @@ def run(source,out):
         result["effective_source_inventory"]=topology.inspect_supabase(model,pin,sorted(topology.SUBSET))
         validate_isolation(model,stack)
         import platform_envelope
+        if medium_seed_only:
+            live_fixture_scan.guard_medium(platform_envelope.enabled())
         if platform_envelope.enabled():
             resource_override=out/"resource.override.yml"
             private(resource_override,platform_envelope.overlay(model,"supabase"))
@@ -448,11 +455,12 @@ def run(source,out):
             import aligned_native
             aligned_native.bind(result["runtime_before"]["shared_envelope"],out/"workflow-resources")
         stage="seed synthetic accounts through gateway"
-        with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":POSTS}}):
-            manifest=dataset.generate(out/"fixture","small",42)
+        with (nullcontext() if medium_seed_only else patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":POSTS}})):
+            manifest=dataset.generate(out/"fixture","medium" if medium_seed_only else "small",42)
             require(dataset.verify(out/"fixture")==manifest,"canonical fixture invalid")
             result["fixture"]=manifest
-            users=list(dataset.rows("users",POSTS,42))
+            if medium_seed_only: fixture_admission.scope(manifest)
+            users=list(dataset.rows("users",manifest["post_count"],42))
             mapping={};passwords={}
             for u in users:
                 password=secrets.token_urlsafe(24)
@@ -464,8 +472,14 @@ def run(source,out):
             private(out/"map.private.json",json.dumps(mapping))
             seed_supabase.export_sql(out/"fixture",out/"map.private.json",out/"fixture.private.sql",True)
         stage="import canonical fixture"
-        persisted(stack,compose,(out/"fixture.private.sql").read_text())
-        result["verified_rows"]=canonical_scan(stack,compose,manifest)
+        if medium_seed_only:
+            cmd(compose+["exec","-T","db","psql","-X","-q","-v","ON_ERROR_STOP=1","-U","postgres","-d","postgres"],
+                stack,timeout=150,input=(out/"fixture.private.sql").read_text())
+            result["persisted_before"]=live_fixture_scan.postgres_scan(lambda sql:persisted(stack,compose,sql),manifest,mapping)
+            result["verified_rows"]={t:v["rows"] for t,v in result["persisted_before"].items()}
+        else:
+            persisted(stack,compose,(out/"fixture.private.sql").read_text())
+            result["verified_rows"]=canonical_scan(stack,compose,manifest)
         stage="gateway ordinary login and tenant probes"
         tokens=[]
         for i in (0,2):
@@ -474,7 +488,7 @@ def run(source,out):
             require(code==200 and body["user"]["id"]==mapping[u["id"]],"gateway ordinary login failed")
             tokens.append(body["access_token"])
         require(len(set(tokens+[anon,service]))==4,"ordinary identity mismatch")
-        posts=list(dataset.rows("posts",POSTS,42))
+        posts=list(dataset.rows("posts",manifest["post_count"],42))
         a,b=posts[:2]
         path=lambda row:"/rest/v1"+point(row)
         for own,other,token in ((a,b,tokens[0]),(b,a,tokens[1])):
@@ -502,72 +516,79 @@ def run(source,out):
         require(api("PATCH",path(a),anon,tokens[0],{"title":a["title"]},"return=representation")==(200,[a]),
                 "gateway restore failed")
         require(api("GET",path(b),anon,tokens[1])==(200,[b]),"gateway foreign record changed")
-        result["restored_rows"]=canonical_scan(stack,compose,manifest)
-        stage="gateway ordinary authentication concurrency"
-        import auth_load
-        result["gateway_auth_concurrency"]={}
-        auth_load.run("supabase",ORIGIN,manifest,{u["id"]:{"email":u["email"],"password":passwords[u["id"]]} for u in users},
-                      result["gateway_auth_concurrency"],anon_key=anon)
-        stage="gateway timed read and query"
-        result["timed"]={}
-        timed(out,out/"fixture",manifest,tokens[0],anon,result["timed"])
-        stage="gateway peer ordinary login"
-        peer=users[1]
-        code,body=api("POST","/auth/v1/token?grant_type=password",anon,
-                      body={"email":peer["email"],"password":passwords[peer["id"]]})
-        require(code==200 and body["user"]["id"]==mapping[peer["id"]],"gateway peer login failed")
-        peer_token=body["access_token"]
-        require(len(set(tokens+[peer_token,anon,service]))==5,"gateway peer identity mismatch")
-        stage="gateway strict ordinary update authorization"
-        peer_row=posts[100]
-        def policy_snapshot():
-            sql="SELECT row_to_json(q) FROM (SELECT "+",".join(seed_supabase.COLUMNS["posts"])+" FROM public.bench_posts WHERE id IN ("+",".join("'"+x["id"]+"'" for x in (a,b,peer_row))+") ORDER BY id) q;"
-            return [json.loads(line) for line in persisted(stack,compose,sql).splitlines() if line]
-        result["gateway_strict_policy"]={}
-        strict_gateway.run(api,policy_snapshot,a,b,peer_row,[tokens[0],peer_token,tokens[1]],anon,result["gateway_strict_policy"])
-        require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"strict policy changed canonical fixture")
-        stage="gateway repeated ordinary CRUD lifecycle"
-        persisted(stack,compose,crud_records.PG_SCHEMA)
-        def scan_crud():
-            return [json.loads(line) for line in persisted(stack,compose,"SELECT row_to_json(q) FROM public.bench_crud q ORDER BY id;").splitlines() if line]
-        result["gateway_crud"]={}
-        mutation_repeat.repeat_crud("supabase",ORIGIN,[tokens[0],peer_token,tokens[1]],scan_crud,result["gateway_crud"],anon_key=anon,gateway=True)
-        require(result["gateway_crud"]["topology"]=="official_envoy_gateway" and scan_crud()==[],"gateway CRUD scope mismatch")
-        stage="gateway repeated timed ordinary 80/20 mixed workload"
-        result["gateway_mixed"]={}
-        def verify_mixed_posts():
-            counts=canonical_scan(stack,compose,manifest)
-            require(counts==result["verified_rows"],"gateway mixed fixture changed")
-            return counts["posts"]
-        live_mixed.run("supabase",ORIGIN,out/"fixture",manifest,tokens[0],out/"gateway-mixed",
-                       result["gateway_mixed"],verify_mixed_posts,anon_key=anon,gateway=True)
-        require(result["gateway_mixed"]["topology"]=="official_envoy_gateway","gateway mixed route mismatch")
-        stage="gateway Realtime exact repeated delivery"
-        persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
-        payload={"rows":[a,b],"tokens":[tokens[0],peer_token,tokens[1]],"anon":anon,
-                 "topology":"official_envoy_gateway"}
-        script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
-        result["gateway_realtime"]={}
-        def realtime_round(receipt,deadline):
-            realtime_repeat.node_round(script,payload,receipt,deadline,85)
-            require(receipt.get("topology")=="official_envoy_gateway","Realtime route evidence mismatch")
-        realtime_repeat.run("supabase",realtime_round,result["gateway_realtime"])
-        require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"Realtime restoration mismatch")
-        result["gateway_realtime_verified"]=True
-        stage="gateway protected Storage repeated lifecycle"
-        result["gateway_storage"]={}
-        def storage_round(receipt,deadline):
-            supabase_storage.probe(service,anon,tokens[0],peer_token,tokens[1],
-                mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
-                lambda sql:persisted(stack,compose,sql),receipt,gateway=True)
-            require(receipt.get("topology")=="official_envoy_gateway","Storage route evidence mismatch")
-        storage_repeat.run("supabase",storage_round,result["gateway_storage"])
-        result["gateway_storage_verified"]=True
-        stage="gateway bounded read stress ladder"
-        result["gateway_stress"]={}
-        gateway_ladder(out,out/"fixture",manifest,tokens[0],anon,result["gateway_stress"])
+        if not medium_seed_only:
+            result["restored_rows"]=canonical_scan(stack,compose,manifest)
+        if not medium_seed_only:
+            stage="gateway ordinary authentication concurrency"
+            import auth_load
+            result["gateway_auth_concurrency"]={}
+            auth_load.run("supabase",ORIGIN,manifest,{u["id"]:{"email":u["email"],"password":passwords[u["id"]]} for u in users},
+                          result["gateway_auth_concurrency"],anon_key=anon)
+            stage="gateway timed read and query"
+            result["timed"]={}
+            timed(out,out/"fixture",manifest,tokens[0],anon,result["timed"])
+            stage="gateway peer ordinary login"
+            peer=users[1]
+            code,body=api("POST","/auth/v1/token?grant_type=password",anon,
+                          body={"email":peer["email"],"password":passwords[peer["id"]]})
+            require(code==200 and body["user"]["id"]==mapping[peer["id"]],"gateway peer login failed")
+            peer_token=body["access_token"]
+            require(len(set(tokens+[peer_token,anon,service]))==5,"gateway peer identity mismatch")
+            stage="gateway strict ordinary update authorization"
+            peer_row=posts[100]
+            def policy_snapshot():
+                sql="SELECT row_to_json(q) FROM (SELECT "+",".join(seed_supabase.COLUMNS["posts"])+" FROM public.bench_posts WHERE id IN ("+",".join("'"+x["id"]+"'" for x in (a,b,peer_row))+") ORDER BY id) q;"
+                return [json.loads(line) for line in persisted(stack,compose,sql).splitlines() if line]
+            result["gateway_strict_policy"]={}
+            strict_gateway.run(api,policy_snapshot,a,b,peer_row,[tokens[0],peer_token,tokens[1]],anon,result["gateway_strict_policy"])
+            require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"strict policy changed canonical fixture")
+            stage="gateway repeated ordinary CRUD lifecycle"
+            persisted(stack,compose,crud_records.PG_SCHEMA)
+            def scan_crud():
+                return [json.loads(line) for line in persisted(stack,compose,"SELECT row_to_json(q) FROM public.bench_crud q ORDER BY id;").splitlines() if line]
+            result["gateway_crud"]={}
+            mutation_repeat.repeat_crud("supabase",ORIGIN,[tokens[0],peer_token,tokens[1]],scan_crud,result["gateway_crud"],anon_key=anon,gateway=True)
+            require(result["gateway_crud"]["topology"]=="official_envoy_gateway" and scan_crud()==[],"gateway CRUD scope mismatch")
+            stage="gateway repeated timed ordinary 80/20 mixed workload"
+            result["gateway_mixed"]={}
+            def verify_mixed_posts():
+                counts=canonical_scan(stack,compose,manifest)
+                require(counts==result["verified_rows"],"gateway mixed fixture changed")
+                return counts["posts"]
+            live_mixed.run("supabase",ORIGIN,out/"fixture",manifest,tokens[0],out/"gateway-mixed",
+                           result["gateway_mixed"],verify_mixed_posts,anon_key=anon,gateway=True)
+            require(result["gateway_mixed"]["topology"]=="official_envoy_gateway","gateway mixed route mismatch")
+            stage="gateway Realtime exact repeated delivery"
+            persisted(stack,compose,"ALTER PUBLICATION supabase_realtime ADD TABLE public.bench_posts;")
+            payload={"rows":[a,b],"tokens":[tokens[0],peer_token,tokens[1]],"anon":anon,
+                     "topology":"official_envoy_gateway"}
+            script=Path(__file__).resolve().parents[1]/"workloads/supabase-realtime.mjs"
+            result["gateway_realtime"]={}
+            def realtime_round(receipt,deadline):
+                realtime_repeat.node_round(script,payload,receipt,deadline,85)
+                require(receipt.get("topology")=="official_envoy_gateway","Realtime route evidence mismatch")
+            realtime_repeat.run("supabase",realtime_round,result["gateway_realtime"])
+            require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"Realtime restoration mismatch")
+            result["gateway_realtime_verified"]=True
+            stage="gateway protected Storage repeated lifecycle"
+            result["gateway_storage"]={}
+            def storage_round(receipt,deadline):
+                supabase_storage.probe(service,anon,tokens[0],peer_token,tokens[1],
+                    mapping[users[0]["id"]],users[0]["tenant_id"],users[2]["tenant_id"],
+                    lambda sql:persisted(stack,compose,sql),receipt,gateway=True)
+                require(receipt.get("topology")=="official_envoy_gateway","Storage route evidence mismatch")
+            storage_repeat.run("supabase",storage_round,result["gateway_storage"])
+            result["gateway_storage_verified"]=True
+            stage="gateway bounded read stress ladder"
+            result["gateway_stress"]={}
+            gateway_ladder(out,out/"fixture",manifest,tokens[0],anon,result["gateway_stress"])
         stage="verify final canonical rows and service identities"
-        require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"final row scan mismatch")
+        if medium_seed_only:
+            result["persisted_after"]=live_fixture_scan.postgres_scan(lambda sql:persisted(stack,compose,sql),manifest,mapping)
+            require(result["persisted_after"]==result["persisted_before"]==manifest["tables"],"medium fixture content mismatch")
+            result["native_fixture_content_verified"]=True
+        else:
+            require(canonical_scan(stack,compose,manifest)==result["verified_rows"],"final row scan mismatch")
         result["runtime_after"]={}
         runtime_inventory.observe_ci("supabase",project,ORIGIN,model["services"],out/"runtime-after",result["runtime_after"])
         before=result["runtime_before"]["inventory"]["services"]
@@ -604,7 +625,8 @@ if __name__=="__main__":
     p.add_argument("--source",required=True)
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--medium-seed-only",action="store_true")
     a=p.parse_args()
     if not a.confirm_disposable:
         raise SystemExit(2)
-    raise SystemExit(run(a.source,a.out))
+    raise SystemExit(run(a.source,a.out,a.medium_seed_only))
