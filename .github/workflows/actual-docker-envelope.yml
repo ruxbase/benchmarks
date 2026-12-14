@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'aligned_native.py'
+      - 'auth_load.py'
+      - 'mutation_repeat.py'
+      - 'realtime_repeat.py'
+      - 'storage_repeat.py'
       - 'tests/test_aligned_native.py'
       - 'read_bench.py'
       - 'platform_envelope.py'

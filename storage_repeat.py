@@ -26,6 +26,8 @@ SCOPES={
 }
 
 
+import aligned_native
+
 def require(ok,reason):
     if not ok:
         raise ValueError(reason)
@@ -45,6 +47,7 @@ def validate(platform,receipt):
             "invalid storage operation latency")
 
 
+@aligned_native.workflow("B08")
 def run(platform,probe,evidence):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
             "fresh hosted CI required")

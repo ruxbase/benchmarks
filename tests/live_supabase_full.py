@@ -418,7 +418,7 @@ def run(source,out):
         require(set(result["runtime_before"]["inventory"]["services"])==topology.EXPECTED,"runtime service membership mismatch")
         if platform_envelope.enabled():
             import aligned_native
-            aligned_native.bind(result["runtime_before"]["shared_envelope"])
+            aligned_native.bind(result["runtime_before"]["shared_envelope"],out/"workflow-resources")
         stage="seed synthetic accounts through gateway"
         with patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":POSTS}}):
             manifest=dataset.generate(out/"fixture","small",42)
@@ -475,6 +475,11 @@ def run(source,out):
                 "gateway restore failed")
         require(api("GET",path(b),anon,tokens[1])==(200,[b]),"gateway foreign record changed")
         result["restored_rows"]=canonical_scan(stack,compose,manifest)
+        stage="gateway ordinary authentication concurrency"
+        import auth_load
+        result["gateway_auth_concurrency"]={}
+        auth_load.run("supabase",ORIGIN,manifest,{u["id"]:{"email":u["email"],"password":passwords[u["id"]]} for u in users},
+                      result["gateway_auth_concurrency"],anon_key=anon)
         stage="gateway timed read and query"
         result["timed"]={}
         timed(out,out/"fixture",manifest,tokens[0],anon,result["timed"])

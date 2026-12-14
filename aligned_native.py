@@ -4,6 +4,8 @@ Parent counters include all verified service subtrees, not the local generator.
 No comparative admission, no RSS or continuous peak claim.
 """
 import hashlib
+import functools
+import inspect
 import json
 import math
 import os
@@ -18,6 +20,7 @@ import platform_envelope as p
 import resource_envelope as e
 
 BOUND=None
+WORKFLOW_OUT=None
 FIELDS=("wall_ms","monotonic_ns","cpu_usage_usec","memory_bytes","swap_bytes","oom","oom_kill")
 
 
@@ -65,14 +68,17 @@ def summarize(samples,window):
             "disk_network":"NOT_MEASURED","generator_admission":"NOT_ESTABLISHED"}
 
 
-def bind(receipt):
-    global BOUND
+def bind(receipt,workflow_out=None):
+    global BOUND,WORKFLOW_OUT
     need(p.enabled(),"explicit hosted envelope required")
     platform=receipt["platform"]
     expected={"trailbase"} if platform=="trailbase" else p.expected_services(platform)
     need(receipt["status"]==p.STATUS and receipt["ranked_ready"] is False and receipt["stable_snapshot"] is True
          and receipt["profile"]==p.PROFILE and set(receipt["services"])==expected,"unverified envelope binding")
     need(BOUND is None,"duplicate envelope binding")
+    if workflow_out is not None:
+        WORKFLOW_OUT=Path(workflow_out)
+        WORKFLOW_OUT.mkdir(mode=0o700,exist_ok=False)
     BOUND=receipt
 
 
@@ -92,6 +98,7 @@ class Sampler:
         self.thread=None
         self.error=None
         self.inode=None
+        self.sample_cap=120
 
     def verify(self):
         stat=self.root.stat()
@@ -126,7 +133,7 @@ class Sampler:
     def loop(self):
         try:
             while not self.done.wait(1):
-                need(len(self.samples)<119,"sample cap exceeded")
+                need(len(self.samples)<self.sample_cap-1,"sample cap exceeded")
                 self.sample()
         except (ValueError,OSError,KeyError,TypeError) as exc:
             self.error=type(exc).__name__
@@ -153,3 +160,101 @@ class Sampler:
                       platform=self.receipt["platform"],service_count=len(self.paths),
                       profile=self.receipt["profile"])
         return result
+
+
+    def finish_workflow(self,begin,end,path,scenario,workload_status):
+        # After stopping the polling thread, take an explicit final boundary
+        # snapshot, even for workflows shorter than the polling interval.
+        if self.error is None:
+            try:
+                self.sample()
+            except (ValueError,OSError,KeyError,TypeError) as exc:
+                self.error=type(exc).__name__
+        raw={"kind":"WORKFLOW_NATIVE_RAW","ranked_ready":False,
+             "platform":self.receipt["platform"],"scenario":scenario,
+             "workload_status":workload_status,"envelope":self.receipt,
+             "workload_begin_monotonic_ns":begin,"workload_end_monotonic_ns":end,
+             "samples":self.samples,"error_class":self.error}
+        with Path(path).open("x") as f:
+            json.dump(raw,f,sort_keys=True,allow_nan=False)
+        need(self.error is None,"incomplete workflow resource collection")
+        result=summarize_workflow(self.samples,begin,end)
+        result.update(platform=self.receipt["platform"],scenario=scenario,
+                      workload_status=workload_status,service_count=len(self.paths),
+                      profile=self.receipt["profile"],evidence_file=Path(path).name,
+                      evidence_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest())
+        return result
+
+
+def summarize_workflow(samples,begin,end):
+    """Boundary accounting, not k6 timing; includes driver and verification overhead."""
+    need(2<=len(samples)<=200,"invalid workflow sample count")
+    for row in samples:
+        need(set(row)==set(FIELDS) and all(type(row[k]) is int and row[k]>=0 for k in FIELDS)
+             and row["swap_bytes"]==0,"invalid workflow cgroup sample")
+    first,last=samples[0],samples[-1]
+    need(type(begin) is int and type(end) is int
+         and first["monotonic_ns"]<=begin<end<=last["monotonic_ns"],"unbracketed workload")
+    rates=[]
+    for a,b in zip(samples,samples[1:]):
+        dt=(b["monotonic_ns"]-a["monotonic_ns"])/1e9
+        wall=(b["wall_ms"]-a["wall_ms"])/1000
+        need(0<dt<=2.5 and wall>=0 and abs(dt-wall)<=.25,"workflow sample gap or clock discontinuity")
+        need(b["cpu_usage_usec"]>=a["cpu_usage_usec"] and b["oom"]==a["oom"] and b["oom_kill"]==a["oom_kill"],
+             "workflow counter reset or OOM")
+        rates.append((b["cpu_usage_usec"]-a["cpu_usage_usec"])/1e6/dt)
+    seconds=(last["monotonic_ns"]-first["monotonic_ns"])/1e9
+    actual=(end-begin)/1e9
+    need(seconds<=185 and seconds-actual<=2.5,"excessive workflow boundary overhead")
+    cpu=last["cpu_usage_usec"]-first["cpu_usage_usec"]
+    memory=[r["memory_bytes"] for r in samples]
+    return {"status":"WORKFLOW_RESOURCES_CAPTURED_REVIEW_REQUIRED","ranked_ready":False,
+            "scope":"whole diagnostic workflow, including setup/denials/verification/restoration; boundary overhead retained",
+            "workload_elapsed_seconds":actual,"boundary_elapsed_seconds":seconds,
+            "boundary_overhead_seconds":seconds-actual,"samples_total":len(samples),
+            "cpu_total_usec":cpu,"cpu_mean_cores":cpu/1e6/seconds,"cpu_interval_max_cores":max(rates),
+            "memory_sample_mean_bytes":statistics.mean(memory),"memory_sample_max_bytes":max(memory),
+            "memory_definition":"cgroup memory.current including charged cache; sampled, not RSS or continuous peak",
+            "disk_network":"NOT_MEASURED","generator_admission":"NOT_ESTABLISHED",
+            "cross_workload_comparable":False}
+
+
+def workflow(scenario):
+    need(scenario in ("B01","B04","B05","B08"),"unsupported workflow")
+    def decorate(func):
+        signature=inspect.signature(func)
+        @functools.wraps(func)
+        def wrapped(*args,**kwargs):
+            bound=signature.bind(*args,**kwargs)
+            evidence=bound.arguments["evidence"]
+            sampler=for_trial(bound.arguments["platform"])
+            if sampler is None:
+                return func(*args,**kwargs)
+            need(WORKFLOW_OUT is not None,"missing workflow evidence directory")
+            path=WORKFLOW_OUT/f"resource-trial-{scenario}.json"
+            need(not path.exists(),"workflow evidence already exists")
+            sampler.sample_cap=200
+            sampler.start()
+            begin=time.monotonic_ns()
+            success=False
+            try:
+                result=func(*args,**kwargs)
+                need(evidence.get("status")=="DIAGNOSTIC_PASS","workflow diagnostic incomplete")
+                success=True
+                return result
+            finally:
+                end=time.monotonic_ns()
+                if not success:
+                    evidence["status"]="INCOMPLETE"
+                try:
+                    sampler.stop()
+                    evidence["workflow_resources"]=sampler.finish_workflow(
+                        begin,end,path,scenario,"DIAGNOSTIC_PASS" if success else "INCOMPLETE")
+                except (ValueError,OSError,KeyError,TypeError) as exc:
+                    evidence["status"]="INCOMPLETE"
+                    evidence["workflow_resources"]={"status":"INCOMPLETE","ranked_ready":False,
+                                                     "scenario":scenario,"failure_class":type(exc).__name__}
+                    if success:
+                        raise
+        return wrapped
+    return decorate
