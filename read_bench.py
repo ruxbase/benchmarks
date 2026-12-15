@@ -286,7 +286,12 @@ def run(platform, origin, fixture, tenant, rate, seconds, repeat, confirmed, mod
         import remote_transport
         if not isinstance(remote_admission,remote_transport.Admission) or any((direct_rest,ci_direct_mixed,ci_gateway_mixed,ci_gateway_read)):
             raise ValueError("explicit private admission required; hosted modes excluded")
-        remote_transport.check_workload(mode,rate,seconds,repeat,platform=platform,
+        if getattr(remote_admission,"exploratory",False):
+            import exploratory_trial
+            exploratory_trial.check_exploratory_workload(mode,rate,seconds,repeat,platform=platform,
+                                        allow_mutations=remote_admission.allow_mutations)
+        else:
+            remote_transport.check_workload(mode,rate,seconds,repeat,platform=platform,
                                         allow_mutations=remote_admission.allow_mutations)
         if mode=="mixed" and (write_percent,owner,tenant)!=(20,0,0):
             raise ValueError("remote mixed requires canonical 80/20 owner-zero cohort")

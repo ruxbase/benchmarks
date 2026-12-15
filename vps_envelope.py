@@ -142,10 +142,14 @@ def validate_snapshot(platform,row):
                           else "ACTUAL_NATIVE_SHARED_ENVELOPE"),"wrong runtime kind")
 
 
-def capture(args):
+def capture(args,bind=None):
+    # `bind` is a session binder: it defaults to the competitive `session`
+    # (which requires passing Link Admission). Only the explicitly isolated
+    # exploratory capture supplies a different binder; no CLI exposes it here.
+    bind=session if bind is None else bind
     guard(args.confirm_disposable)
     require(args.platform in PLATFORMS and args.phase in ("before","after"),"invalid capture scope")
-    sut,binding=session(args)
+    sut,binding=bind(args)
     if args.platform in p.PLATFORMS:
         require(args.project and not any((args.binary,args.archive,args.port,args.pid))
                 and args.original and args.effective,"Docker model and project required")
@@ -164,7 +168,7 @@ def capture(args):
     live_host(sut)
     # Bind a second fresh reconciliation after capture, without rereading
     # different evidence as though it were the original session.
-    _,again=session(args)
+    _,again=bind(args)
     require(binding==again,"host/link evidence changed during snapshot")
     return {"kind":"VPS_RESOURCE_OBSERVATION","status":STATUS,"ranked_ready":False,
             "platform":args.platform,"phase":args.phase,"session":binding,
