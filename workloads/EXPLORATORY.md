@@ -44,8 +44,8 @@ competitive planner/runner are unchanged by this path.
   only pre-execution admission/pre-verification and the workload, ending at
   `WORKLOAD_OBSERVED_REVIEW_REQUIRED` (or preserved `FAILED_RECORDED`).
   Resource/network sampling runs concurrently on the hosts during the
-  workload (SUT capture started before the generator trial, as in
-  `remote_resources.capture`). `run` loads only the genuine **before**
+  workload (SUT capture started before the generator trial, via the isolated
+  `exploratory_resources.py capture` below). `run` loads only the genuine **before**
   resource observation (`--resource-before`, validated via
   `vps_envelope.validate_snapshot`); it never requires completed future
   observations. The separate `reconcile` step then loads the completed
@@ -95,37 +95,142 @@ competitive planner/runner are unchanged by this path.
   converted into success. Missing mandatory evidence prevents any success
   status.
 
-## Example (Generator side, after review gates pass)
+## Exploratory resource capture (isolated SUT-side path)
 
-Start the SUT resource capture (`remote_resources.py capture`, 60 s sampler)
-and both hosts' network counter samplers **before** the workload, then:
+`remote_resources.py capture` is the **competitive** capture. It calls
+`vps_envelope.session()` -> `link_admission.reconcile()`, which requires passing
+competitive Link Admission, so it correctly refuses the preserved failed
+receipts and is unchanged. The exploratory trial uses
+`exploratory_resources.py capture` instead. It runs the same actual mechanisms
+(`vps_envelope.capture` cgroup/deployment snapshots and continuity,
+`remote_resources.InventorySampler` cgroup sampling and Docker/native
+inventory), but binds the session as follows. All of it is mandatory:
+
+- fresh Host Pair Admission (`link_admission.session_identity` -> `host_admission.pair`,
+  <=900 s old) and the SUT's current machine/boot identity and clean checkout
+  (`vps_envelope.live_host`);
+- the four confirmations (`--confirm-disposable --confirm-exploratory
+  --confirm-exclusive-workload --confirm-trusted-private-network`), RFC1918
+  `--local` (SUT) / `--peer` (Generator) addresses, a valid `--api-port`, and a
+  checked private route (`link_admission.route`);
+- the preserved historical target/probe Link Admission receipts and historical
+  SUT/Generator host receipts, validated as one campaign
+  (`exploratory_trial.assess_link_evidence`) and recorded verbatim in the
+  session as `FAILED_RECORDED_NOT_A_PASS` (never as a pass);
+- this host must be the machine named by the preserved historical host
+  receipt (`exploratory_trial.check_current_host_is_historical`: the nonce-salted
+  machine fingerprint is recomputed with the historical nonce). Boot identity
+  and nonce may differ from the historical session;
+- the session carries `exploratory: true`, the trial ID, the fresh host-receipt
+  and link-receipt hashes and the private endpoint pair. `exploratory_trial.py
+  run` and `reconcile` refuse a resource observation whose session does not
+  equal this trial's binding (trial, source commit/tree, host and link hashes,
+  endpoint), and `remote_resources.reconcile*` refuse exploratory captures.
+
+The genuine **before** observation is written atomically (0600) to
+`--before-out` once the SUT sampler is running, before the "SUT sampler ready"
+line, so the Generator can load it with `--resource-before` while sampling is
+active. The completed `REMOTE_SUT_CAPTURE` (`--out`) is written only after the
+sampler stops and the after observation is taken. Private-endpoint containment
+is the checked RFC1918 route plus the endpoint binding above; this tool does
+not inspect the application's listening socket, so the operator must bind the
+SUT endpoint to its private IP only.
+
+## Operator runbook (gated: do not execute without owner approval)
+
+Run from the same exact clean checkout on both hosts. Keep every file outside
+the checkout. The shell variables below are examples; `TRIAL_ID` is a fresh
+32-hex value used on both hosts. The historical evidence (`hist-*`, `link-*`)
+is the preserved failed Link Admission campaign; it is never regenerated.
 
 ```sh
+# 0. Generator and SUT: one fresh trial ID and one fresh host-session nonce.
+python3 -c 'import secrets; print(secrets.token_hex(16))'   # TRIAL_ID
+python3 -c 'import secrets; print(secrets.token_hex(16))'   # NONCE (shared by both hosts)
+
+# 1. Both hosts, started together (see HOST_ADMISSION.md). Then pair-check on the Generator.
+python3 host_admission.py capture --role sut --nonce NONCE --data-dir DATA_DIR --out /private/fresh-sut.json --confirm-disposable
+python3 host_admission.py capture --role generator --nonce NONCE --data-dir DATA_DIR --out /private/fresh-generator.json --confirm-disposable
+python3 host_admission.py pair --sut /private/fresh-sut.json --generator /private/fresh-generator.json --out /private/host-pair.json
+# Copy both fresh receipts to both hosts. Everything below must finish within
+# 15 minutes of these receipts (the pair is re-validated at the after observation).
+```
+
+SUT: deploy the platform inside the 5 CPU / 6 GiB / zero-swap slice as in
+`VPS_RESOURCE_ADMISSION.md` (`vps_envelope.py prepare` / `verify-model`), with the
+API bound to the SUT private IP only. Generator: write the ephemeral link key
+(`python3 -c 'import secrets; print(secrets.token_hex(32))' > /private/exploratory.key && chmod 600 /private/exploratory.key`),
+the envelope attestation `/private/envelope.json`
+(`{"schema":1,"platform":"ruxbase","cpu":5,"memory_bytes":6442450944,"swap_bytes":0}`),
+and the pre-trial fixture verification `/private/fixture-verification-pre.json`
+(contract below).
+
+```sh
+# 2. SUT. Starts the 60 s sampler, publishes the genuine before observation, then prints
+#    "SUT sampler ready; run the single generator trial now."
+python3 exploratory_resources.py capture --platform ruxbase --project PROJECT \
+  --original /private/original.json --effective /private/effective.json \
+  --local SUT_IP --peer GENERATOR_IP --api-port 18090 \
+  --sut /private/fresh-sut.json --generator /private/fresh-generator.json \
+  --target-receipt /private/link-sut.json --probe-receipt /private/link-generator.json \
+  --historical-sut /private/hist-sut.json --historical-generator /private/hist-generator.json \
+  --trial-id TRIAL_ID --before-out /private/before-observation.json --out /private/sut-capture.json \
+  --confirm-disposable --confirm-exploratory --confirm-exclusive-workload --confirm-trusted-private-network
+
+# 3. As soon as the ready line appears, on BOTH hosts (counters in generator-clock ms;
+#    OFFSET is the declared SUT-minus-generator clock offset on the SUT, 0 on the Generator):
+python3 network_counters.py --trial-id TRIAL_ID --host sut --interface IFACE --private-ip SUT_IP --peer GENERATOR_IP --clock-offset-ms OFFSET --seconds 70 --out /private/net-sut.jsonl
+python3 network_counters.py --trial-id TRIAL_ID --host generator --interface IFACE --private-ip GENERATOR_IP --peer SUT_IP --seconds 70 --out /private/net-generator.jsonl
+
+# 4. Copy /private/before-observation.json from the SUT to the Generator (secure channel), then,
+#    within about 15 s of the ready line, on the Generator:
 python3 exploratory_trial.py run --platform ruxbase --mode read --rate 100 \
-  --local 10.0.0.2 --peer 10.0.0.1 --port 18090 \
-  --sut /private/sut.json --generator /private/generator.json \
-  --historical-sut /private/historical-sut-host.json \
-  --historical-generator /private/historical-generator-host.json \
+  --local GENERATOR_IP --peer SUT_IP --port 18090 \
+  --sut /private/fresh-sut.json --generator /private/fresh-generator.json \
+  --historical-sut /private/hist-sut.json --historical-generator /private/hist-generator.json \
   --target-receipt /private/link-sut.json --probe-receipt /private/link-generator.json \
   --key-file /private/exploratory.key --dataset /private/medium \
-  --envelope /private/envelope.json --resource-before /private/resource-before.json \
+  --envelope /private/envelope.json --resource-before /private/before-observation.json \
   --fixture-verification-pre /private/fixture-verification-pre.json \
   --trial-id TRIAL_ID --clock-offset-ms OFFSET --clock-uncertainty-ms BOUND \
   --out /private/exploratory-trial --confirm-disposable --confirm-exploratory \
   --confirm-exclusive-workload --confirm-trusted-private-network --confirm-clock-bound
+# exit 0 = WORKLOAD_OBSERVED_REVIEW_REQUIRED only; exit 2 = refused or FAILED_RECORDED (kept).
 
-# after the workload + SUT capture finish and post-trial scans are taken:
+# 5. After the SUT capture command exits 0 and the counters finish: copy
+#    /private/sut-capture.json and /private/net-sut.jsonl to the Generator, take the
+#    post-trial fixture verification (contract below), then on the Generator:
+cat /private/net-generator.jsonl /private/net-sut.jsonl > /private/network.jsonl
 python3 exploratory_trial.py reconcile --trial-dir /private/exploratory-trial \
-  --resource-capture /private/resource-capture.json \
+  --resource-capture /private/sut-capture.json \
   --fixture-verification-post /private/fixture-verification-post.json \
   --network-observation /private/network.jsonl
+# success is only status EXPLORATORY_OBSERVED_REVIEW_REQUIRED (still ranked_ready=false).
 ```
 
-`tests/test_exploratory_trial.py::test_integration_real_chronological_lifecycle`
-exercises this chronology with real sampler threads and a real 10 s workload
-window (preflight → concurrent sampling → workload → finalization →
-post-verification → reconciliation), plus stale/pre-generated rejection and
-failed-workload preservation.
+Timing: the capture is a fixed 60 s window; the 10 s workload window must lie
+fully inside the sampled span, so step 4 must start promptly after the ready
+line. A late or early generator run fails bracket validation at reconcile and is
+recorded, never repaired. `--out`, `--before-out` and network files are
+exclusive-create: use new paths for every attempt and keep failed ones.
+
+Fixture verification contract (`fixture-verification-pre/post.json`, one JSON
+object, platform-native evidence from the existing seed/scan components): the
+fields enforced by `exploratory_trial.validate_fixture_verification_{pre,post}`
+(`platform`, `status: DIAGNOSTIC_PASS`, `ranked_ready: false`, `trial_id`,
+`project` or `deployment_id` (`rbbench-*`), `fixture` equal to the medium
+manifest, `native_fixture_content_verified: true`, `observed_unix`,
+`persisted_before` (and `persisted_after` for post) equal to the manifest tables,
+`verified_rows`, and authorization probe evidence for pre). The current
+`seed_*` receipts do not emit `trial_id` or `observed_unix`; producing these two
+receipts from the existing scan components is an open prerequisite (see PR #70).
+
+`tests/test_exploratory_resources.py` exercises this chronology through the
+real `exploratory_resources.main` and `exploratory_trial.run/reconcile` entry
+points (before observation available while the sampler runs, completed capture
+only afterwards, reconcile binding trial, hosts, source, runtime and workload
+window), and `tests/test_exploratory_trial.py::test_integration_real_chronological_lifecycle`
+covers the generator-only lifecycle.
 
 Ordinary-user credentials are supplied only via the existing environment
 variables (`BENCH_USER_TOKEN`, etc.). HTTP over the trusted private network

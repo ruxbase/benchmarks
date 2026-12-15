@@ -84,11 +84,13 @@ def validate_sampled_inventory(capture):
          "sampled inventory evidence incomplete")
 
 
-def capture(args,evidence):
+def capture(args,evidence,*,bind=None,on_before=None):
+    """`bind` and `on_before` default to the competitive behavior. `on_before`
+    receives the genuine before observation once the SUT sampler is active."""
     v.guard(args.confirm_disposable)
     need(re.fullmatch(r"[a-f0-9]{32}",args.trial_id),"invalid trial id")
     args.phase="before"
-    before=v.capture(args)
+    before=v.capture(args,bind=bind)
     duration=FEATURE_CAPTURE_SECONDS if getattr(args,"feature_window",False) else CAPTURE_SECONDS
     evidence.update(before=before,trial_id=args.trial_id,platform=args.platform,
                     capture_seconds=duration)
@@ -96,6 +98,7 @@ def capture(args,evidence):
     if duration==FEATURE_CAPTURE_SECONDS: sampler.sample_cap=160
     try:
         sampler.start()
+        if on_before is not None: on_before(before)
         print("SUT sampler ready; run the single generator trial now.",flush=True)
         deadline=time.monotonic()+duration
         while time.monotonic()<deadline:
@@ -109,7 +112,7 @@ def capture(args,evidence):
     need(sampler.error is None,"incomplete sampler")
     validate_sampled_inventory(evidence)
     args.phase="after"
-    after=v.capture(args)
+    after=v.capture(args,bind=bind)
     evidence["after"]=after
     v.compare(before,after)
     evidence["status"]="CAPTURED_REVIEW_REQUIRED"
@@ -130,7 +133,15 @@ def validate_raw(workload,trial,raw):
          "raw scenario window mismatch")
 
 
+def refuse_exploratory(capture):
+    """Exploratory captures never enter competitive-style reconciliation."""
+    session=((capture.get("before") or {}).get("session")) or {}
+    need(capture.get("exploratory") is not True and session.get("exploratory") is not True,
+         "exploratory capture is not competitive evidence")
+
+
 def reconcile(workload,capture,offset_ms,uncertainty_ms,raw):
+    refuse_exploratory(capture)
     need(capture["kind"]=="REMOTE_SUT_CAPTURE" and capture["status"]=="CAPTURED_REVIEW_REQUIRED"
          and capture["ranked_ready"] is False and capture["capture_seconds"]==CAPTURE_SECONDS
          and capture["error_class"] is None,"incomplete capture")
@@ -194,6 +205,7 @@ def feature_window(workload,cap):
 
 
 def reconcile_feature(workload,capture,offset_ms,uncertainty_ms):
+    refuse_exploratory(capture)
     need(workload["kind"]=="PRIVATE_REMOTE_FEATURE_DIAGNOSTIC" and workload["ranked_ready"] is False
          and workload["private_route_rechecked"] is True and workload["platform"]==capture["platform"],
          "invalid feature receipt")

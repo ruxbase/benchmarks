@@ -47,12 +47,23 @@ def session():
             "nonce": "12" * 16}
 
 
+MACHINE_IDS = {"sut": "5" * 32, "generator": "6" * 32}
+
+
+def exploratory_session():
+    """Resource-observation session of one exploratory trial (SIMULATED values)."""
+    return {**session(), "exploratory": True, "trial_id": "a" * 32,
+            "competitive_admission": "NOT_ESTABLISHED_EXPLORATORY",
+            "link_receipt_sha256": {"target": "e" * 64, "generator": "f" * 64},
+            "endpoint": {"sut_ip": "10.0.0.1", "generator_ip": "10.0.0.2", "port": 18090}}
+
+
 def historical_host(role):
     return {"schema": 1, "kind": "HOST_PREFLIGHT", "role": role, "status": "HOST_PREFLIGHT_REVIEW_REQUIRED",
             "ranked_ready": False, "execution": "OPERATOR_LOCAL_READ_ONLY", "issues": [],
             "nonce": "34" * 16, "profile_sha256": host_admission.profile_hash(),
             "source_commit": "1" * 40, "source_tree": "2" * 40,
-            "machine_fingerprint": "a" * 64 if role == "sut" else "b" * 64,
+            "machine_fingerprint": host_admission.fingerprint("machine", "34" * 16, MACHINE_IDS[role]),
             "boot_fingerprint": "c" * 64 if role == "sut" else "d" * 64,
             "started_unix": 900, "ended_unix": 930, "effective_cpus": 8,
             "memory_bytes": 24 * 1024 ** 3, "available_bytes_min": 20 * 1024 ** 3,
@@ -159,7 +170,7 @@ def valid_resource_capture(**over):
     before = {"kind": "VPS_RESOURCE_OBSERVATION", "status": v.STATUS, "ranked_ready": False,
               "phase": "before", "platform": "ruxbase",
               "observed_unix": WINDOW_START // 1000 - 30,
-              "session": session(), "snapshot": copy.deepcopy(snapshot),
+              "session": exploratory_session(), "snapshot": copy.deepcopy(snapshot),
               "runtime_binding": {"compose_delta": {"project": "rbbench-abcdef012345"}},
               "host_exclusivity": "NOT_ESTABLISHED"}
     after = copy.deepcopy(before)
@@ -211,6 +222,26 @@ def write_trial_files(root):
 
 
 class ExploratoryTrialTests(unittest.TestCase):
+    def test_documented_run_cli_parses_port_as_integer(self):
+        # Regression: --port reached scope() as a string, refusing the documented command.
+        seen = {}
+        def fake_run(parsed, out):
+            seen["args"] = parsed
+            e.scope(parsed)
+            return {"status": "WORKLOAD_OBSERVED_REVIEW_REQUIRED"}
+        argv = ["exploratory_trial.py", "run", "--platform", "ruxbase", "--mode", "read", "--rate", "100",
+                "--local", "10.0.0.2", "--peer", "10.0.0.1", "--port", "18090", "--sut", "s", "--generator", "g",
+                "--target-receipt", "t", "--probe-receipt", "p", "--historical-sut", "hs",
+                "--historical-generator", "hg", "--key-file", "k", "--dataset", "d", "--envelope", "env",
+                "--resource-before", "b", "--fixture-verification-pre", "f", "--trial-id", "a" * 32,
+                "--clock-offset-ms", "0", "--clock-uncertainty-ms", "10", "--out", "/tmp/x",
+                "--confirm-disposable", "--confirm-exploratory", "--confirm-exclusive-workload",
+                "--confirm-trusted-private-network", "--confirm-clock-bound"]
+        with patch("sys.argv", argv), patch.object(e, "run", side_effect=fake_run):
+            self.assertEqual(e.main(), 0)
+        self.assertIs(type(seen["args"].port), int)
+        self.assertEqual(seen["args"].port, 18090)
+
     def test_workload_contract_rates_and_modes(self):
         for rate in (100, 250, 500):
             e.check_exploratory_workload("read", rate, 10, 1, platform="ruxbase")
@@ -431,6 +462,7 @@ class ExploratoryTrialTests(unittest.TestCase):
         admission = e.ExploratoryAdmission(a)
         self.assertIsInstance(admission, t.Admission)
         with patch.object(link, "bind_session", return_value=session()) as bind, \
+             patch.object(e, "read_machine_id", return_value=MACHINE_IDS["generator"]), \
              patch.object(link, "route") as route, \
              patch.object(link, "receipt", side_effect=receipts_by_path(target, probe)), \
              patch.object(link, "secret", return_value="ab" * 32), \
@@ -527,6 +559,7 @@ class ExploratoryTrialTests(unittest.TestCase):
 
     def _patches(self, target, probe):
         return (patch.object(link, "bind_session", return_value=session()),
+                patch.object(e, "read_machine_id", return_value=MACHINE_IDS["generator"]),
                 patch.object(link, "route"),
                 patch.object(link, "receipt", side_effect=receipts_by_path(target, probe)),
                 patch.object(link, "secret", return_value="ab" * 32))
@@ -592,6 +625,7 @@ class ExploratoryTrialTests(unittest.TestCase):
                      "remote_transport": binding, "trials": []}))
                 return 1
             with patch.object(link, "bind_session", return_value=session()), \
+                 patch.object(e, "read_machine_id", return_value=MACHINE_IDS["generator"]), \
                  patch.object(link, "route"), \
                  patch.object(link, "receipt", side_effect=receipts_by_path(target, probe)), \
                  patch.object(link, "secret", return_value="ab" * 32), \

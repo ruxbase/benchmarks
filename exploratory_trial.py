@@ -19,6 +19,7 @@ See workloads/EXPLORATORY.md.
 """
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -426,6 +427,43 @@ def assess_link_evidence(target, probe, preserved=None):
     return rec
 
 
+def read_machine_id():
+    return Path("/etc/machine-id").read_text().strip()
+
+
+def check_current_host_is_historical(hist_row, machine_id):
+    """EX-04: this host is the machine named by its preserved historical host receipt.
+
+    Machine fingerprints are nonce-salted, so the historical fingerprint is
+    recomputed with the historical nonce. Boot identity and nonce are
+    deliberately NOT compared: a fresh session may reboot and use a new nonce.
+    """
+    need(isinstance(hist_row, dict) and isinstance(machine_id, str) and machine_id
+         and isinstance(hist_row.get("nonce"), str) and HEX32.fullmatch(hist_row["nonce"])
+         and isinstance(hist_row.get("machine_fingerprint"), str),
+         "historical host identity unavailable")
+    need(hmac.compare_digest(host.fingerprint("machine", hist_row["nonce"], machine_id),
+                             hist_row["machine_fingerprint"]),
+         "current host is not the preserved historical host")
+
+
+def endpoint_binding(sut_ip, generator_ip, port):
+    return {"sut_ip": sut_ip, "generator_ip": generator_ip, "port": port}
+
+
+def check_resource_session(session, binding, trial_id, endpoint):
+    """Resource observations must carry the exploratory session of THIS trial."""
+    need(isinstance(session, dict) and session.get("exploratory") is True
+         and session.get("competitive_admission") == "NOT_ESTABLISHED_EXPLORATORY"
+         and session.get("trial_id") == trial_id
+         and session.get("source_commit") == binding["source_commit"]
+         and session.get("source_tree") == binding["source_tree"]
+         and session.get("host_receipt_sha256") == binding["host_receipt_sha256"]
+         and session.get("link_receipt_sha256") == binding["link_receipt_sha256"]
+         and session.get("endpoint") == endpoint,
+         "resource session does not bind this exploratory trial")
+
+
 class ExploratoryAdmission(transport.Admission):
     """Host-pair-bound exploratory admission. Deliberately does NOT call
     link.reconcile: competitive Link Admission is recorded, never claimed."""
@@ -441,6 +479,7 @@ class ExploratoryAdmission(transport.Admission):
         hist_gen, hist_gen_hash = link.receipt(self.args.historical_generator)
         evidence = assess_link_evidence(
             target, probe, preserved=(hist_sut, hist_sut_hash, hist_gen, hist_gen_hash))
+        check_current_host_is_historical(hist_gen, read_machine_id())
         evidence["target"]["receipt_sha256"] = th
         evidence["probe"]["receipt_sha256"] = ph
         key = link.secret(self.args.key_file)
@@ -449,6 +488,7 @@ class ExploratoryAdmission(transport.Admission):
                 "exploratory": True, "source_commit": session["source_commit"],
                 "source_tree": session["source_tree"],
                 "host_receipt_sha256": session["host_receipt_sha256"],
+                "link_receipt_sha256": {"target": th, "generator": ph},
                 "exploratory_session_fingerprint": fingerprint,
                 "competitive_link_evidence": evidence, "route_checked": True,
                 "peer_port": self.args.port, "transport": "operator_trusted_private_http",
@@ -511,10 +551,8 @@ def run(a, out, workload_fn=None):
     try:
         admission = ExploratoryAdmission(a)
         binding = admission.validate(admission.origin)
-        session = before.get("session") or {}
-        need(session.get("source_commit") == binding["source_commit"]
-             and session.get("source_tree") == binding["source_tree"],
-             "resource before session mismatch")
+        check_resource_session(before.get("session"), binding, a.trial_id,
+                               endpoint_binding(a.peer, a.local, a.port))
         receipt.update(binding=binding,
                        competitive_link_evidence=binding["competitive_link_evidence"],
                        status="STARTED")
@@ -570,9 +608,10 @@ def reconcile(journal, row, capture, fixture_post, network_path,
     capture, capture_sha = validate_resource_capture(capture, platform, trial_id)
     need(capture["before"] == journal["resource_before"],
          "resource capture before differs from preflight observation")
-    need((capture["before"].get("session") or {}).get("source_commit") == binding["source_commit"]
-         and (capture["before"].get("session") or {}).get("source_tree") == binding["source_tree"],
-         "resource capture session mismatch")
+    check_resource_session(capture["before"].get("session"), binding, trial_id,
+                           endpoint_binding(journal["peer"], journal["local"], binding["peer_port"]))
+    check_resource_session(capture["after"].get("session"), binding, trial_id,
+                           endpoint_binding(journal["peer"], journal["local"], binding["peer_port"]))
     post_info = validate_fixture_verification_post(fixture_post, manifest, platform, trial_id)
     post_sha = fixture_post_sha256 or hashlib.sha256(
         json.dumps(fixture_post, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -598,7 +637,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="action", required=True)
     a = sub.add_parser("run")
-    for name in ("local", "peer", "port", "sut", "generator", "target-receipt", "probe-receipt",
+    a.add_argument("--port", type=int, required=True)
+    for name in ("local", "peer", "sut", "generator", "target-receipt", "probe-receipt",
                  "historical-sut", "historical-generator", "key-file", "dataset", "envelope",
                  "resource-before", "fixture-verification-pre", "trial-id", "out"):
         a.add_argument("--" + name, required=True)
