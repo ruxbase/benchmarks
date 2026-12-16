@@ -83,6 +83,23 @@ def diagnostic_pair(sut, generator, now=None):
                 "required_memory_bytes": limits["min_memory_bytes"]}}
 
 
+def check_captures(sut, generator, sut_exit, generator_exit, nonce, commit, now=None):
+    """Judge the two official captures of one cycle.
+
+    The official answer for this SUT is a refusal (exit 2 with a BLOCKED
+    receipt), so the exit code alone admits nothing: the receipts of this
+    session must say exactly which conditions refused it.
+    """
+    need(generator_exit == 0, "the Generator did not pass official host capture")
+    need(sut_exit == 2, "the SUT capture did not end with the official refusal")
+    need(isinstance(sut, dict) and isinstance(generator, dict), "host receipt is not a record")
+    record = diagnostic_pair(sut, generator, now)
+    need(record["official_admission"]["result"] == "REFUSED", "the SUT receipt records no official refusal")
+    need(sut["nonce"] == nonce, "host receipts belong to another session")
+    need(record["source_commit"] == commit, "host receipts were taken at another revision")
+    return record
+
+
 def check_reversed_identity(role, machine_id, hist_sut, hist_gen):
     """Each host must be the machine that held the other role in the preserved campaign."""
     need(role in ("sut", "generator"), "unknown host role")
@@ -195,8 +212,20 @@ def _create(path, text=""):
 
 def _open_ledger(ledger):
     folder = Path(ledger)
-    folder.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
+
+
+REVISION = "REVISION"
+
+
+def bind_revision(ledger, cycle, commit):
+    """A campaign runs one authorised revision: cycle a records it, cycle b must match."""
+    path = Path(ledger) / REVISION
+    if cycle == "a" and not path.exists():
+        _create(_open_ledger(ledger) / REVISION, commit + "\n")
+    need(path.is_file() and path.read_text().strip() == commit,
+         "the campaign is bound to another revision")
 
 
 def stop_campaign(ledger, reason):

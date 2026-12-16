@@ -35,6 +35,39 @@ def tracking(exit_line="exit=0", **change):
     return ",".join(fields) + "\n" + exit_line + "\n"
 
 
+class HostCaptureGateTests(unittest.TestCase):
+    NOW = 10_000
+
+    def check(self, sut=None, generator=None, exits=(2, 0), nonce=base.NONCE, commit=base.COMMIT):
+        sut = base.host_row("sut", self.NOW) if sut is None else sut
+        generator = base.host_row("generator", self.NOW) if generator is None else generator
+        return a.check_captures(sut, generator, *exits, nonce, commit, now=self.NOW)
+
+    def test_the_official_refusal_is_admitted_for_the_diagnostic_only(self):
+        record = self.check()
+        self.assertEqual(record["official_admission"]["result"], "REFUSED")
+        self.assertIs(record["ranked_ready"], False)
+
+    def test_only_the_expected_pair_of_exit_codes_is_accepted(self):
+        for exits in ((0, 0), (1, 0), (3, 0), (130, 0), (255, 0), (2, 2), (2, 1), (2, 255)):
+            with self.subTest(exits=exits), self.assertRaises(ValueError):
+                self.check(exits=exits)
+
+    def test_exit_2_never_admits_anything_by_itself(self):
+        for name, row in (("no receipt", {}), ("not a mapping", []),
+                          ("incomplete", {"schema": 1, "kind": "HOST_PREFLIGHT", "status": "INCOMPLETE"}),
+                          ("no refusal", base.host_row("sut", self.NOW, effective_cpus=8,
+                                                       memory_bytes=24 * base.GIB)),
+                          ("further issue", base.host_row("sut", self.NOW, available_bytes_min=0))):
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.check(sut=row)
+
+    def test_the_receipts_must_belong_to_this_session_and_revision(self):
+        for change in ({"nonce": "cd" * 16}, {"commit": "8" * 40}):
+            with self.subTest(**change), self.assertRaises(ValueError):
+                self.check(**change)
+
+
 class ClockEvidenceTests(unittest.TestCase):
     def test_bound_is_offset_plus_dispersion_plus_half_delay(self):
         self.assertAlmostEqual(g.clock_bound_ms(tracking()), 7.0885, places=3)

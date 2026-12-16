@@ -28,7 +28,7 @@ HOST_TOOLS = ("docker", "ss", "curl", "ip", "chronyc", "ping", "pgrep", "hostnam
 OPERATOR_TOOLS = ("ssh", "curl", "sleep", "python3")
 FAKE_SCRIPTS = ("host_admission.py", "fixture_scan.py", "mint_user_token.py", "reversal_capture.py",
                 "network_counters.py", "sample_host.py", "reversal_trial.py", "server_log.py",
-                "analyze.py")
+                "analyze.py", "reversal_gate.py")
 
 
 def fake_root():
@@ -109,9 +109,16 @@ def tool_ssh(args):
     env = host_env(role)
     command = " ".join(args[index + 1:])
     # As OpenSSH does: an interrupt or quit reaches this client, not the remote command, and it exits 255.
+    # A signal the shell had already ignored (a background job) stays ignored.
     for signum in (signal.SIGINT, signal.SIGQUIT):
-        signal.signal(signum, lambda *_: os._exit(255))
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, lambda *_: os._exit(255))
+    capturing = "host_admission.py capture" in command
+    if capturing and scenario().get("ssh_never_connects_capture") == role:
+        return 255
     code = subprocess.run(["bash", "-c", command], env=env, cwd=env["HOME"], start_new_session=True).returncode
+    if capturing and scenario().get("ssh_drops_capture") == role:
+        return 255
     lost = scenario().get("copy_fail")
     # A transfer that reports failure although bytes arrived.
     return 255 if lost and command.startswith("cat ") and command.endswith("/" + lost) else code
@@ -240,19 +247,58 @@ def tool_python3(args):
 
 # --- host scripts ----------------------------------------------------------
 
-def script_host_admission(args, path):
+# What a faulty host capture observes; the official code still judges and writes it.
+CAPTURE_OVERRIDES = {
+    "extra_issue": {"available_bytes_min": 0},
+    "below_floor": {"effective_cpus": 4},
+    "passes_capacity": {"effective_cpus": 8, "memory_bytes": 24 * 1024 ** 3},
+    "wrong_commit": {"source_commit": "8" * 40},
+}
+
+
+def _observed_host(role, nonce):
+    """Only the measurements are simulated, as host_admission.collect would return them."""
     import host_admission as h
     import test_role_reversal as base
-    if args[0] == "pair":
-        print("Host preflight refused; no admission granted.")
-        return 2
-    role, nonce = option(args, "--role"), option(args, "--nonce")
+    kind = scenario().get(f"capture_{role}")
+    if kind == "hold":
+        write(fake_root() / f"capturing-{role}", "")
+        time.sleep(3)
+    if kind == "no_receipt":
+        raise ValueError("simulated observation failure")
+    if kind == "incomplete":
+        return {"schema": 1, "kind": "HOST_PREFLIGHT", "role": role, "nonce": nonce,
+                "status": "INCOMPLETE", "ranked_ready": False, "failure_class": "OSError"}
+    session = "cd" * 16 if kind == "other_session" else nonce
     machine = base.SUT_MACHINE if role == "sut" else base.GEN_MACHINE
-    row = base.host_row(role, int(time.time()))
-    row.update(nonce=nonce, machine_fingerprint=h.fingerprint("machine", nonce, machine),
-               boot_fingerprint=h.fingerprint("boot", nonce, base.BOOT[role]))
-    write(option(args, "--out"), json.dumps(row, indent=2) + "\n")
-    return 0
+    machine = "9" * 32 if kind == "other_machine" else machine
+    now = int(time.time()) - (86400 if kind == "stale" else 0)
+    row = base.host_row(role, now, **CAPTURE_OVERRIDES.get(kind, {}))
+    row.update(nonce=session, machine_fingerprint=h.fingerprint("machine", session, machine),
+               boot_fingerprint=h.fingerprint("boot", session, base.BOOT[role]))
+    return row
+
+
+def script_host_admission(args, path):
+    """The official command line: its arguments, receipt files and exit codes are real."""
+    import host_admission as h
+    h.collect = lambda role, nonce, data_dir: _observed_host(role, nonce)
+    sys.argv = [path, *args]
+    code = h.main()
+    if args[0] == "capture" and scenario().get(f"capture_{option(args, '--role')}") == "truncated":
+        out = Path(option(args, "--out"))
+        out.write_bytes(out.read_bytes()[:40])
+    return code
+
+
+def script_reversal_gate(args, path):
+    """The real gates; only this host's identity is simulated."""
+    import test_role_reversal as base
+    import reversal_admission as a
+    import reversal_gate as g
+    commit = scenario().get("checkout_commit", base.COMMIT)
+    a.current_identity = lambda: base.identity(os.environ["FAKE_ROLE"], commit=commit)
+    return g.main(args)
 
 
 def script_fixture_scan(args, path):

@@ -16,6 +16,7 @@ because it requires each host to keep its historical role.
 
 | Official check | Here |
 | --- | --- |
+| Host capture | Run unchanged. The SUT must exit 2 and the Generator 0 (see Gates) |
 | Host Pair Admission | Same checks, except the two SUT capacity codes. Floor: 6 CPUs, 11 GiB |
 | Historical host identity | Required in the reversed roles |
 | Link Admission | Preserved failed receipts, recorded as `FAILED_RECORDED_NOT_A_PASS`. Not retried. They describe the original direction of traffic |
@@ -36,10 +37,31 @@ once and in order (a one-shot ledger on the Generator):
 Each cycle starts with the containers removed (volumes kept), so both trials
 follow the same restart and warm-up. Warm-ups are recorded and never pooled.
 
+## Campaigns
+
+One ledger per campaign, on the Generator. The first campaign
+(`role-reversal/ledger`) stopped on 2026-12-16 before any load was sent: the
+script treated the SUT's expected capture refusal as fatal. It stays recorded as
+`STOPPED` and nothing here reads or writes it. The owner authorised a second one,
+`campaign-2`, under `~/rb-exec/role-reversal/campaigns/campaign-2/` with its own
+ledger and run directories. A further campaign needs a code change.
+
+A campaign runs one revision. `AUTHORIZED_COMMIT` names it, both host checkouts
+must be clean at it, cycle a records it and cycle b must match.
+
 ## Gates
 
 Fail closed. A gate passes only on positive proof, and `reversal_gate.py` judges
 every run on the Generator before anything else may start.
+
+Once per cycle, before any run: `host_admission.py capture` must exit 2 on the
+SUT, which is the official refusal, and 0 on the Generator. Any other exit, a
+lost connection included, stops. The exit code admits nothing by itself:
+`reversal_gate.py receipts` then requires both receipts of this session and
+revision, the SUT `BLOCKED` only for `CPU_CAPACITY` and `MEMORY_CAPACITY` and at
+or above the 6 CPU / 11 GiB floor, the Generator without issues, and both
+passing `diagnostic_pair`. `reversal_gate.py host` confirms on each host that its
+receipt describes that host and that it is the expected reversed machine.
 
 Before each run (`run_cycle.sh`): the API listens on the private SUT address
 only and nothing listens on 5432; the public address is the SUT's own and refuses
@@ -68,7 +90,8 @@ to the ledger. An interrupted cycle records neither, so later runs are refused
 too. Nothing in the harness removes these files. After a stop no further load is
 sent, and the fixture post scan and server logs of the runs that did send load
 are still collected. Gate results are in `run/<cycle>/gates.log` and the clock
-observations in `run/<cycle>/clock-*.txt` on the Generator.
+observations in `run/<cycle>/clock-*.txt` on the Generator, both under the
+campaign directory. The SUT's own identity check is logged there on the SUT.
 
 An operator interrupt (Ctrl-C, Ctrl-\, `SIGTERM`, `SIGHUP`) sends nothing further
 and exits at once. A run already dispatched still finishes on the Generator. The
@@ -78,7 +101,7 @@ instead, and confirm `STOPPED` is in the ledger afterwards. If it is missing, ru
 this on the Generator from the checkout:
 
 ```bash
-PYTHONPATH=$PWD python3 diagnostics/role_reversal/reversal_gate.py stop --ledger $HOME/rb-exec/role-reversal/ledger --reason "operator abort"
+PYTHONPATH=$PWD python3 diagnostics/role_reversal/reversal_gate.py stop --ledger $HOME/rb-exec/role-reversal/campaigns/campaign-2/ledger --reason "operator abort"
 ```
 
 Either way, run the post scan and collect the server logs by hand.
@@ -122,7 +145,7 @@ public-interface drop for new connections that the original SUT also has, which
 Then, from the operator machine, once per cycle:
 
 ```
-SUT_SSH=.. GEN_SSH=.. SUT_IP=.. GEN_IP=.. SUT_PUBLIC_IP=.. run_cycle.sh a
+SUT_SSH=.. GEN_SSH=.. SUT_IP=.. GEN_IP=.. SUT_PUBLIC_IP=.. AUTHORIZED_COMMIT=.. run_cycle.sh a
 ```
 
 ## Rollback

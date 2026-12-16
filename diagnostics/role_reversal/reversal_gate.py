@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import exploratory_trial as x
+import link_admission as link
 import reversal_admission as a
 import reversal_trial as tr
 
@@ -162,7 +163,30 @@ def pass_clocks(args):
 
 def pass_start(args):
     a.check_campaign(args.ledger, args.cycle)
-    return {"cycle": args.cycle}
+    identity = a.current_identity()
+    a.need(identity["commit"] == args.commit and identity["clean"] is True,
+           "this checkout is not the clean authorized revision")
+    a.bind_revision(args.ledger, args.cycle, args.commit)
+    return {"cycle": args.cycle, "commit": args.commit}
+
+
+def pass_receipts(args):
+    (sut, sut_sha), (generator, generator_sha) = link.receipt(args.sut), link.receipt(args.generator)
+    record = a.check_captures(sut, generator, args.sut_exit, args.generator_exit, args.nonce, args.commit)
+    return {"official_admission": record["official_admission"],
+            "receipt_sha256": {"sut": sut_sha, "generator": generator_sha}}
+
+
+def pass_host(args):
+    """The receipt was taken on this host, and this host is the expected reversed one."""
+    row, _ = link.receipt(args.receipt)
+    identity = a.current_identity()
+    a.need(row.get("role") == args.role, "host receipt names another role")
+    a.check_host(row, identity)
+    hist_sut, _ = link.receipt(args.historical_sut)
+    hist_gen, _ = link.receipt(args.historical_generator)
+    a.check_reversed_identity(args.role, identity["machine_id"], hist_sut, hist_gen)
+    return {"role": args.role}
 
 
 def record_stop(args):
@@ -183,11 +207,16 @@ def build_parser():
     for gate, handler, names in (("clock", pass_clocks, ("sut", "generator")),
                                  ("run", pass_run, ("run-dir", "ledger", "cycle", "purpose")),
                                  ("cycle", pass_cycle, ("run-root", "ledger", "cycle")),
-                                 ("start", pass_start, ("ledger", "cycle")),
+                                 ("start", pass_start, ("ledger", "cycle", "commit")),
+                                 ("receipts", pass_receipts, ("sut", "generator", "nonce", "commit")),
+                                 ("host", pass_host, ("role", "receipt", "historical-sut",
+                                                      "historical-generator")),
                                  ("stop", record_stop, ("ledger", "reason"))):
         command = sub.add_parser(gate, allow_abbrev=False)
         for name in names:
             command.add_argument("--" + name, required=True)
+        for name in ("sut-exit", "generator-exit") if gate == "receipts" else ():
+            command.add_argument("--" + name, type=int, required=True)
         command.add_argument("--log")
         command.set_defaults(handler=handler)
     return p

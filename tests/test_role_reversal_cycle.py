@@ -19,25 +19,29 @@ sys.path[:0] = [str(ROOT), str(ROOT / "diagnostics" / "role_reversal")]
 
 import role_reversal_fakes as fakes
 import test_exploratory_trial as t
+import test_role_reversal as base
 
 SCRIPT = ROOT / "diagnostics" / "role_reversal" / "run_cycle.sh"
 # Scenarios are independent, each with its own hosts; CI has a five minute limit.
 WORKERS = min(4, os.cpu_count() or 1)
 WARMUP_ONLY = ["a warmup"]
 CYCLE_A = ["a warmup", "a trial"]
+STOPPED_CAMPAIGN = "role-reversal/ledger"
+CAMPAIGN = "role-reversal/campaigns/campaign-2"
 
 
 class Hosts:
     def __init__(self, directory, receipts):
         self.root = fakes.build_world(directory, receipts)
-        self.ledger = self.root / "generator" / "rb-exec" / "role-reversal" / "ledger"
+        self.ledger = self.root / "generator" / "rb-exec" / CAMPAIGN / "ledger"
 
     def environment(self, scenario):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
         return {"PATH": f"{self.root / 'operator'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.root),
                "FAKE_ROOT": str(self.root), "SUT_SSH": "sut-alias",
                "GEN_SSH": "gen-alias", "SUT_IP": fakes.SUT_IP, "GEN_IP": fakes.GEN_IP,
-               "SUT_PUBLIC_IP": fakes.PUBLIC_IP, "PROJECT": fakes.PROJECT}
+               "SUT_PUBLIC_IP": fakes.PUBLIC_IP, "PROJECT": fakes.PROJECT,
+               "AUTHORIZED_COMMIT": base.COMMIT}
 
     def cycle(self, name, operator_env=None, **scenario):
         env = {**self.environment(scenario), **(operator_env or {})}
@@ -45,7 +49,7 @@ class Hosts:
                               text=True, timeout=240)
         return done.returncode, done.stdout + done.stderr
 
-    def interrupted(self, name, signum, **scenario):
+    def interrupted(self, name, signum, ready=None, pending=None, **scenario):
         """Signal the operator's process group, as a terminal does, once load is in flight."""
         log = self.root / "interrupted.log"
         with open(log, "w") as out:
@@ -54,13 +58,13 @@ class Hosts:
                 stderr=out, start_new_session=True,
                 preexec_fn=as_typed_at_a_terminal)
             deadline = time.monotonic() + 120
-            while not self.dispatched() and time.monotonic() < deadline:
+            while not (ready or self.dispatched)() and time.monotonic() < deadline:
                 time.sleep(0.05)
             os.killpg(process.pid, signum)
             code = process.wait(timeout=240)
         # Remote work outlives the signal; let it finish before the hosts are removed.
-        pending = (("generator", "a/warmup/run/diagnostic-receipt.json"), ("generator", "a/warmup/sample.exit"),
-                   ("sut", "a/warmup/sample.exit"))
+        pending = pending or (("generator", "a/warmup/run/diagnostic-receipt.json"),
+                              ("generator", "a/warmup/sample.exit"), ("sut", "a/warmup/sample.exit"))
         while not all(self.files(*one) for one in pending) and time.monotonic() < deadline:
             time.sleep(0.05)
         return code, log.read_text()
@@ -70,7 +74,7 @@ class Hosts:
         return log.read_text().splitlines() if log.is_file() else []
 
     def files(self, role, pattern):
-        return sorted((self.root / role / "rb-exec" / "role-reversal" / "run").glob(pattern))
+        return sorted((self.root / role / "rb-exec" / CAMPAIGN / "run").glob(pattern))
 
 
 def as_typed_at_a_terminal():
@@ -129,6 +133,77 @@ class CleanCycleTests(CycleCase):
         self.assertEqual((code, hosts.dispatched()), (0, CYCLE_A), output)
         journal = json.loads(hosts.files("generator", "a/warmup/run/diagnostic-receipt.json")[0].read_text())
         self.assertEqual(journal["status"], "FAILED_RECORDED")
+
+
+class HostCaptureTests(CycleCase):
+    """The official capture refuses this SUT with exit 2; only that exact answer is admitted."""
+
+    def test_the_expected_refusal_reaches_diagnostic_admission(self):
+        hosts = self.hosts()
+        code, output = hosts.cycle("a")
+        self.assertEqual((code, hosts.dispatched()), (0, CYCLE_A), output)
+        receipt = json.loads(hosts.files("generator", "a/fresh-sut.json")[0].read_text())
+        self.assertEqual((receipt["status"], receipt["issues"]),
+                         ("BLOCKED", ["CPU_CAPACITY", "MEMORY_CAPACITY"]))
+        self.assertIn("capture exits: SUT 2, Generator 0", output)
+        self.assertIn("gate receipts passed", output)
+
+    def test_a_refusal_without_a_complete_fresh_receipt_is_rejected(self):
+        self.each_stops([], [{"capture_sut": kind} for kind in (
+            "no_receipt", "incomplete", "truncated", "stale", "other_session", "other_machine",
+            "wrong_commit")])
+
+    def test_any_further_admission_issue_is_rejected(self):
+        self.each_stops([], [{"capture_sut": "extra_issue"}, {"capture_sut": "below_floor"},
+                             {"capture_sut": "passes_capacity"}, {"capture_generator": "extra_issue"},
+                             {"capture_generator": "no_receipt"}, {"capture_generator": "other_machine"}])
+
+    def test_a_transport_failure_is_rejected(self):
+        self.each_stops([], [{"ssh_drops_capture": "sut"}, {"ssh_drops_capture": "generator"},
+                             {"ssh_never_connects_capture": "sut"}])
+
+    def test_an_interrupted_capture_is_rejected(self):
+        for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+            with self.subTest(signal=signum.name):
+                hosts = self.hosts()
+                code, output = hosts.interrupted(
+                    "a", signum, capture_sut="hold",
+                    ready=lambda: (hosts.root / "capturing-sut").is_file(),
+                    pending=(("sut", "a/fresh-sut.json"),))
+                self.check_stopped(hosts, code, output, [])
+                self.assertTrue((hosts.ledger / "STOPPED").is_file(), output)
+
+
+class CampaignIdentityTests(CycleCase):
+    """A second campaign beside the stopped one, bound to the authorized revision."""
+
+    def test_the_stopped_first_campaign_is_left_untouched(self):
+        hosts = self.hosts()
+        old = hosts.root / "generator" / "rb-exec" / STOPPED_CAMPAIGN
+        old.mkdir()
+        (old / "STOPPED").write_text("cycle a: SUT host receipt\n")
+        state = lambda: [(p.name, p.read_text(), p.stat().st_mtime_ns) for p in sorted(old.iterdir())]
+        before = state()
+        code, output = hosts.cycle("a")
+        self.assertEqual((code, state()), (0, before), output)
+
+    def test_an_unauthorized_revision_changes_nothing(self):
+        for operator_env in ({"AUTHORIZED_COMMIT": "8" * 40}, {"AUTHORIZED_COMMIT": ""}):
+            with self.subTest(**operator_env):
+                hosts = self.hosts()
+                code, output = hosts.cycle("a", operator_env=operator_env)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual((hosts.dispatched(), hosts.files("generator", "a")), ([], []), output)
+                self.assertFalse((hosts.ledger / "STOPPED").exists(), output)
+
+    def test_cycle_b_must_run_the_revision_that_ran_cycle_a(self):
+        hosts = self.hosts()
+        code, output = hosts.cycle("a")
+        self.assertEqual(code, 0, output)
+        code, output = hosts.cycle("b", operator_env={"AUTHORIZED_COMMIT": "8" * 40},
+                                   checkout_commit="8" * 40)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(hosts.dispatched(), CYCLE_A, output)
 
 
 class NoTrialAfterAFailedWarmupTests(CycleCase):

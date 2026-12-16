@@ -2,7 +2,7 @@
 # One role-reversal diagnostic cycle, run from the operator's machine:
 # pre scan, clean restart, fresh admission, warm-up, trial, post scan, evidence.
 #
-#   SUT_SSH=.. GEN_SSH=.. SUT_IP=.. GEN_IP=.. SUT_PUBLIC_IP=.. run_cycle.sh a|b
+#   SUT_SSH=.. GEN_SSH=.. SUT_IP=.. GEN_IP=.. SUT_PUBLIC_IP=.. AUTHORIZED_COMMIT=.. run_cycle.sh a|b
 #
 # Each cycle runs once. Fail closed: a run is followed by another only after
 # reversal_gate.py has passed it, and cycle b starts only after cycle a has been
@@ -11,7 +11,9 @@
 # did run are still collected.
 set -uo pipefail
 
-: "${SUT_SSH:?}" "${GEN_SSH:?}" "${SUT_IP:?}" "${GEN_IP:?}" "${SUT_PUBLIC_IP:?}"
+: "${SUT_SSH:?}" "${GEN_SSH:?}" "${SUT_IP:?}" "${GEN_IP:?}" "${SUT_PUBLIC_IP:?}" "${AUTHORIZED_COMMIT:?}"
+# The reviewed revision both hosts must run; the campaign is bound to it.
+[[ $AUTHORIZED_COMMIT =~ ^[a-f0-9]{40}$ ]] || { echo "AUTHORIZED_COMMIT must be a full commit id"; exit 2; }
 readonly CYCLE=${1:?usage: run_cycle.sh a|b}
 [[ $CYCLE == a || $CYCLE == b ]] || { echo "cycle must be a or b"; exit 2; }
 readonly PROJECT=${PROJECT:-rbbench-489bc61cc7de}
@@ -23,7 +25,10 @@ read -r -a SSH_OPTS <<<"${SSH_OPTS:--o BatchMode=yes -o ControlMaster=auto -o Co
 # Expanded on the remote hosts.
 readonly R='$HOME/rb-exec'
 readonly CHECKOUT='$HOME/rb-exec/role-reversal/checkout'
-readonly C="$R/role-reversal/run/$CYCLE"
+# The first campaign (role-reversal/ledger) stopped before any load and stays as it is.
+readonly CAMPAIGN=campaign-2
+readonly CAMPAIGN_DIR="$R/role-reversal/campaigns/$CAMPAIGN"
+readonly C="$CAMPAIGN_DIR/run/$CYCLE"
 # Kept on separate lines: joined with && it would be backgrounded together with
 # a following nohup command and hold the SSH session open until that finished.
 readonly PY="cd $CHECKOUT || exit 1
@@ -31,7 +36,9 @@ export PATH=\$HOME/.local/bin:\$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$CHECK
 "
 readonly CODE="$CHECKOUT/diagnostics/role_reversal"
 readonly GATE="python3 $CODE/reversal_gate.py"
-readonly L="$R/role-reversal/ledger"
+readonly L="$CAMPAIGN_DIR/ledger"
+# Arguments both host-identity checks share.
+readonly HIST="--historical-sut $R/trial-inputs/hist-sut.json --historical-generator $R/trial-inputs/hist-generator.json"
 readonly COMPOSE="cd $R/deployment-20261216 && docker compose -p $PROJECT --env-file .env -f compose.json -f ../resource-plan-20261216/resource.override.yml"
 
 sut() { ssh "${SSH_OPTS[@]}" "$SUT_SSH" "$@"; }
@@ -131,7 +138,7 @@ send_workload() { # purpose trial_id preallocated_vus
   echo "   $purpose: workload ($vus VUs)         $(date -u +%T)"
   gen "bash -s" <<REMOTE
 $PY
-BENCH_USER_TOKEN="\$(cat $C/user.token)" python3 $CODE/reversal_trial.py run --platform ruxbase --mode read --rate 100 --cycle $CYCLE --purpose $purpose --local $GEN_IP --peer $SUT_IP --port 18090 --sut $C/fresh-sut.json --generator $C/fresh-generator.json --target-receipt $R/trial-inputs/link-sut.json --probe-receipt $R/trial-inputs/link-generator.json --historical-sut $R/trial-inputs/hist-sut.json --historical-generator $R/trial-inputs/hist-generator.json --dataset \$HOME/rb-data/medium --envelope $R/role-reversal/envelope.json --resource-before $D/before-observation.json --fixture-verification-pre $C/pre-$id.json --trial-id $id --ledger $R/role-reversal/ledger --clock-offset-ms 0 --clock-uncertainty-ms 20 --out $D/run --confirm-disposable --confirm-role-reversal --confirm-exclusive-workload --confirm-trusted-private-network --confirm-clock-bound > $D/run.stdout 2> $D/run.stderr
+BENCH_USER_TOKEN="\$(cat $C/user.token)" python3 $CODE/reversal_trial.py run --platform ruxbase --mode read --rate 100 --cycle $CYCLE --purpose $purpose --local $GEN_IP --peer $SUT_IP --port 18090 --sut $C/fresh-sut.json --generator $C/fresh-generator.json --target-receipt $R/trial-inputs/link-sut.json --probe-receipt $R/trial-inputs/link-generator.json --historical-sut $R/trial-inputs/hist-sut.json --historical-generator $R/trial-inputs/hist-generator.json --dataset \$HOME/rb-data/medium --envelope $R/role-reversal/envelope.json --resource-before $D/before-observation.json --fixture-verification-pre $C/pre-$id.json --trial-id $id --ledger $L --clock-offset-ms 0 --clock-uncertainty-ms 20 --out $D/run --confirm-disposable --confirm-role-reversal --confirm-exclusive-workload --confirm-trusted-private-network --confirm-clock-bound > $D/run.stdout 2> $D/run.stderr
 echo "      run exit=\$?"; cat $D/run.stdout
 REMOTE
 }
@@ -206,9 +213,11 @@ VUS=10; [[ $CYCLE == b ]] && VUS=100
 echo "cycle $CYCLE warmup=$W trial=$T nonce=$NONCE"
 
 # Refused before anything changes: a stopped campaign, or b without a complete a.
-gen "$PY $GATE start --ledger $L --cycle $CYCLE" </dev/null || die "the campaign does not admit cycle $CYCLE"
-sut "umask 077; mkdir -p $R/role-reversal/run && mkdir $C $C/warmup $C/trial" </dev/null || die "cycle $CYCLE already ran"
-gen "umask 077; mkdir -p $R/role-reversal/run && mkdir $C $C/warmup $C/trial" </dev/null || die "cycle $CYCLE already ran"
+echo "campaign $CAMPAIGN, authorized commit $AUTHORIZED_COMMIT"
+gen "$PY $GATE start --ledger $L --cycle $CYCLE --commit $AUTHORIZED_COMMIT" </dev/null ||
+  die "the campaign does not admit cycle $CYCLE"
+sut "umask 077; mkdir -p $CAMPAIGN_DIR/run && mkdir $C $C/warmup $C/trial" </dev/null || die "cycle $CYCLE already ran"
+gen "umask 077; mkdir -p $CAMPAIGN_DIR/run && mkdir $C $C/warmup $C/trial" </dev/null || die "cycle $CYCLE already ran"
 STARTED=1
 
 echo "1. pre scan                          $(date -u +%T)"
@@ -227,10 +236,22 @@ sut "$PY python3 host_admission.py capture --role sut --nonce $NONCE --data-dir 
 sut_receipt=$!
 gen "$PY python3 host_admission.py capture --role generator --nonce $NONCE --data-dir $R --out $C/fresh-generator.json --confirm-disposable >/dev/null" </dev/null &
 generator_receipt=$!
-wait "$sut_receipt" || die "SUT host receipt"
-wait "$generator_receipt" || die "Generator host receipt"
+wait "$sut_receipt"; sut_exit=$?
+wait "$generator_receipt"; generator_exit=$?
+echo "      capture exits: SUT $sut_exit, Generator $generator_exit"
+record "host capture exits: SUT $sut_exit, Generator $generator_exit"
+# The official capture refuses this SUT (exit 2). Any other answer, a transport
+# failure included, stops here; the gates below then require the receipts to say why.
+[[ $sut_exit == 2 ]] || die "SUT host capture exit $sut_exit, expected the official refusal (2)"
+[[ $generator_exit == 0 ]] || die "Generator host capture exit $generator_exit, expected 0"
 sut_to_gen "$C/fresh-sut.json" "$C/fresh-sut.json" || die "SUT receipt copy"
 gen_to_sut "$C/fresh-generator.json" "$C/fresh-generator.json" || die "Generator receipt copy"
+gen "$PY $GATE receipts --sut $C/fresh-sut.json --generator $C/fresh-generator.json --sut-exit $sut_exit --generator-exit $generator_exit --nonce $NONCE --commit $AUTHORIZED_COMMIT --log $C/gates.log" </dev/null ||
+  die "host receipts not admitted"
+sut "$PY $GATE host --role sut --receipt $C/fresh-sut.json $HIST --log $C/gates.log" </dev/null ||
+  die "SUT identity does not match its receipt"
+gen "$PY $GATE host --role generator --receipt $C/fresh-generator.json $HIST --log $C/gates.log" </dev/null ||
+  die "Generator identity does not match its receipt"
 # The official pair is expected to refuse this SUT. Record its answer unchanged.
 gen "$PY python3 host_admission.py pair --sut $C/fresh-sut.json --generator $C/fresh-generator.json --out $C/official-pair.json > $C/official-pair.txt 2>&1; echo exit=\$? >> $C/official-pair.txt; cat $C/official-pair.txt | tail -2" </dev/null
 
