@@ -1,5 +1,7 @@
+import contextlib
 import copy
 import hashlib
+import io
 import socket
 import threading
 import time
@@ -84,30 +86,85 @@ def historical_hosts():
     return (sut, _host_hash(sut)), (gen, _host_hash(gen))
 
 
-def historical_session():
-    (sut, sh), (gen, gh) = historical_hosts()
-    return {"execution": "OPERATOR_PRIVATE_LINK", "host_pair_verified": True,
-            "source_commit": "1" * 40, "source_tree": "2" * 40,
-            "host_receipt_sha256": {"sut": sh, "generator": gh},
-            "nonce": "34" * 16, "profile_sha256": link.profile_hash(),
-            "link_session_fingerprint": "e" * 64}
-
-
 def receipts_by_path(target, probe):
     (sut, sh), (gen, gh) = historical_hosts()
     table = {"t": (target, "e" * 64), "p": (probe, "f" * 64), "hs": (sut, sh), "hg": (gen, gh)}
     return lambda path: table[Path(path).name.removesuffix(".json")]
 
 
-def failed_link_receipts():
-    common = historical_session()
-    target = {**common, "kind": "PRIVATE_LINK_GENERATOR_DIAGNOSTIC", "mode": "serve",
-              "status": "INCOMPLETE", "ranked_ready": False,
-              "started_unix": 1000, "ended_unix": 1100}
-    probe = {**common, "kind": "PRIVATE_LINK_GENERATOR_DIAGNOSTIC", "mode": "probe",
-             "status": "INCOMPLETE", "ranked_ready": False,
-             "started_unix": 1005, "ended_unix": 1040}
+def _run_link_main(*argv):
+    out = Path(argv[argv.index("--out") + 1])
+    with patch("sys.argv", ["link_admission.py", *argv]), contextlib.redirect_stdout(io.StringIO()):
+        link.main()
+    return json.loads(out.read_text())
+
+
+def failed_link_receipts(serve_denied=0):
+    """(target, probe) receipts written by the real link_admission.main.
+
+    The probe fails at the 100 RPS stage. Stubbed: host identity (the pair check
+    stays real), routing, socket probes, k6 (with the /proc/stat read around it),
+    the serve-side target process and the wall clock. serve_denied > 0 makes the
+    target accounting fail as well.
+    """
+    clock = [0]
+    real_read_text = Path.read_text
+
+    def read_text(path, *a, **k):
+        if str(path) == "/proc/stat":
+            return "cpu  1 0 1 100 0 0 0 0\n"
+        return real_read_text(path, *a, **k)
+
+    def host_identity(parsed, role):
+        (sut, sh), (gen, gh) = link.receipt(parsed.sut), link.receipt(parsed.generator)
+        return link.session_identity(sut, gen, sh, gh)
+
+    def target_process(command, **_):
+        clock[0] = 1100
+        counters = {"kind": "SYNTHETIC_LINK_TARGET", "ranked_ready": False, "hosted": False,
+                    "accepted": 20, "total": 20 + serve_denied, "denied": serve_denied}
+        return SimpleNamespace(stdout="READY\n" + json.dumps(counters) + "\n")
+
+    def k6(command, env, **_):
+        offered = int(env["BENCH_LINK_RATE"]) * 10
+        Path(env["BENCH_LINK_SUMMARY"]).write_text(json.dumps(
+            {"valid": offered - 1, "invalid": 0, "dropped": 1, "iterations": offered - 1,
+             "requests": offered - 1,
+             "latency": {"count": offered - 1, "p(50)": 1, "p(95)": 2, "p(99)": 3}}))
+        return SimpleNamespace(returncode=99, poll=lambda: 99)
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for role, name in (("sut", "sut.json"), ("generator", "generator.json")):
+            (root / name).write_text(json.dumps(historical_host(role), indent=2) + "\n")
+        (root / "key").write_text("ab" * 32)
+        (root / "key").chmod(0o600)
+        (root / "binary").write_bytes(b"synthetic target")
+        shared = ["--key-file", str(root / "key"), "--sut", str(root / "sut.json"),
+                  "--generator", str(root / "generator.json"), "--confirm-disposable"]
+        with patch.object(link, "bind_session", side_effect=host_identity), \
+             patch.object(link, "route"), patch.object(link, "probes", return_value=[1.0] * 20), \
+             patch.object(link.shutil, "which", return_value="k6"), \
+             patch.object(link.h, "version", return_value="2.4.0"), \
+             patch.object(link.subprocess, "Popen", side_effect=k6), \
+             patch.object(link.subprocess, "run", side_effect=target_process), \
+             patch.object(Path, "read_text", autospec=True, side_effect=read_text), \
+             patch.object(link.time, "time", side_effect=lambda: clock[0]):
+            clock[0] = 1000
+            target = _run_link_main("serve", "--local", "10.0.0.1", "--peer", "10.0.0.2",
+                                    "--binary", str(root / "binary"),
+                                    "--out", str(root / "t.json"), *shared)
+            clock[0] = 1005
+            probe = _run_link_main("probe", "--local", "10.0.0.2", "--peer", "10.0.0.1",
+                                   "--out", str(root / "p.json"), *shared)
     return target, probe
+
+
+PASSED_LINK = "PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED"
+
+
+def without_end(row):
+    return {k: val for k, val in row.items() if k != "ended_unix"}
 
 
 def medium_manifest():
@@ -448,13 +505,65 @@ class ExploratoryTrialTests(unittest.TestCase):
         target, probe = failed_link_receipts()
         rec = e.assess_link_evidence(target, probe)
         self.assertEqual(rec["recorded_status"], "FAILED_RECORDED_NOT_A_PASS")
-        self.assertEqual(rec["target"]["status"], "INCOMPLETE")
+        self.assertEqual((rec["target"]["status"], rec["probe"]["status"]), (PASSED_LINK, "INCOMPLETE"))
         self.assertFalse(rec["ranked_ready"])
-        ok_target = dict(target, status="PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED")
-        ok_probe = dict(probe, status="PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED")
+        ok_target = dict(target, status=PASSED_LINK)
+        ok_probe = dict(probe, status=PASSED_LINK, ended_unix=1040)
         rec2 = e.assess_link_evidence(ok_target, ok_probe)
         self.assertEqual(rec2["recorded_status"], "PASSED_RECORDED_NOT_CLAIMED")
         self.assertFalse(rec2["ranked_ready"])  # exploratory never matures into ranked
+
+    def test_real_failed_probe_receipt_is_recorded_not_a_pass(self):
+        # link_admission.main records ended_unix only on success, so the probe
+        # that failed at 100 RPS has none.
+        target, probe = failed_link_receipts()
+        self.assertEqual((probe["status"], probe["failure_class"]), ("INCOMPLETE", "ValueError"))
+        self.assertEqual([(r["rate"], r["status"]) for r in probe["stages"]], [(100, "INCOMPLETE")])
+        self.assertNotIn("ended_unix", probe)
+        self.assertEqual((target["status"], target["ended_unix"]), (PASSED_LINK, 1100))
+        original = copy.deepcopy((target, probe))
+        (sut, sh), (gen, gh) = historical_hosts()
+        rec = e.assess_link_evidence(target, probe, preserved=(sut, sh, gen, gh))
+        self.assertEqual(rec["recorded_status"], "FAILED_RECORDED_NOT_A_PASS")
+        self.assertEqual(rec["probe"]["status"], "INCOMPLETE")
+        self.assertIsNone(rec["probe"]["ended_unix"])  # recorded as absent, never filled in
+        self.assertEqual((target, probe), original)  # preserved evidence is not completed
+
+    def test_real_failed_serve_receipt_is_paired_at_its_start(self):
+        target, probe = failed_link_receipts(serve_denied=1)
+        self.assertEqual(target["status"], "INCOMPLETE")
+        self.assertNotIn("ended_unix", target)
+        (sut, sh), (gen, gh) = historical_hosts()
+        preserved = (sut, sh, gen, gh)
+        rec = e.assess_link_evidence(target, probe, preserved=preserved)
+        self.assertEqual(rec["recorded_status"], "FAILED_RECORDED_NOT_A_PASS")
+        self.assertIsNone(rec["target"]["ended_unix"])
+        # With no recorded end the serve window is bounded by the 155 s cap.
+        e.assess_link_evidence(target, dict(probe, started_unix=1157), preserved=preserved)
+        with self.assertRaises(ValueError):
+            e.assess_link_evidence(target, dict(probe, started_unix=1158), preserved=preserved)
+
+    def test_absent_link_end_is_refused_on_a_passing_receipt(self):
+        target, probe = failed_link_receipts()
+        for label, t_row, p_row in (("probe", target, dict(probe, status=PASSED_LINK)),
+                                    ("serve", without_end(target), probe)):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "window mismatch"):
+                e.assess_link_evidence(t_row, p_row)
+
+    def test_present_link_end_is_validated_on_a_failed_receipt(self):
+        target, probe = failed_link_receipts()
+        e.assess_link_evidence(target, dict(probe, ended_unix=1040))
+        for end in (None, True, "1040", 1040.0, 1005, 1004, 1161, 1103):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                e.assess_link_evidence(target, dict(probe, ended_unix=end))
+
+    def test_probe_without_end_must_still_start_inside_the_serve_window(self):
+        target, probe = failed_link_receipts()
+        for start in (998, 1102):
+            e.assess_link_evidence(target, dict(probe, started_unix=start))
+        for start in (997, 1103, None, "1005"):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                e.assess_link_evidence(target, dict(probe, started_unix=start))
 
     def test_exploratory_admission_binds_host_and_records_link_without_reconcile(self):
         a = args()
@@ -606,6 +715,20 @@ class ExploratoryTrialTests(unittest.TestCase):
             self.assertGreaterEqual(result["resource_alignment"]["covered_seconds"], 8)
             self.assertIs(result["network_observation"]["context_only"], True)
             self.assertIs(result["network_observation"]["latency_subtracted"], False)
+            # The verified fixture must live in the compose project that was captured.
+            for binding in ({"compose_delta": {"project": "rbbench-other000000"}}, {}):
+                moved, moved_journal = copy.deepcopy(capture), copy.deepcopy(journal)
+                for observation in (moved["before"], moved["after"], moved_journal["resource_before"]):
+                    observation["runtime_binding"] = binding
+                with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "captured runtime"):
+                    e.reconcile(moved_journal, row, moved, post, root / "net.jsonl")
+
+    def test_native_trailbase_has_no_compose_project_to_match(self):
+        native = {"before": {"runtime_binding": {"native_archive_binary_match": True}}}
+        e.check_runtime_deployment("trailbase", native, "rbbench-abcdef012345")
+        for platform in ("ruxbase", "supabase", "appwrite"):
+            with self.subTest(platform=platform), self.assertRaises(ValueError):
+                e.check_runtime_deployment(platform, native, "rbbench-abcdef012345")
 
     def test_run_failure_remains_visible(self):
         import read_bench as r

@@ -42,6 +42,8 @@ SCENARIO = {"read": "B07", "query": "B03", "mixed": "B02"}
 RATES = (100, 250, 500)
 ENVELOPE_CPU = 5
 ENVELOPE_MEMORY_BYTES = 6442450944  # 6 GiB
+LINK_PASSED = "PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED"
+LINK_WINDOW_CAP_SECONDS = 155
 HEX32 = re.compile(r"[a-f0-9]{32}")
 HEX40 = re.compile(r"[a-f0-9]{40}")
 HEX64 = re.compile(r"[a-f0-9]{64}")
@@ -395,8 +397,13 @@ def assess_link_evidence(target, probe, preserved=None):
              and all(isinstance(v, str) and HEX64.fullmatch(v) for v in hosts.values())
              and hosts["sut"] != hosts["generator"],
              "historical host evidence mismatch")
+        # link_admission.main records ended_unix only on success. A non-passing
+        # receipt may lack it; it is never filled in, and is checked if present.
         start, end = row.get("started_unix"), row.get("ended_unix")
-        need(type(start) is int and type(end) is int and 0 < end - start <= 155,
+        has_end = "ended_unix" in row
+        need(type(start) is int
+             and (has_end or row.get("status") != LINK_PASSED)
+             and (not has_end or (type(end) is int and 0 < end - start <= LINK_WINDOW_CAP_SECONDS)),
              "historical link window mismatch")
         rec[label] = {"kind": row["kind"], "mode": mode, "status": row.get("status"),
                       "link_session_fingerprint": row["link_session_fingerprint"],
@@ -404,22 +411,27 @@ def assess_link_evidence(target, probe, preserved=None):
     need(all(target[k] == probe[k] for k in HISTORICAL_FIELDS)
          and target["link_session_fingerprint"] == probe["link_session_fingerprint"],
          "historical link campaign mismatch")
+    # A probe without an end contributes its start; a serve window without one
+    # is bounded by the cap.
+    serve_end = target.get("ended_unix", target["started_unix"] + LINK_WINDOW_CAP_SECONDS)
     need(target["started_unix"] - 2 <= probe["started_unix"]
-         and probe["ended_unix"] <= target["ended_unix"] + 2,
+         and probe.get("ended_unix", probe["started_unix"]) <= serve_end + 2,
          "historical link windows not aligned")
     if preserved is not None:
         sut_row, sut_hash, gen_row, gen_hash = preserved
         hosts = target["host_receipt_sha256"]
         need(sut_hash == hosts["sut"] and gen_hash == hosts["generator"],
              "preserved historical host receipt hash mismatch")
-        pair = host.pair(sut_row, gen_row, now=target["ended_unix"])
+        # A serve receipt without an end is pair-checked at its start, where
+        # link_admission bound the session.
+        pair = host.pair(sut_row, gen_row, now=target.get("ended_unix", target["started_unix"]))
         need(pair["source_commit"] == target["source_commit"]
              and pair["source_tree"] == target["source_tree"]
              and sut_row.get("nonce") == target["nonce"],
              "preserved historical host pair mismatch")
         rec["historical_hosts"] = {"sut": sut_hash, "generator": gen_hash,
                                    "distinct_machine_identities": True}
-    passed = all(row.get("status") == "PRIVATE_LINK_OBSERVED_REVIEW_REQUIRED" for row in (target, probe))
+    passed = all(row.get("status") == LINK_PASSED for row in (target, probe))
     rec["recorded_status"] = "PASSED_RECORDED_NOT_CLAIMED" if passed else "FAILED_RECORDED_NOT_A_PASS"
     rec["historical_session"] = {k: target[k] for k in HISTORICAL_FIELDS}
     rec["historical_session"]["link_session_fingerprint"] = target["link_session_fingerprint"]
@@ -462,6 +474,15 @@ def check_resource_session(session, binding, trial_id, endpoint):
          and session.get("link_receipt_sha256") == binding["link_receipt_sha256"]
          and session.get("endpoint") == endpoint,
          "resource session does not bind this exploratory trial")
+
+
+def check_runtime_deployment(platform, capture, deployment):
+    """EX-02: on Docker, the verified fixture's deployment is the captured compose project."""
+    if platform not in venv.p.PLATFORMS:  # native TrailBase has no compose project
+        return
+    delta = (capture["before"].get("runtime_binding") or {}).get("compose_delta")
+    need(isinstance(delta, dict) and delta.get("project") == deployment,
+         "fixture deployment differs from captured runtime")
 
 
 class ExploratoryAdmission(transport.Admission):
@@ -618,6 +639,7 @@ def reconcile(journal, row, capture, fixture_post, network_path,
     pre_info = journal["fixture_verification_pre"]
     need(post_info["deployment_identity"] == pre_info["deployment_identity"],
          "fixture verification deployment mismatch")
+    check_runtime_deployment(platform, capture, pre_info["deployment_identity"])
     validate_fixture_temporal(
         {"observed_unix": pre_info["observed_unix"]},
         {"observed_unix": post_info["observed_unix"]}, window, offset, uncertainty)

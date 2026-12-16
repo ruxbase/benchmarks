@@ -29,12 +29,18 @@ competitive planner/runner are unchanged by this path.
   profile hash, source commit/tree, session nonce, link fingerprint and
   preserved host-receipt hashes for two distinct hosts, with aligned
   ≤155 s windows. Unrelated/mismatched/malformed combinations are rejected.
+  `link_admission.main` records `ended_unix` only on success, so a
+  non-passing receipt may lack it; a passing receipt must carry it and a
+  present value is always validated. A missing end is never filled in: the
+  probe must still start inside the serve window, and a serve receipt without
+  an end bounds that window at 155 s.
   Historical nonce/commit are recorded only — they predate the trial and are
   never required to equal the fresh exploratory session. Additionally the
   preserved historical SUT/generator host receipts (`--historical-sut` /
   `--historical-generator`) must hash to the receipts' preserved host hashes
   and pair-validate at the historical time (`host_admission.pair` at the
-  link window end): distinct stable machine/boot fingerprints from one
+  serve window end, or its start when that receipt has no end): distinct
+  stable machine/boot fingerprints from one
   historical host-pair campaign. Fresh boot/nonce may differ; the intended
   private endpoints are the fresh locally rechecked routes.
 - Resource envelope attestation is mandatory evidence: a JSON file stating
@@ -221,7 +227,10 @@ fields enforced by `exploratory_trial.validate_fixture_verification_{pre,post}`
 `project` or `deployment_id` (`rbbench-*`), `fixture` equal to the medium
 manifest, `native_fixture_content_verified: true`, `observed_unix`,
 `persisted_before` (and `persisted_after` for post) equal to the manifest tables,
-`verified_rows`, and authorization probe evidence for pre). The current
+`verified_rows`, and authorization probe evidence for pre). On Docker platforms
+`reconcile` also requires that identity to equal the captured compose project;
+set `deployment_id` when a receipt's `project` is an application-level project,
+as in the Appwrite seed. The current
 `seed_*` receipts do not emit `trial_id` or `observed_unix`; producing these two
 receipts from the existing scan components is an open prerequisite (see PR #70).
 
