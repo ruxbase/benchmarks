@@ -12,6 +12,8 @@ import argparse
 import copy
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -119,6 +121,9 @@ def run(args, out):
         binding = admission.validate(admission.origin)
         session = a.resource_session(binding, args.trial_id, args.peer, args.local, args.port)
         a.need(before["session"] == session, "resource session does not bind this run")
+        # Checked before the claim: a run that cannot send load must not use one up.
+        a.need(shutil.which("k6"), "k6 is not installed")
+        a.need(os.environ.get("BENCH_USER_TOKEN"), "ordinary-user token missing")
         a.claim_slot(args.ledger, args.cycle, args.purpose)
         receipt.update(binding=binding, status="STARTED")
         save()

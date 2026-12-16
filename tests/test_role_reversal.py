@@ -7,6 +7,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import re
 import shlex
 import sys
@@ -248,7 +249,9 @@ class TrialTests(unittest.TestCase):
         self.root = world(directory.name)
         self.manifest = t.write_trial_files(self.root)
         for patcher in (patch.object(a, "current_identity", return_value=identity("generator")),
-                        patch.object(link, "route"), patch.object(x, "load_fixture", return_value=self.manifest)):
+                        patch.object(link, "route"), patch.object(x, "load_fixture", return_value=self.manifest),
+                        patch.object(tr.shutil, "which", return_value="/bin/k6"),
+                        patch.dict(os.environ, {"BENCH_USER_TOKEN": "test-token"})):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -303,6 +306,16 @@ class TrialTests(unittest.TestCase):
         self.assertIs(receipt["ranked_ready"], False)
         self.assertEqual(receipt["actual_competitive_workloads"], 0)
         self.assertEqual(receipt["status"], "WORKLOAD_OBSERVED_REVIEW_REQUIRED")
+
+    def test_missing_prerequisites_do_not_use_up_an_authorised_run(self):
+        for name, patcher in (("k6", patch.object(tr.shutil, "which", return_value=None)),
+                              ("token", patch.dict(os.environ, {"BENCH_USER_TOKEN": ""}))):
+            with self.subTest(missing=name), patcher:
+                receipt, calls = self.run_trial(self.args())
+                self.assertEqual((receipt["status"], calls), ("FAILED_RECORDED", []))
+                self.assertFalse((self.root / "ledger" / "0-a-warmup").exists())
+                (self.root / "run-a-warmup" / "diagnostic-receipt.json").unlink()
+                (self.root / "run-a-warmup").rmdir()
 
     def test_a_failed_workload_is_preserved_and_its_slot_stays_used(self):
         receipt, _ = self.run_trial(self.args(), workload_rc=1)
