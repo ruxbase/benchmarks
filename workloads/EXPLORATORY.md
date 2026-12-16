@@ -29,12 +29,18 @@ competitive planner/runner are unchanged by this path.
   profile hash, source commit/tree, session nonce, link fingerprint and
   preserved host-receipt hashes for two distinct hosts, with aligned
   ≤155 s windows. Unrelated/mismatched/malformed combinations are rejected.
+  `link_admission.main` records `ended_unix` only on success, so a
+  non-passing receipt may lack it; a passing receipt must carry it and a
+  present value is always validated. A missing end is never filled in: the
+  probe must still start inside the serve window, and a serve receipt without
+  an end bounds that window at 155 s.
   Historical nonce/commit are recorded only — they predate the trial and are
   never required to equal the fresh exploratory session. Additionally the
   preserved historical SUT/generator host receipts (`--historical-sut` /
   `--historical-generator`) must hash to the receipts' preserved host hashes
   and pair-validate at the historical time (`host_admission.pair` at the
-  link window end): distinct stable machine/boot fingerprints from one
+  serve window end, or its start when that receipt has no end): distinct
+  stable machine/boot fingerprints from one
   historical host-pair campaign. Fresh boot/nonce may differ; the intended
   private endpoints are the fresh locally rechecked routes.
 - Resource envelope attestation is mandatory evidence: a JSON file stating
