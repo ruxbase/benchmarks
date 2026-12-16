@@ -10,6 +10,12 @@ Use exact actual project and complete declared running service list. 120-second 
 
 Remaining: verify full official topology, local build provenance, TrailBase native binary checksum and process/cgroup limits (not Docker inventory), host exclusivity and contention, independent generator and network, effective cgroup limits beyond Docker configuration (cpuset/ancestor quotas), strict RLS and equivalent workload review. Bind mounts in official stacks need explicit review, not removal merely to pass the checker. Do not treat `RUNTIME_LOCK_CHECK_PASS` as permission to rank or publish. No change to 120-minute competitive cap.
 
+## Floating gateway tag
+
+The official Appwrite installer requests `traefik:3.8`, which the registry republishes in place. Run 49729407449 observed `sha256:b114cdf6456253991fb0e3e2dbc44bb90db44b3098eb1a67e7877212757b181f`; by 2026-12-16 10:02Z the tag resolved to `sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968`. Both select the same linux/amd64 manifest, Traefik v3.8.2 rebuilt on Alpine 3.25.1. The hosted Appwrite diagnostic therefore requests the already admitted `sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267` (same Traefik version, Alpine 3.25.0) through a one-field Compose override, recorded as `image_pins`. Registry binding accepts a requested reference only as the admitted tag or that tag followed by its admitted root digest; repository digest and platform manifest checks are unchanged. No chain record or historical observation is replaced.
+
+This pin covers the hosted diagnostic only. An installation outside it still receives whatever the tag currently names, and the chain-only registry workflow still reports the tag as drifted. Admitting the newer build requires new observations and independent review.
+
 ## Native TrailBase inventory
 
 `python3 native_runtime.py --pid <PID> --binary /private/trail --archive /private/trailbase.zip --port 18400 --confirm-disposable`

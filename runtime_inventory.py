@@ -190,6 +190,11 @@ def canonical_pinned_reference(ref):
     return repository+"@"+digest
 
 
+def admitted_pin(row):
+    """Digest-pinned spelling of an admitted registry chain's own requested reference."""
+    return row["requested_image"]+"@"+row["registry_chain"]["root_digest"]
+
+
 def observe_ci(platform,project,origin,model,out,evidence):
     """Attach an observed (never approved) service lock to a real live CI receipt."""
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
@@ -236,7 +241,7 @@ def observe_ci(platform,project,origin,model,out,evidence):
                 binding[name]={"status":"LOCAL_BUILD_PROVENANCE_REQUIRED"}
                 continue
             expected=chains[platform+"/"+name]
-            require(ref==expected["requested_image"],"registry candidate requested reference differs")
+            require(ref in (expected["requested_image"],admitted_pin(expected)),"registry candidate requested reference differs")
             entry=snapshot["services"][name]
             row={"status":"INCOMPLETE"}
             binding[name]=row

@@ -118,6 +118,27 @@ class OfficialTests(unittest.TestCase):
                 cmd.assert_not_called()
             self.assertEqual(target.read_text(),"preserve")
 
+    def test_gateway_image_is_pinned_to_the_admitted_digest(self):
+        model=self.model()
+        model["services"]["traefik"]["image"]="traefik:3.8"
+        original=copy.deepcopy(model)
+        overlay,expected,pins=a.pin_gateway_image(model)
+        chains=a.registry_provenance.load_chain_candidate()["services"]
+        pinned="traefik:3.8@"+chains["appwrite/traefik"]["registry_chain"]["root_digest"]
+        self.assertEqual(overlay,"services:\n  traefik:\n    image: "+pinned+"\n")
+        self.assertEqual(expected["services"]["traefik"]["image"],pinned)
+        expected["services"]["traefik"]["image"]="traefik:3.8"
+        self.assertEqual(expected,original)
+        self.assertEqual(model,original)
+        self.assertEqual(pins,{"traefik":{"upstream":"traefik:3.8","pinned":pinned}})
+
+    def test_changed_upstream_gateway_reference_is_not_replaced(self):
+        for image in ("traefik:3.9","traefik:3.8@sha256:"+"d"*64,"mirror/traefik:3.8",None):
+            model=self.model()
+            model["services"]["traefik"]["image"]=image
+            with self.subTest(image=image),self.assertRaisesRegex(ValueError,"upstream gateway image reference changed"):
+                a.pin_gateway_image(model)
+
     def test_refuse_non_ci_before_docker(self):
         with patch.dict("os.environ",{},clear=True),patch.object(a,"cmd") as cmd:
             with self.assertRaises(ValueError): a.run("/tmp/not-created")
