@@ -83,8 +83,12 @@ def check_workload(folder, cycle, purpose):
            f"invalid evidence: {trial['status']} {trial.get('failure_stage')}")
     a.need(trial.get("private_route_rechecked") is True and trial.get("private_post_checks") == 3,
            "final admission or post-run authorisation is not proven")
-    a.need(type(trial["counts"]["invalid"]) is int and trial["counts"]["invalid"] == 0,
-           "invalid responses")
+    counts = trial["counts"]
+    a.need(type(counts["invalid"]) is int and counts["invalid"] == 0, "invalid responses")
+    a.need(counts["valid"] > 0, "no request completed")
+    # k6 fails a run only on invalid or dropped requests; anything else is a fault.
+    a.need(trial["status"] == "DIAGNOSTIC_PASS" or counts["dropped"] > 0,
+           "the failed run is not explained by dropped offers")
     return journal, row, trial
 
 

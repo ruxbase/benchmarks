@@ -57,6 +57,8 @@ on_exit() {
     echo "WARNING: stop not recorded; cycle b still requires a completed cycle a"
 }
 trap on_exit EXIT
+# ssh catches an interrupt and exits 255, so without this bash would carry on.
+trap 'fail "interrupted by operator"; exit 130' INT TERM HUP
 
 # Containment, exclusivity and identity, proven again before every run.
 check_hosts() { # label
@@ -69,9 +71,9 @@ check_hosts() { # label
   # (curl 7 refused, 28 timed out). Any other result proves nothing.
   public=$(sut "ip -4 -o addr show" </dev/null) || { fail "cannot read the SUT addresses"; return 1; }
   grep -qF " $SUT_PUBLIC_IP/" <<<"$public" || { fail "SUT_PUBLIC_IP is not an address of the SUT"; return 1; }
-  curl -s -o /dev/null -m 5 "http://$SUT_PUBLIC_IP:18090/api/health"; code=$?
+  curl --noproxy '*' -s -o /dev/null -m 5 "http://$SUT_PUBLIC_IP:18090/api/health"; code=$?
   [[ $code == 7 || $code == 28 ]] || { fail "public access from outside not refused (curl $code)"; return 1; }
-  code=$(gen "curl -s -o /dev/null -m 5 http://$SUT_PUBLIC_IP:18090/api/health; echo \$?" </dev/null)
+  code=$(gen "curl --noproxy '*' -s -o /dev/null -m 5 http://$SUT_PUBLIC_IP:18090/api/health; echo \$?" </dev/null)
   [[ $code == 7 || $code == 28 ]] || { fail "public access from the Generator not refused (curl $code)"; return 1; }
   for host in sut gen; do
     found=$($host "pgrep -a -x 'k6|ping'; x=\$?; pgrep -af '[o]pencode|[d]ocker (stats|events)|[s]ample_host|[n]etwork_counters'; y=\$?; [ \$x -le 1 ] && [ \$y -le 1 ] && echo checked" </dev/null)
@@ -125,7 +127,7 @@ nohup sh -c \"ping -D -n -i 0.2 -w 40 $SUT_IP > $D/ping.txt; echo \\\$? > $D/pin
 send_workload() { # purpose trial_id preallocated_vus
   local purpose=$1 id=$2 vus=$3
   local D="$C/$purpose"
-  RAN="$RAN $purpose:$id"
+  RAN="$RAN $purpose:$id:$(date +%s)"
   echo "   $purpose: workload ($vus VUs)         $(date -u +%T)"
   gen "bash -s" <<REMOTE
 $PY
@@ -144,15 +146,16 @@ for f in $*; do echo \"      \$(hostname -s) \$f=\$(cat $dir/\$f 2>/dev/null || 
 # Wait for every observer, then bring the SUT's files to the Generator. Nothing
 # is judged here: the gate reports whatever is absent.
 collect() { # purpose
-  local D="$C/$1" name
+  local D="$C/$1" name missing=""
   await sut "$D" capture.exit net.exit sample.exit
   await gen "$D" net.exit sample.exit ping.exit
   for name in capture.log capture.exit sut-capture.json net-sut.jsonl sample-sut.jsonl sample-sut.jsonl.pg; do
-    sut_to_gen "$D/$name" "$D/$name" || echo "      missing from the SUT: $name"
+    sut_to_gen "$D/$name" "$D/$name" || missing="$missing $name"
   done
   for name in net sample; do
-    sut_to_gen "$D/$name.exit" "$D/sut-$name.exit" || echo "      missing from the SUT: $name.exit"
+    sut_to_gen "$D/$name.exit" "$D/sut-$name.exit" || missing="$missing $name.exit"
   done
+  [[ -z $missing ]] || { fail "$1 evidence did not arrive from the SUT:$missing"; return 1; }
 }
 
 run_one() { # purpose trial_id preallocated_vus
@@ -163,7 +166,7 @@ run_one() { # purpose trial_id preallocated_vus
   check_clocks "$purpose-before" || return 1
   start_observers "$purpose" "$id" || return 1
   send_workload "$purpose" "$id" "$vus"
-  collect "$purpose"
+  collect "$purpose" || return 1
   check_clocks "$purpose-after" || return 1
   # A performance failure (drops, slow responses) is a result. Anything that
   # leaves the run unproven or returns invalid responses stops the experiment.
@@ -180,12 +183,17 @@ post_scan() {
   done
 }
 
-post_run() { # purpose trial_id
-  local purpose=$1 id=$2 start window
+post_run() { # purpose trial_id sent_epoch_seconds
+  local purpose=$1 id=$2 sent=$3 start window before=2000 after=20000
   local D="$C/$purpose"
-  start=$(gen "python3 -c \"import json,sys; print(json.load(open(sys.argv[1]))['scenario_start_ms'])\" $D/run/workload/trial-1.json" </dev/null) &&
-    window=$(python3 -c "import sys,time; s=int(sys.argv[1]); f=lambda ms: time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(ms//1000)); print(f(s-2000)+'|'+f(s+20000))" "$start") ||
-    { fail "$purpose has no measurement window"; return 1; }
+  start=$(gen "python3 -c \"import json,sys; print(json.load(open(sys.argv[1]))['scenario_start_ms'])\" $D/run/workload/trial-1.json" </dev/null)
+  if ! [[ $start =~ ^[0-9]+$ ]]; then
+    # No summary, yet load was sent: keep the logs over a wide window anyway.
+    fail "$purpose wrote no measurement window"
+    start=$((sent * 1000)); before=30000; after=180000
+  fi
+  window=$(python3 -c "import sys,time; s,b,a=map(int,sys.argv[1:]); f=lambda ms: time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(ms//1000)); print(f(s-b)+'|'+f(s+a))" "$start" "$before" "$after") ||
+    { fail "$purpose has no log window"; return 1; }
   sut "$PY python3 $CODE/server_log.py --checkout $CHECKOUT --admin-env $R/admin.env --api-host $SUT_IP --since '${window%|*}' --until '${window#*|}' --out $D/server.jsonl" </dev/null ||
     { fail "$purpose server log"; return 1; }
   sut_to_gen "$D/server.jsonl" "$D/server.jsonl" || { fail "$purpose server log copy"; return 1; }
@@ -210,8 +218,8 @@ sut "$PY python3 $CODE/mint_user_token.py --checkout $CHECKOUT --users $R/seed-o
   gen "umask 077; set -C; cat > $C/user.token && test -s $C/user.token" || die "ordinary-user token"
 
 echo "2. remove containers, keep volumes   $(date -u +%T)"
-sut "$COMPOSE down 2>&1 | tail -1; test \$(docker ps -aq | wc -l) -eq 0" </dev/null || die "containers remain on the SUT"
-gen "test \$(docker ps -aq | wc -l) -eq 0" </dev/null || die "containers on the Generator; the original deployment must be down"
+sut "$COMPOSE down 2>&1 | tail -1; left=\$(docker ps -aq) && [ -z \"\$left\" ]" </dev/null || die "containers remain on the SUT"
+gen "left=\$(docker ps -aq) && [ -z \"\$left\" ]" </dev/null || die "containers on the Generator; the original deployment must be down"
 sleep 20
 
 echo "3. fresh host receipts               $(date -u +%T)"
@@ -240,7 +248,10 @@ gen "rm -f $C/user.token" </dev/null
 if [[ -n $RAN ]]; then
   echo "5. post scan, server logs, analysis  $(date -u +%T)"
   post_scan
-  for spec in $RAN; do post_run "${spec%%:*}" "${spec##*:}"; done
+  for spec in $RAN; do
+    IFS=: read -r purpose id sent <<<"$spec"
+    post_run "$purpose" "$id" "$sent"
+  done
 fi
 [[ -z $FAILURE ]] || exit 1
 gen "$PY $GATE cycle --run-root $C --ledger $L --cycle $CYCLE --log $C/gates.log" </dev/null ||

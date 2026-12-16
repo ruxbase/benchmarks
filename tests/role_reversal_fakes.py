@@ -9,6 +9,7 @@ real modules. Faults are chosen by scenario.json.
 import gzip
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -106,7 +107,13 @@ def tool_ssh(args):
         index += 2 if args[index] == "-o" else 1
     role = ROLES[args[index]]
     env = host_env(role)
-    return subprocess.run(["bash", "-c", " ".join(args[index + 1:])], env=env, cwd=env["HOME"]).returncode
+    command = " ".join(args[index + 1:])
+    # As OpenSSH does: an interrupt reaches this client, not the remote command, and it exits 255.
+    signal.signal(signal.SIGINT, lambda *_: os._exit(255))
+    code = subprocess.run(["bash", "-c", command], env=env, cwd=env["HOME"], start_new_session=True).returncode
+    lost = scenario().get("copy_fail")
+    # A transfer that reports failure although bytes arrived.
+    return 255 if lost and command.startswith("cat ") and command.endswith("/" + lost) else code
 
 
 def tool_sleep(args):
@@ -127,6 +134,8 @@ def tool_docker(args):
         print(PG_IMAGE)
     elif args[0] == "compose":
         print("ok")
+    elif args[0] == "ps" and fault("docker_ps_fails", os.environ["FAKE_ROLE"]):
+        return 1
     return 0
 
 
@@ -151,7 +160,10 @@ def tool_ip(args):
 def tool_curl(args):
     url = next(a for a in args if a.startswith("http"))
     if PUBLIC_IP in url:
-        if fault("public_reachable"):
+        # An unreachable proxy looks like a refused connection.
+        if os.environ.get("http_proxy") and "--noproxy" not in args:
+            return 7
+        if fault("public_reachable", os.environ.get("FAKE_ROLE", "operator")):
             return 0
         return 6 if fault("public_curl_error") else 28
     if "-w" in args:
@@ -210,8 +222,9 @@ def tool_ping(args):
     if fault("ping_fail"):
         print("50 packets transmitted, 0 received, 100% packet loss, time 9999ms")
         return 1
+    first = -60000 if fault("ping_outside_window") else 100
     for i in range(50):
-        stamp = (t.WINDOW_START + 100 + i * 200) / 1000
+        stamp = (t.WINDOW_START + first + i * 200) / 1000
         print(f"[{stamp:.6f}] 64 bytes from {target}: icmp_seq={i + 1} ttl=64 time=0.500 ms")
     print("50 packets transmitted, 50 received, 0% packet loss, time 9999ms")
     return 0
@@ -271,6 +284,10 @@ def script_reversal_capture(args, path):
     binding = a.bind_session(ns, "sut")
     session = a.resource_session(binding, ns.trial_id, ns.local, ns.peer, ns.api_port)
     capture = t.valid_resource_capture(trial_id=ns.trial_id)
+    if fault("capture_short", purpose):
+        # Self-consistent, so only the window alignment can refuse it.
+        capture["samples"] = capture["samples"][:28]
+        capture["sampled_inventory"]["checks"] = len(capture["samples"]) + 1
     for phase in ("before", "after"):
         capture[phase]["session"] = dict(session)
     write(ns.before_out, capture["before"])
@@ -295,6 +312,8 @@ def script_network_counters(args, path):
     rows = [row for row in t.valid_network_rows() if row["host"] == host]
     for row in rows:
         row.update(trial_id=option(args, "--trial-id"), private_ip=option(args, "--private-ip"))
+    if fault("net_short", out.parent.name):
+        rows = [row for row in rows if row["timestamp_ms"] <= t.WINDOW_START + 3000]
     write(out, "".join(json.dumps(row) + "\n" for row in rows))
     return 0
 
@@ -304,6 +323,8 @@ def script_sample_host(args, path):
     out = Path(option(args, "--out"))
     host = "sut" if "--pg-container" in args else "generator"
     purpose = out.parent.name
+    if fault("hold_observers", purpose):
+        time.sleep(8)  # The real samplers outlast the workload.
     if fault(f"sample_fail_{host}", purpose):
         return 1
     if fault(f"sample_missing_{host}", purpose):
@@ -332,6 +353,13 @@ def _trial_row(ns, binding, purpose):
     if fault("evidence_invalid", purpose):
         trial.update(status="INVALID_EVIDENCE", failure_stage="PRIVATE_ROUTE_AFTER",
                      failure_class="ValueError")
+    if fault("unexplained_exit", purpose):
+        trial.update(status="FAIL", exit_code=107)
+    if fault("nothing_completed", purpose):
+        trial.update(status="FAIL", exit_code=99, counts={"valid": 0, "invalid": 0, "dropped": 1000})
+    if fault("summary_missing", purpose):
+        trial = {"trial": 1, "status": "FAIL", "exit_code": 107, "private_route_rechecked": True,
+                 "failure_stage": "SUMMARY_MISSING"}
     status = "DIAGNOSTIC_PASS" if trial["status"] == "DIAGNOSTIC_PASS" else "FAIL"
     return {"kind": "PRIVATE_REMOTE_READ_DIAGNOSTIC", "status": status, "ranked_ready": False,
             "platform": ns.platform, "mode": ns.mode, "rate": ns.rate, "seconds": 10, "repeat": 1,
@@ -364,10 +392,13 @@ def script_reversal_trial(args, path):
             row = _trial_row(ns, binding, ns.purpose)
             if not fault("receipt_missing", ns.purpose):
                 write(out / "receipt.json", row)
-            write(out / "trial-1.json", {"scenario_start_ms": t.WINDOW_START})
+            if not fault("summary_missing", ns.purpose):
+                write(out / "trial-1.json", {"scenario_start_ms": t.WINDOW_START})
             write(out / "plan.json", {"records": [{"path": "/api/collections/bench_posts/records/p"}]})
             with gzip.open(out / "k6-samples.json.gz", "wt") as handle:
                 handle.write("")
+            if fault("hold_workload", ns.purpose):
+                time.sleep(2)
             if fault("final_admission", ns.purpose):
                 state["clean"] = False
             return 0 if row["status"] == "DIAGNOSTIC_PASS" else 1

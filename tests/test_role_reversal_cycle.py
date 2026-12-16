@@ -5,9 +5,11 @@ The real script runs. Remote commands execute in per-host sandboxes, and a
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,15 +32,38 @@ class Hosts:
         self.root = fakes.build_world(directory, receipts)
         self.ledger = self.root / "generator" / "rb-exec" / "role-reversal" / "ledger"
 
-    def cycle(self, name, **scenario):
+    def environment(self, scenario):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
-        env = {"PATH": f"{self.root / 'operator'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.root),
+        return {"PATH": f"{self.root / 'operator'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.root),
                "FAKE_ROOT": str(self.root), "SUT_SSH": "sut-alias",
                "GEN_SSH": "gen-alias", "SUT_IP": fakes.SUT_IP, "GEN_IP": fakes.GEN_IP,
                "SUT_PUBLIC_IP": fakes.PUBLIC_IP, "PROJECT": fakes.PROJECT}
+
+    def cycle(self, name, operator_env=None, **scenario):
+        env = {**self.environment(scenario), **(operator_env or {})}
         done = subprocess.run(["bash", str(SCRIPT), name], env=env, cwd=self.root, capture_output=True,
                               text=True, timeout=240)
         return done.returncode, done.stdout + done.stderr
+
+    def interrupted(self, name, signum, **scenario):
+        """Signal the operator's process group, as a terminal does, once load is in flight."""
+        log = self.root / "interrupted.log"
+        with open(log, "w") as out:
+            process = subprocess.Popen(
+                ["bash", str(SCRIPT), name], env=self.environment(scenario), cwd=self.root, stdout=out,
+                stderr=out, start_new_session=True,
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            deadline = time.monotonic() + 120
+            while not self.dispatched() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(process.pid, signum)
+            code = process.wait(timeout=240)
+        # Remote work outlives the signal; let it finish before the hosts are removed.
+        pending = (("generator", "a/warmup/run/diagnostic-receipt.json"), ("generator", "a/warmup/sample.exit"),
+                   ("sut", "a/warmup/sample.exit"))
+        while not all(self.files(*one) for one in pending) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return code, log.read_text()
 
     def dispatched(self):
         log = self.root / "dispatch.log"
@@ -110,6 +135,16 @@ class NoTrialAfterAFailedWarmupTests(CycleCase):
                                       {"net_fail_sut": "warmup"}, {"ping_fail": True},
                                       {"pg_error": "warmup"}])
 
+    def test_evidence_that_misses_the_measured_window(self):
+        self.each_stops(WARMUP_ONLY, [{"sample_short_sut": "warmup"}, {"ping_outside_window": True},
+                                      {"net_short": "warmup"}, {"capture_short": "warmup"}])
+
+    def test_a_copy_that_reports_failure_stops(self):
+        self.each_stops(WARMUP_ONLY, [{"copy_fail": "sample-sut.jsonl.pg"}, {"copy_fail": "sut-capture.json"}])
+
+    def test_a_failure_that_drops_do_not_explain_is_not_a_performance_result(self):
+        self.each_stops(WARMUP_ONLY, [{"unexplained_exit": "warmup"}, {"nothing_completed": "warmup"}])
+
     def test_failed_final_admission(self):
         self.each_stops(WARMUP_ONLY, [{"final_admission": "warmup"}, {"evidence_invalid": "warmup"}])
 
@@ -137,7 +172,27 @@ class ContainmentTests(CycleCase):
     def test_containment_or_identity_faults_stop_before_any_load(self):
         self.each_stops([], [{"public_reachable": True}, {"public_curl_error": True},
                              {"wrong_public_ip": True}, {"extra_listener": True},
-                             {"generator_serving": True}, {"leftover": True}, {"wrong_image": True}])
+                             {"generator_serving": True}, {"leftover": True}, {"wrong_image": True},
+                             {"public_reachable": "generator"}, {"docker_ps_fails": "generator"},
+                             {"docker_ps_fails": "sut"}])
+
+    def test_a_proxy_setting_cannot_make_the_public_address_look_closed(self):
+        hosts = self.hosts()
+        code, output = hosts.cycle("a", operator_env={"http_proxy": "http://127.0.0.1:9"},
+                                   public_reachable="operator")
+        self.check_stopped(hosts, code, output, [])
+
+
+class InterruptTests(CycleCase):
+    def test_an_operator_interrupt_sends_no_further_load(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum.name):
+                hosts = self.hosts()
+                code, output = hosts.interrupted("a", signum, hold_workload="warmup",
+                                                 hold_observers="warmup")
+                self.check_stopped(hosts, code, output, WARMUP_ONLY)
+                self.assertTrue((hosts.ledger / "STOPPED").is_file(), output)
+                self.assertEqual(hosts.files("generator", "a/user.token"), [], output)
 
 
 class CampaignStopTests(CycleCase):
@@ -160,6 +215,10 @@ class CampaignStopTests(CycleCase):
         hosts = self.hosts()
         self.assert_b_refused(hosts)
         self.assertEqual(hosts.dispatched(), [])
+
+    def test_server_logs_are_kept_when_the_workload_wrote_no_summary(self):
+        hosts, output = self.assert_stops(WARMUP_ONLY, summary_missing="warmup")
+        self.assertEqual(len(hosts.files("sut", "a/warmup/server.jsonl")), 1, output)
 
     def test_a_stop_after_load_still_verifies_the_fixture_and_removes_the_token(self):
         hosts, output = self.assert_stops(WARMUP_ONLY, capture_fail="warmup")

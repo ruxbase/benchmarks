@@ -57,7 +57,9 @@ every mandatory artifact exists and is non-empty; the samples cover the measured
 window; final admission and post-run authorisation are proven; there are no
 invalid responses; and the SUT capture and network observation pass the merged
 validators. Dropped iterations and slow responses are a result: they are kept and
-do not stop the cycle. Anything else does.
+do not stop the cycle. Anything else does. That includes a single request that
+takes longer than the 3 s client timeout, or returns 429 or a 5xx: the workload
+counts it as invalid, so it ends the campaign.
 
 A run is claimed in the Generator ledger before load is sent and cleared only by
 its gate. The next run needs the previous one cleared, and cycle b needs cycle a
@@ -65,12 +67,19 @@ recorded complete, which requires both runs to reconcile. A stop writes `STOPPED
 to the ledger. An interrupted cycle records neither, so later runs are refused
 too. Nothing in the harness removes these files. After a stop no further load is
 sent, and the fixture post scan and server logs of the runs that did send load
-are still collected. Gate results are in `run/<cycle>/gates.log` and the clock
-observations in `run/<cycle>/clock-*.txt` on the Generator.
+are still collected. An operator interrupt (Ctrl-C, `SIGTERM`, `SIGHUP`) also
+writes `STOPPED` and sends nothing further, but exits at once: run the post scan
+and collect the server logs by hand. Gate results are in `run/<cycle>/gates.log`
+and the clock observations in `run/<cycle>/clock-*.txt` on the Generator.
 
-Not checked by the script: the `DOCKER-USER` rule itself (reading it needs sudo;
-the public probes test its effect together with the private-only listener), and
-the database schema (compared once, during migration).
+Not checked by the script: the two `DOCKER-USER` rules, and the database schema
+(compared once, during migration). The public probes prove that the API cannot be
+reached on the public address, which follows from the private-only listener. They
+do not exercise either rule. Before a campaign, and after any reboot or Docker
+restart, the owner records them with `sudo iptables -S DOCKER-USER` on the SUT:
+the script's rule admitting only the Generator to the API, and the
+public-interface drop for new connections that the original SUT also has, which
+`provision_new_sut.sh` does not add.
 
 ## Setup (once, before the first cycle)
 
@@ -85,14 +94,14 @@ the database schema (compared once, during migration).
    manifests on both sides. Same image digest and architecture on both hosts.
 3. Move the app image with `docker save` / `docker load`, keeping its image ID.
    The only deployment change is the published address of the API.
-4. On the new SUT write `original.json` and `effective.json` with
+4. On the new SUT write `~/rb-exec/original.json` and `~/rb-exec/effective.json` with
    `docker compose config --format json` (without and with the resource
    override). They can contain secrets and stay on that host.
 5. On both hosts check out the reviewed commit at
    `~/rb-exec/role-reversal/checkout`. On the Generator install the verified k6
    v2.4.0 binary in `~/.local/bin` and write
-   `~/rb-exec/role-reversal/envelope.json` (platform, CPU, memory and swap of the
-   resource slice).
+   `~/rb-exec/role-reversal/envelope.json` as exactly
+   `{"schema":1,"platform":"ruxbase","cpu":5,"memory_bytes":6442450944,"swap_bytes":0}`.
 6. Both hosts need `~/rb-exec/trial-inputs/` and the verified dataset in
    `~/rb-data/medium`. Copy from the original deployment to the new SUT whatever
    is missing there: `deployment-20261216/`, `resource-plan-20261216/`,
