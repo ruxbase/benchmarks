@@ -5,6 +5,7 @@ no service exclusion. Installation/setup is not a measurement.
 """
 import argparse
 from contextlib import nullcontext
+import copy
 import hashlib
 import http.client
 import json
@@ -20,6 +21,8 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import dataset
+import registry_provenance
+import runtime_inventory
 import seed_appwrite as app
 
 PROJECT="rbbench-appwrite-ci"
@@ -140,6 +143,21 @@ def validate_compose(model):
     return {name:{"image":s.get("image")} for name,s in model["services"].items()}
 
 
+def pin_gateway_image(model):
+    """Request the admitted digest instead of the floating gateway tag.
+
+    The registry republishes traefik:3.8 in place. Fail closed if the
+    installer asks for anything but the reference that was admitted.
+    """
+    row=registry_provenance.load_chain_candidate()["services"]["appwrite/traefik"]
+    upstream,pinned=row["requested_image"],runtime_inventory.admitted_pin(row)
+    check(model["services"]["traefik"].get("image")==upstream,"upstream gateway image reference changed")
+    expected=copy.deepcopy(model)
+    expected["services"]["traefik"]["image"]=pinned
+    overlay="services:\n  traefik:\n    image: "+pinned+"\n"
+    return overlay,expected,{"traefik":{"upstream":upstream,"pinned":pinned}}
+
+
 def bootstrap():
     # Pinned upstream ProjectCustom.php uses a console account/session, team,
     # project, scoped project API key and localhost platform.
@@ -197,6 +215,14 @@ def run(out,medium_seed_only=False):
         result["compose_checks"]={name:passed for name,passed in compose_checks(model).items()}
         result["declared_services"]=validate_compose(model)
         result["compose_sha256"]=hashlib.sha256((folder/"docker-compose.yml").read_bytes()).hexdigest()
+        stage="pin admitted gateway image"
+        overlay,expected,result["image_pins"]=pin_gateway_image(model)
+        image_override=out/"image.override.yml"
+        image_override.write_text(overlay)
+        compose=compose+["-f",str(image_override)]
+        model=json.loads(cmd(compose+["config","--format","json"],cwd=folder))
+        check(model==expected,"unexpected gateway image pin delta")
+        result["declared_services"]=validate_compose(model)
         import platform_envelope
         if medium_seed_only:
             import live_fixture_scan
@@ -268,7 +294,8 @@ def run(out,medium_seed_only=False):
         result["failure_class"]=type(e).__name__
         if isinstance(e,OSError):
             result["failure_errno"]=e.errno
-        if type(e) is ValueError and str(e) in (*COMPOSE_CHECKS,"private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed","private installer env required","duplicate MQTT port setting","official API readiness deadline exceeded"):
+        if type(e) is ValueError and str(e) in (*COMPOSE_CHECKS,"private installer directory required","unsafe generated file","unexpected generated owner","generated file ownership verification failed","private installer env required","duplicate MQTT port setting","official API readiness deadline exceeded",
+                                                  "upstream gateway image reference changed","unexpected gateway image pin delta"):
             result["failure_reason"]=str(e)
         # Only fixed assertions/status, never raw process output or API bodies.
         if type(e) is ValueError and str(e).startswith(("command failed: docker","command failed: sudo","GET request failed","POST request failed","PATCH request failed")):
