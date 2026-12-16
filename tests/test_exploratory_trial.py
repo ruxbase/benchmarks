@@ -715,6 +715,20 @@ class ExploratoryTrialTests(unittest.TestCase):
             self.assertGreaterEqual(result["resource_alignment"]["covered_seconds"], 8)
             self.assertIs(result["network_observation"]["context_only"], True)
             self.assertIs(result["network_observation"]["latency_subtracted"], False)
+            # The verified fixture must live in the compose project that was captured.
+            for binding in ({"compose_delta": {"project": "rbbench-other000000"}}, {}):
+                moved, moved_journal = copy.deepcopy(capture), copy.deepcopy(journal)
+                for observation in (moved["before"], moved["after"], moved_journal["resource_before"]):
+                    observation["runtime_binding"] = binding
+                with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "captured runtime"):
+                    e.reconcile(moved_journal, row, moved, post, root / "net.jsonl")
+
+    def test_native_trailbase_has_no_compose_project_to_match(self):
+        native = {"before": {"runtime_binding": {"native_archive_binary_match": True}}}
+        e.check_runtime_deployment("trailbase", native, "rbbench-abcdef012345")
+        for platform in ("ruxbase", "supabase", "appwrite"):
+            with self.subTest(platform=platform), self.assertRaises(ValueError):
+                e.check_runtime_deployment(platform, native, "rbbench-abcdef012345")
 
     def test_run_failure_remains_visible(self):
         import read_bench as r

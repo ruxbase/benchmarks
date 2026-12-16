@@ -227,7 +227,10 @@ fields enforced by `exploratory_trial.validate_fixture_verification_{pre,post}`
 `project` or `deployment_id` (`rbbench-*`), `fixture` equal to the medium
 manifest, `native_fixture_content_verified: true`, `observed_unix`,
 `persisted_before` (and `persisted_after` for post) equal to the manifest tables,
-`verified_rows`, and authorization probe evidence for pre). The current
+`verified_rows`, and authorization probe evidence for pre). On Docker platforms
+`reconcile` also requires that identity to equal the captured compose project;
+set `deployment_id` when a receipt's `project` is an application-level project,
+as in the Appwrite seed. The current
 `seed_*` receipts do not emit `trial_id` or `observed_unix`; producing these two
 receipts from the existing scan components is an open prerequisite (see PR #70).
 

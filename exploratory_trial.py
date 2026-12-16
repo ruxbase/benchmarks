@@ -476,6 +476,15 @@ def check_resource_session(session, binding, trial_id, endpoint):
          "resource session does not bind this exploratory trial")
 
 
+def check_runtime_deployment(platform, capture, deployment):
+    """EX-02: on Docker, the verified fixture's deployment is the captured compose project."""
+    if platform not in venv.p.PLATFORMS:  # native TrailBase has no compose project
+        return
+    delta = (capture["before"].get("runtime_binding") or {}).get("compose_delta")
+    need(isinstance(delta, dict) and delta.get("project") == deployment,
+         "fixture deployment differs from captured runtime")
+
+
 class ExploratoryAdmission(transport.Admission):
     """Host-pair-bound exploratory admission. Deliberately does NOT call
     link.reconcile: competitive Link Admission is recorded, never claimed."""
@@ -630,6 +639,7 @@ def reconcile(journal, row, capture, fixture_post, network_path,
     pre_info = journal["fixture_verification_pre"]
     need(post_info["deployment_identity"] == pre_info["deployment_identity"],
          "fixture verification deployment mismatch")
+    check_runtime_deployment(platform, capture, pre_info["deployment_identity"])
     validate_fixture_temporal(
         {"observed_unix": pre_info["observed_unix"]},
         {"observed_unix": post_info["observed_unix"]}, window, offset, uncertainty)
