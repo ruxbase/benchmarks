@@ -112,6 +112,15 @@ class CycleCase(unittest.TestCase):
         for scenario, one, (code, output) in zip(scenarios, hosts, results):
             yield scenario, one, code, output
 
+    def each_stops_for(self, cases):
+        """Each case stops before any load, at the stated step and for the stated reason."""
+        scenarios = [scenario for scenario, _ in cases]
+        for (scenario, reasons), (_, hosts, code, output) in zip(cases, self.run_each(scenarios)):
+            with self.subTest(**scenario):
+                self.check_stopped(hosts, code, output, [])
+                for reason in reasons:
+                    self.assertIn(reason, output)
+
     def each_stops(self, expected_dispatch, scenarios):
         for scenario, hosts, code, output in self.run_each(scenarios):
             with self.subTest(**scenario):
@@ -149,18 +158,37 @@ class HostCaptureTests(CycleCase):
         self.assertIn("gate receipts passed", output)
 
     def test_a_refusal_without_a_complete_fresh_receipt_is_rejected(self):
-        self.each_stops([], [{"capture_sut": kind} for kind in (
-            "no_receipt", "incomplete", "truncated", "stale", "other_session", "other_machine",
-            "wrong_commit")])
+        gate, sut_gate = "STOP: host receipts not admitted", "STOP: SUT identity does not match"
+        self.each_stops_for([
+            ({"capture_sut": "no_receipt"}, ["capture exits: SUT 2", "STOP: SUT receipt copy"]),
+            ({"capture_sut": "incomplete"}, [gate, "host evidence shape mismatch"]),
+            ({"capture_sut": "truncated"}, [gate, "JSONDecodeError"]),
+            ({"capture_sut": "stale"}, [gate, "stale or invalid host window"]),
+            ({"capture_sut": "other_session"}, [gate, "host evidence session mismatch"]),
+            ({"capture_sut": "wrong_commit"}, [gate, "host evidence session mismatch"]),
+            ({"capture_sut": "other_machine"}, ["gate receipts passed", sut_gate]),
+        ])
 
     def test_any_further_admission_issue_is_rejected(self):
-        self.each_stops([], [{"capture_sut": "extra_issue"}, {"capture_sut": "below_floor"},
-                             {"capture_sut": "passes_capacity"}, {"capture_generator": "extra_issue"},
-                             {"capture_generator": "no_receipt"}, {"capture_generator": "other_machine"}])
+        gate = "STOP: host receipts not admitted"
+        generator = "STOP: Generator host capture exit 2, expected 0"
+        self.each_stops_for([
+            ({"capture_sut": "extra_issue"}, [gate, "SUT fails a condition other than capacity"]),
+            ({"capture_sut": "below_floor"}, [gate, "SUT below the diagnostic floor"]),
+            ({"capture_sut": "passes_capacity"},
+             ["STOP: SUT host capture exit 0, expected the official refusal (2)"]),
+            ({"capture_generator": "extra_issue"}, [generator]),
+            ({"capture_generator": "no_receipt"}, [generator]),
+            ({"capture_generator": "other_machine"},
+             ["gate receipts passed", "STOP: Generator identity does not match"]),
+        ])
 
     def test_a_transport_failure_is_rejected(self):
-        self.each_stops([], [{"ssh_drops_capture": "sut"}, {"ssh_drops_capture": "generator"},
-                             {"ssh_never_connects_capture": "sut"}])
+        self.each_stops_for([
+            ({"ssh_drops_capture": "sut"}, ["STOP: SUT host capture exit 255"]),
+            ({"ssh_never_connects_capture": "sut"}, ["STOP: SUT host capture exit 255"]),
+            ({"ssh_drops_capture": "generator"}, ["STOP: Generator host capture exit 255"]),
+        ])
 
     def test_an_interrupted_capture_is_rejected(self):
         for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
@@ -171,6 +199,7 @@ class HostCaptureTests(CycleCase):
                     ready=lambda: (hosts.root / "capturing-sut").is_file(),
                     pending=(("sut", "a/fresh-sut.json"),))
                 self.check_stopped(hosts, code, output, [])
+                self.assertIn("STOP: interrupted by operator", output)
                 self.assertTrue((hosts.ledger / "STOPPED").is_file(), output)
 
 
