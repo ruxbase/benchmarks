@@ -57,8 +57,8 @@ on_exit() {
     echo "WARNING: stop not recorded; cycle b still requires a completed cycle a"
 }
 trap on_exit EXIT
-# ssh catches an interrupt and exits 255, so without this bash would carry on.
-trap 'fail "interrupted by operator"; exit 130' INT TERM HUP
+# ssh catches an interrupt or quit and exits 255, so without this bash would carry on.
+trap 'fail "interrupted by operator"; exit 130' INT QUIT TERM HUP
 
 # Containment, exclusivity and identity, proven again before every run.
 check_hosts() { # label

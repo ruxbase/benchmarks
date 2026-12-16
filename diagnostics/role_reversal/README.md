@@ -67,10 +67,21 @@ recorded complete, which requires both runs to reconcile. A stop writes `STOPPED
 to the ledger. An interrupted cycle records neither, so later runs are refused
 too. Nothing in the harness removes these files. After a stop no further load is
 sent, and the fixture post scan and server logs of the runs that did send load
-are still collected. An operator interrupt (Ctrl-C, `SIGTERM`, `SIGHUP`) also
-writes `STOPPED` and sends nothing further, but exits at once: run the post scan
-and collect the server logs by hand. Gate results are in `run/<cycle>/gates.log`
-and the clock observations in `run/<cycle>/clock-*.txt` on the Generator.
+are still collected. Gate results are in `run/<cycle>/gates.log` and the clock
+observations in `run/<cycle>/clock-*.txt` on the Generator.
+
+An operator interrupt (Ctrl-C, Ctrl-\, `SIGTERM`, `SIGHUP`) sends nothing further
+and exits at once. A run already dispatched still finishes on the Generator. The
+script then tries to write `STOPPED`, which fails if its output was piped (to
+`tee`, say) or it is interrupted a second time. Redirect the output to a file
+instead, and confirm `STOPPED` is in the ledger afterwards. If it is missing, run
+this on the Generator from the checkout:
+
+```bash
+PYTHONPATH=$PWD python3 diagnostics/role_reversal/reversal_gate.py stop --ledger $HOME/rb-exec/role-reversal/ledger --reason "operator abort"
+```
+
+Either way, run the post scan and collect the server logs by hand.
 
 Not checked by the script: the two `DOCKER-USER` rules, and the database schema
 (compared once, during migration). The public probes prove that the API cannot be

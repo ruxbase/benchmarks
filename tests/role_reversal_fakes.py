@@ -108,8 +108,9 @@ def tool_ssh(args):
     role = ROLES[args[index]]
     env = host_env(role)
     command = " ".join(args[index + 1:])
-    # As OpenSSH does: an interrupt reaches this client, not the remote command, and it exits 255.
-    signal.signal(signal.SIGINT, lambda *_: os._exit(255))
+    # As OpenSSH does: an interrupt or quit reaches this client, not the remote command, and it exits 255.
+    for signum in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(signum, lambda *_: os._exit(255))
     code = subprocess.run(["bash", "-c", command], env=env, cwd=env["HOME"], start_new_session=True).returncode
     lost = scenario().get("copy_fail")
     # A transfer that reports failure although bytes arrived.

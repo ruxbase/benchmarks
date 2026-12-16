@@ -52,7 +52,7 @@ class Hosts:
             process = subprocess.Popen(
                 ["bash", str(SCRIPT), name], env=self.environment(scenario), cwd=self.root, stdout=out,
                 stderr=out, start_new_session=True,
-                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                preexec_fn=as_typed_at_a_terminal)
             deadline = time.monotonic() + 120
             while not self.dispatched() and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -71,6 +71,12 @@ class Hosts:
 
     def files(self, role, pattern):
         return sorted((self.root / role / "rb-exec" / "role-reversal" / "run").glob(pattern))
+
+
+def as_typed_at_a_terminal():
+    """A shell cannot trap a signal that was already ignored when it started."""
+    for signum in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(signum, signal.SIG_DFL)
 
 
 class CycleCase(unittest.TestCase):
@@ -185,7 +191,7 @@ class ContainmentTests(CycleCase):
 
 class InterruptTests(CycleCase):
     def test_an_operator_interrupt_sends_no_further_load(self):
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
             with self.subTest(signal=signum.name):
                 hosts = self.hosts()
                 code, output = hosts.interrupted("a", signum, hold_workload="warmup",
