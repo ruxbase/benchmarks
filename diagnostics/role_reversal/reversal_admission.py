@@ -172,19 +172,75 @@ def check_scope(args):
     raise ValueError("unauthorised diagnostic run")
 
 
-def claim_slot(ledger, cycle, purpose):
-    """Use up one authorised run. Each is taken once, in order, and never released."""
+# Durable campaign state, kept beside the claimed slots. A later run needs positive
+# proof that everything before it passed, so an interrupted run also blocks it.
+STOPPED = "STOPPED"
+
+
+def _slot_names():
+    return [f"{index}-{cycle}-{purpose}" for index, (cycle, purpose, _) in enumerate(SLOTS)]
+
+
+def _slot_index(cycle, purpose):
     order = [(c, p) for c, p, _ in SLOTS]
     need((cycle, purpose) in order, "unauthorised diagnostic run")
-    index = order.index((cycle, purpose))
+    return order.index((cycle, purpose))
+
+
+def _create(path, text=""):
+    """Write a new ledger entry. Entries are never rewritten or removed."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(text)
+
+
+def _open_ledger(ledger):
     folder = Path(ledger)
     folder.mkdir(mode=0o700, exist_ok=True)
-    names = [f"{i}-{c}-{p}" for i, (c, p) in enumerate(order)]
-    need(all((folder / name).exists() for name in names[:index]), "authorised runs are taken in order")
+    return folder
+
+
+def stop_campaign(ledger, reason):
+    """Record a mandatory stop. The first reason is kept."""
     try:
-        os.close(os.open(folder / names[index], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        _create(_open_ledger(ledger) / STOPPED, str(reason) + "\n")
+    except FileExistsError:
+        pass
+
+
+def check_campaign(ledger, cycle):
+    folder = Path(ledger)
+    need(not (folder / STOPPED).exists(), "campaign stopped; no further runs")
+    need(cycle == "a" or (folder / "a.complete").is_file(), "cycle a did not complete")
+
+
+def claim_slot(ledger, cycle, purpose):
+    """Use up one authorised run. Each is taken once, in order, and never released."""
+    index, names = _slot_index(cycle, purpose), _slot_names()
+    folder = _open_ledger(ledger)
+    check_campaign(folder, cycle)
+    need(all((folder / f"{name}.cleared").is_file() for name in names[:index]),
+         "authorised runs are taken in order, each after the one before it cleared its gate")
+    try:
+        _create(folder / names[index])
     except FileExistsError:
         raise ValueError("authorised run already used") from None
+
+
+def clear_slot(ledger, cycle, purpose, journal_sha256):
+    """Record that a claimed run passed its evidence gate."""
+    name = _slot_names()[_slot_index(cycle, purpose)]
+    check_campaign(ledger, cycle)
+    need((Path(ledger) / name).is_file(), "run was never claimed")
+    _create(Path(ledger) / f"{name}.cleared", journal_sha256 + "\n")
+
+
+def complete_cycle(ledger, cycle):
+    """Record that both runs of a cycle cleared and reconciled."""
+    check_campaign(ledger, cycle)
+    names = [name for name, (c, _, _) in zip(_slot_names(), SLOTS) if c == cycle]
+    need(names and all((Path(ledger) / f"{name}.cleared").is_file() for name in names),
+         "both runs of the cycle must have cleared their gates")
+    _create(Path(ledger) / f"{cycle}.complete")
 
 
 def check_containment(model, sut_ip, port):

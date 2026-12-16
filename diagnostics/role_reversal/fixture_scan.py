@@ -80,7 +80,7 @@ def main(argv=None):
     for trial_id in args.trial_id:
         write_new(Path(args.out_dir) / f"{args.phase}-{trial_id}.json", {
             "platform": "ruxbase", "kind": "RUXBASE_DIAGNOSTIC_FIXTURE_SCAN", "status": "DIAGNOSTIC_PASS",
-            "ranked_ready": False, "trial_id": trial_id, "project": args.project, "fixture": manifest,
+            "ranked_ready": False, "classification": "ROLE_REVERSAL_DIAGNOSTIC_ONLY", "trial_id": trial_id, "project": args.project, "fixture": manifest,
             "native_fixture_content_verified": True, "observed_unix": observed,
             "scan_started_unix": started, "shared_scan_trial_ids": args.trial_id,
             "verified_rows": {table: persisted[table]["rows"] for table in persisted},

@@ -172,7 +172,10 @@ class ScopeTests(unittest.TestCase):
                 a.claim_slot(d, cycle, purpose)
                 with self.assertRaises(ValueError):
                     a.claim_slot(d, cycle, purpose)
-            self.assertEqual(len(list(Path(d).iterdir())), 4)
+                a.clear_slot(d, cycle, purpose, "a" * 64)
+                if purpose == "trial":
+                    a.complete_cycle(d, cycle)
+            self.assertEqual(len([n for n in Path(d).iterdir() if "." not in n.name]), 4)
 
 
 class ContainmentTests(unittest.TestCase):

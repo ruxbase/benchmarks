@@ -150,7 +150,7 @@ def run(args, out):
     return receipt
 
 
-def _check_workload_row(journal, row):
+def check_workload_row(journal, row):
     if journal["status"] == OBSERVED:
         x.validate_workload_receipt(row, journal["platform"], journal["mode"], journal["rate"],
                                     journal["binding"])
@@ -160,36 +160,48 @@ def _check_workload_row(journal, row):
            "failed workload receipt belongs to another run")
 
 
+def check_capture(journal, capture):
+    """The SUT capture of this run, bound to its preflight observation and session."""
+    capture, capture_sha = x.validate_resource_capture(capture, journal["platform"], journal["trial_id"])
+    a.need(capture["before"] == journal["resource_before"],
+           "resource capture differs from the preflight observation")
+    session = a.resource_session(journal["binding"], journal["trial_id"], journal["peer"],
+                                 journal["local"], journal["port"])
+    a.need(capture["before"]["session"] == session == capture["after"]["session"],
+           "resource observations do not bind this run")
+    x.check_runtime_deployment(journal["platform"], capture,
+                               journal["fixture_verification_pre"]["deployment_identity"])
+    return capture, capture_sha
+
+
+def window_evidence(journal, capture, window, network_path):
+    """SUT samples and interface counters must both cover the measured window."""
+    offset, uncertainty = journal["clock"]["offset_ms"], journal["clock"]["uncertainty_ms"]
+    return {"resource_alignment": x.validate_resource_alignment(capture, window, offset, uncertainty),
+            "network_observation": x.validate_network_observation(
+                network_path, journal["trial_id"], window, journal["local"], journal["peer"])}
+
+
 def reconcile(journal, row, capture, fixture_post, network_path):
     """Check the finished evidence of one run. A failed run stays failed."""
     journal = copy.deepcopy(journal)
     a.need(journal.get("kind") == KIND and journal.get("ranked_ready") is False
            and journal.get("status") in (OBSERVED, FAILED) and journal.get("binding")
            and journal.get("workload_sha256"), "incomplete or changed diagnostic journal")
-    _check_workload_row(journal, row)
+    check_workload_row(journal, row)
     platform, trial_id = journal["platform"], journal["trial_id"]
-    capture, capture_sha = x.validate_resource_capture(capture, platform, trial_id)
-    a.need(capture["before"] == journal["resource_before"],
-           "resource capture differs from the preflight observation")
-    session = a.resource_session(journal["binding"], trial_id, journal["peer"], journal["local"],
-                                 journal["port"])
-    a.need(capture["before"]["session"] == session == capture["after"]["session"],
-           "resource observations do not bind this run")
+    capture, capture_sha = check_capture(journal, capture)
     post = x.validate_fixture_verification_post(fixture_post, journal["fixture"], platform, trial_id)
     pre = journal["fixture_verification_pre"]
     a.need(post["deployment_identity"] == pre["deployment_identity"], "fixture deployment changed")
-    x.check_runtime_deployment(platform, capture, pre["deployment_identity"])
     journal.update(resource_capture={"sha256": capture_sha}, fixture_verification_post=post,
                    memory_events=capture.get("memory_events"), post_evidence="VALIDATED_WITHOUT_WINDOW")
     window = (row.get("trials") or [{}])[0].get("measurement_window")
     if window:
-        offset, uncertainty = journal["clock"]["offset_ms"], journal["clock"]["uncertainty_ms"]
-        x.validate_fixture_temporal(pre, post, window, offset, uncertainty)
-        journal.update(
-            resource_alignment=x.validate_resource_alignment(capture, window, offset, uncertainty),
-            network_observation=x.validate_network_observation(
-                network_path, trial_id, window, journal["local"], journal["peer"]),
-            post_evidence="VALIDATED")
+        x.validate_fixture_temporal(pre, post, window, journal["clock"]["offset_ms"],
+                                    journal["clock"]["uncertainty_ms"])
+        journal.update(window_evidence(journal, capture, window, network_path),
+                       post_evidence="VALIDATED")
     if journal["status"] == OBSERVED:
         journal["status"] = "ROLE_REVERSAL_OBSERVED_REVIEW_REQUIRED"
     return journal

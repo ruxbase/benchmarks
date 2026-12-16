@@ -38,10 +38,39 @@ follow the same restart and warm-up. Warm-ups are recorded and never pooled.
 
 ## Gates
 
-A performance failure (dropped iterations, slow responses) is a result and is
-kept. These stop the experiment: a refused host or session check, a public or
-unexpected listener, leftover processes, a clock bound above 20 ms, a changed
-fixture, an invalid response, or evidence that does not reconcile.
+Fail closed. A gate passes only on positive proof, and `reversal_gate.py` judges
+every run on the Generator before anything else may start.
+
+Before each run (`run_cycle.sh`): the API listens on the private SUT address
+only and nothing listens on 5432; the public address is the SUT's own and refuses
+or drops a connection from the operator and from the Generator; the Generator
+serves nothing on the API port; neither host runs OpenCode, `k6`, `ping`,
+`docker stats` or `docker events`, or a leftover sampler; the running app and
+PostgreSQL images are the ones verified during migration.
+
+Before and after each run: `chronyc -c tracking` succeeds on both hosts, reports
+a synchronised clock with finite values, and the two error bounds add up to at
+most 20 ms.
+
+After each run: every capture, counter, sampler and ping exit status is zero;
+every mandatory artifact exists and is non-empty; the samples cover the measured
+window; final admission and post-run authorisation are proven; there are no
+invalid responses; and the SUT capture and network observation pass the merged
+validators. Dropped iterations and slow responses are a result: they are kept and
+do not stop the cycle. Anything else does.
+
+A run is claimed in the Generator ledger before load is sent and cleared only by
+its gate. The next run needs the previous one cleared, and cycle b needs cycle a
+recorded complete, which requires both runs to reconcile. A stop writes `STOPPED`
+to the ledger. An interrupted cycle records neither, so later runs are refused
+too. Nothing in the harness removes these files. After a stop no further load is
+sent, and the fixture post scan and server logs of the runs that did send load
+are still collected. Gate results are in `run/<cycle>/gates.log` and the clock
+observations in `run/<cycle>/clock-*.txt` on the Generator.
+
+Not checked by the script: the `DOCKER-USER` rule itself (reading it needs sudo;
+the public probes test its effect together with the private-only listener), and
+the database schema (compared once, during migration).
 
 ## Setup (once, before the first cycle)
 
@@ -61,7 +90,14 @@ fixture, an invalid response, or evidence that does not reconcile.
    override). They can contain secrets and stay on that host.
 5. On both hosts check out the reviewed commit at
    `~/rb-exec/role-reversal/checkout`. On the Generator install the verified k6
-   v2.4.0 binary in `~/.local/bin` and write `~/rb-exec/role-reversal/envelope.json`.
+   v2.4.0 binary in `~/.local/bin` and write
+   `~/rb-exec/role-reversal/envelope.json` (platform, CPU, memory and swap of the
+   resource slice).
+6. Both hosts need `~/rb-exec/trial-inputs/` and the verified dataset in
+   `~/rb-data/medium`. Copy from the original deployment to the new SUT whatever
+   is missing there: `deployment-20261216/`, `resource-plan-20261216/`,
+   `seed-out/` and `admin.env` under `~/rb-exec/`, and the source directory the
+   compose file refers to under `~/rb-data/`.
 
 Then, from the operator machine, once per cycle:
 
@@ -80,8 +116,9 @@ Nothing on the original SUT is deleted: its containers are removed with
    --hash='*'` and confirm it matches the running containers'
    `com.docker.compose.config-hash` labels, so the same containers come back.
 3. Verify health and run `fixture_scan.py pre` against the original address.
-4. Optional, new SUT: `provision_new_sut.sh --rollback` (removes the rule, slice
-   and group membership; disables Docker; keeps packages and volumes).
+4. Optional, new SUT: `provision_new_sut.sh --rollback --expect-hostname H`
+   (removes the rule, slice and group membership; disables Docker; keeps
+   packages and volumes).
 
 ## Limits
 
@@ -90,5 +127,10 @@ Nothing on the original SUT is deleted: its containers are removed with
   cause and establishes nothing about the provider.
 - Earlier observations ran with OpenCode processes, and at times `docker stats`,
   on the hosts.
+- Instrumentation is not free. `sample_host.py` samples at 4 Hz; on the earlier
+  hosts its own process used about 0.2 to 0.6 CPU-seconds per 40 s on the SUT and
+  1.1 to 1.3 on the Generator. On the SUT it also runs two queries per sample in
+  a `psql` session inside the PostgreSQL container, so that cost falls inside the
+  measured resource budget and is not included in those figures.
 - One warm-up and one trial per cycle cannot estimate variance.
 - Endpoint identity is not attested; transport is plain HTTP on the private link.

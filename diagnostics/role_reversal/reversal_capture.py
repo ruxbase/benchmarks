@@ -82,10 +82,11 @@ def capture(args, evidence, on_before=None):
         evidence.update(samples=sampler.samples, error_class=sampler.error, sampled_inventory={
             "scope": "LOCAL_DOCKER_INVENTORY_ONLY", "checks": sampler.inventory_checks,
             "expected_container_count": before["snapshot"]["service_count"]})
+        # Read last, and also when sampling failed: an OOM is often the reason it did.
+        evidence.update(memory_events={**events, "after": memory_events()})
     a.need(sampler.error is None, "incomplete sampler")
     rr.validate_sampled_inventory(evidence)
     after = observe(args, "after")
-    evidence.update(memory_events={**events, "after": memory_events()})
     v.compare(before, after)
     evidence.update(after=after, status="CAPTURED_REVIEW_REQUIRED")
 
