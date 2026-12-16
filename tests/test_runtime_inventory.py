@@ -96,6 +96,39 @@ class RuntimeTests(unittest.TestCase):
                         r.observe_ci(*args)
                     self.assertEqual(result["status"],"INCOMPLETE")
 
+    def test_registry_binding_accepts_only_the_admitted_digest_pin(self):
+        chain=r.registry_provenance.load_chain_candidate()["services"]["appwrite/traefik"]["registry_chain"]
+        admitted=chain["root_digest"]
+        # What traefik:3.8 resolved to in failed run 49729407449.
+        drifted="sha256:b114cdf6456253991fb0e3e2dbc44bb90db44b3098eb1a67e7877212757b181f"
+        drifted_manifest="sha256:dc8d40892232d26d94ef3548e9d72df94ef693bbd06503e02dd0bdc422672074"
+        iso={"namespace_or_device_review":False,"mounts":[],"restart_count":0,"started_at":"2026-12-13T00:00:00Z"}
+        env={"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted","BENCH_VERIFY_REGISTRY":"true"}
+        for label,ref,root,manifest,failure in (
+            ("admitted pin","traefik:3.8@"+admitted,admitted,chain["platform_manifest_digest"],None),
+            ("admitted tag","traefik:3.8",admitted,chain["platform_manifest_digest"],None),
+            ("drifted tag","traefik:3.8",drifted,drifted_manifest,"repository digest mismatch"),
+            ("drifted pin","traefik:3.8@"+drifted,drifted,drifted_manifest,"requested reference differs"),
+            ("other tag","traefik:3.9@"+admitted,admitted,chain["platform_manifest_digest"],"requested reference differs")):
+            with self.subTest(label):
+                ids=self.entries()
+                ids["a"*64].update(service="traefik",image_id=root,repo_digests=["traefik@"+root])
+                rows,_,_=r.normalize(ids,["traefik"],Decimal(1),536870912)
+                rows["traefik"]["isolation"]=iso
+                snapshot={"status":"REVIEW_REQUIRED","stable_snapshot":True,"services":rows}
+                descriptor={"digest":manifest,"mediaType":r.registry_provenance.OCI_MANIFEST,"size":1,
+                            "platform":{"os":"linux","architecture":"amd64"}}
+                result={}
+                with patch.dict("os.environ",env,clear=True),patch.object(r,"capture",return_value=snapshot),patch.object(r.resources,"identify",return_value=ids),patch.object(r,"isolation",return_value=iso),patch.object(r.resources,"docker",side_effect=[json.dumps(ref),root,json.dumps(descriptor)]):
+                    args=("appwrite","rbbench-test","http://127.0.0.1:18080",{"traefik":{"image":ref}},"unused",result)
+                    if failure:
+                        with self.assertRaisesRegex(ValueError,failure):
+                            r.observe_ci(*args)
+                        self.assertEqual(result["status"],"INCOMPLETE")
+                    else:
+                        r.observe_ci(*args)
+                        self.assertEqual(result["registry_runtime_binding"]["traefik"]["status"],"PLATFORM_MANIFEST_MATCH")
+
     def test_unresolved_resources_are_not_zero_allocations(self):
         ids=self.entries()
         ids["a"*64]["nano_cpus"]=0
