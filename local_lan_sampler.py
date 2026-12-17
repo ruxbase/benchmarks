@@ -49,9 +49,11 @@ def parse_sut_probe(text):
             key, value = rest.split()
             if key in PROBE_MEM_KEYS:
                 sample["meminfo_kb"][key] = int(value)
-        elif tag == "K":
-            name, cpu, usage = rest.split(" ", 2)
-            sample["containers"][name] = {"cpu_pct": float(cpu.rstrip("%")), "mem_bytes": parse_mem_usage(usage)}
+        elif tag == "C":
+            fields = rest.split()
+            _require(len(fields) == 3, "malformed container counter row")
+            name, usage_usec, memory_bytes = fields
+            sample["containers"][name] = {"usage_usec": int(usage_usec), "mem_bytes": int(memory_bytes)}
         elif tag == "P":
             process["ticks"] = int(rest)
         elif tag == "N":

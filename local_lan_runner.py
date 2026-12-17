@@ -59,6 +59,15 @@ def classify(*, exit_code, counts, coverage_ok, stage):
     return "DIAGNOSTIC_PASS"
 
 
+def container_cpu_pct(before, after):
+    """CPU percent between two cgroup usage counters. A counter that went backwards is refused."""
+    elapsed_usec = (after["t_unix_ms"] - before["t_unix_ms"]) * 1000
+    _require(elapsed_usec > 0, "container samples did not advance in time")
+    delta = after["usage_usec"] - before["usage_usec"]
+    _require(delta >= 0, "container CPU counter reset during the trial")
+    return delta / elapsed_usec * 100
+
+
 def aggregate_sut(samples):
     """Peak CPU busy and per-container peaks from SUT probe samples."""
     _require(samples, "no SUT samples")
@@ -67,8 +76,14 @@ def aggregate_sut(samples):
     for sample in samples:
         for name, row in sample["containers"].items():
             peak = containers.setdefault(name, {"cpu_pct_peak": 0.0, "mem_bytes_peak": 0})
-            peak["cpu_pct_peak"] = max(peak["cpu_pct_peak"], row["cpu_pct"])
             peak["mem_bytes_peak"] = max(peak["mem_bytes_peak"], row["mem_bytes"])
+    for before, after in zip(samples, samples[1:]):
+        for name, row in after["containers"].items():
+            if name in before["containers"]:
+                peak = containers[name]
+                peak["cpu_pct_peak"] = max(peak["cpu_pct_peak"], container_cpu_pct(
+                    {**before["containers"][name], "t_unix_ms": before["t_unix_ms"]},
+                    {**row, "t_unix_ms": after["t_unix_ms"]}))
     return {
         "samples": len(samples),
         "cpu_busy_pct_peak": round(max(busy), 2) if busy else 0.0,

@@ -14,7 +14,8 @@ import re
 import local_lan_admission as la
 from local_lan_profile import private_lan_address
 
-PROJECT_RE = re.compile(r"rbbench-[a-f0-9]{12}")
+# Ruxbase and Supabase use 12-hex project names; Appwrite uses the lowercase form. Both are shell-safe.
+PROJECT_RE = re.compile(r"rbbench-(?:[a-f0-9]{12}|[a-z0-9][a-z0-9-]{2,24})")
 MAX_PID = 4194304
 REQUIRED_CONTROLLERS = {"cpu", "memory", "cpuset"}
 
@@ -60,8 +61,10 @@ def sut_probe_command(project):
         "t=$(date +%s%3N); echo \"T $t\"; "
         "head -1 /proc/stat | sed 's/^/S /'; "
         "grep -E '^(MemAvailable|SwapTotal|SwapFree):' /proc/meminfo | awk '{print \"M\", $1, $2}' | tr -d ':'; "
-        f"names=$(docker ps --filter label=com.docker.compose.project={project} --format '{{{{.Names}}}}'); "
-        "[ -n \"$names\" ] && docker stats --no-stream --format 'K {{.Name}} {{.CPUPerc}} {{.MemUsage}}' $names"
+        f"ids=$(docker ps -q --no-trunc --filter label=com.docker.compose.project={project}); "
+        "[ -n \"$ids\" ] && docker inspect -f '{{.Name}} {{.State.Pid}}' $ids | while read name pid; do "
+        "rel=$(awk -F: '$1==0{print $3}' /proc/$pid/cgroup); d=/sys/fs/cgroup$rel; "
+        "echo \"C ${name#/} $(awk '/^usage_usec /{print $2}' $d/cpu.stat) $(cat $d/memory.current)\"; done"
     )
 
 

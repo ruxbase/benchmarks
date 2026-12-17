@@ -86,15 +86,28 @@ class AggregationTests(unittest.TestCase):
     def test_sut_cpu_busy_and_peak_container_memory(self):
         samples = [
             {"t_unix_ms": 0, "cpu_ticks": [100, 0, 50, 800, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 10, "swap_free_bytes": 10,
-             "containers": {"app": {"cpu_pct": 100.0, "mem_bytes": 1000}}},
+             "containers": {"app": {"usage_usec": 0, "mem_bytes": 1000}}},
             {"t_unix_ms": 1000, "cpu_ticks": [200, 0, 100, 1000, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 10, "swap_free_bytes": 10,
-             "containers": {"app": {"cpu_pct": 180.0, "mem_bytes": 2000}}},
+             "containers": {"app": {"usage_usec": 1000000, "mem_bytes": 2000}}},
+            {"t_unix_ms": 2000, "cpu_ticks": [300, 0, 150, 1200, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 10, "swap_free_bytes": 10,
+             "containers": {"app": {"usage_usec": 2800000, "mem_bytes": 1500}}},
         ]
         summary = rn.aggregate_sut(samples)
         self.assertAlmostEqual(summary["cpu_busy_pct_peak"], 100 * 150 / 350, places=2)
         self.assertEqual(summary["containers"]["app"]["mem_bytes_peak"], 2000)
         self.assertEqual(summary["containers"]["app"]["cpu_pct_peak"], 180.0)
+
         self.assertEqual(summary["swap_used_bytes_peak"], 0)
+
+    def test_container_cpu_counter_reset_is_refused(self):
+        samples = [
+            {"t_unix_ms": 0, "cpu_ticks": [100, 0, 50, 800, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 0, "swap_free_bytes": 0,
+             "containers": {"app": {"usage_usec": 900000, "mem_bytes": 1}}},
+            {"t_unix_ms": 1000, "cpu_ticks": [200, 0, 100, 1000, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 0, "swap_free_bytes": 0,
+             "containers": {"app": {"usage_usec": 100, "mem_bytes": 1}}},
+        ]
+        with self.assertRaises(ValueError):
+            rn.aggregate_sut(samples)
 
     def test_mac_headroom_takes_the_worst_observed_values(self):
         samples = [

@@ -75,9 +75,10 @@ class MacProbeTests(unittest.TestCase):
 class SutProbeTests(unittest.TestCase):
     def test_remote_probe_command_contains_only_read_only_commands(self):
         cmd = pr.sut_probe_command("rbbench-375d5470ea20")
-        for fragment in ("/proc/stat", "/proc/meminfo", "docker stats --no-stream", "rbbench-375d5470ea20"):
+        for fragment in ("/proc/stat", "/proc/meminfo", "docker inspect", "/proc/$pid/cgroup", "cpu.stat",
+                         "memory.current", "rbbench-375d5470ea20"):
             self.assertIn(fragment, cmd)
-        for forbidden in ("rm ", "kill", "systemctl", "iptables", "ufw "):
+        for forbidden in ("rm ", "kill", "systemctl", "iptables", "ufw ", "docker stats"):
             self.assertNotIn(forbidden, cmd)
 
     def test_sut_admission_accepts_the_expected_route_listeners_and_ufw(self):
@@ -104,6 +105,20 @@ class SutProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr.sut_admission(route_text=ROUTE_SUT, meminfo_text=MEMINFO, listen_text=bad, controllers_text=CONTROLLERS,
                              ufw_text=UFW, sut=SUT, mac=MAC, device=SUT_IFACE, approved_ports={18090}, nonce="d" * 32)
+
+
+class AppwriteProjectProbeTests(unittest.TestCase):
+    def test_sut_probe_accepts_the_appwrite_project_name(self):
+        cmd = pr.sut_probe_command("rbbench-appwrite-lan3")
+        self.assertIn("com.docker.compose.project=rbbench-appwrite-lan3", cmd)
+
+    def test_sut_probe_still_accepts_the_twelve_hex_project_form(self):
+        self.assertIn("rbbench-375d5470ea20", pr.sut_probe_command("rbbench-375d5470ea20"))
+
+    def test_sut_probe_refuses_shell_metacharacters_in_the_project(self):
+        for hostile in ("rbbench-appwrite;id", "rbbench-appwrite$(id)", "rbbench-Appwrite", "rbbench-x y"):
+            with self.subTest(project=hostile), self.assertRaises(ValueError):
+                pr.sut_probe_command(hostile)
 
 
 class NativeProcessProbeTests(unittest.TestCase):

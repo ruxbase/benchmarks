@@ -17,8 +17,8 @@ SUT_LINE = (
     "M MemAvailable 14672364\n"
     "M SwapTotal 4194300\n"
     "M SwapFree 4194300\n"
-    "K rbbench-x-app-1 185.20% 1.2GiB / 2GiB\n"
-    "K rbbench-x-postgres-1 40.00% 800MiB / 4GiB\n"
+    "C rbbench-x-app-1 2000000 1288490188\n"
+    "C rbbench-x-postgres-1 800000 858993459\n"
 )
 
 
@@ -28,8 +28,12 @@ class SutLineTests(unittest.TestCase):
         self.assertEqual(sample["t_unix_ms"], 1765951200123)
         self.assertEqual(sample["cpu_ticks"], [100, 0, 50, 800, 0, 0, 0, 0, 0, 0])
         self.assertEqual(sample["swap_total_bytes"], 4194300 * 1024)
-        self.assertEqual(sample["containers"]["rbbench-x-app-1"]["cpu_pct"], 185.2)
-        self.assertEqual(sample["containers"]["rbbench-x-app-1"]["mem_bytes"], int(1.2 * 1024 ** 3))
+        self.assertEqual(sample["containers"]["rbbench-x-app-1"]["usage_usec"], 2000000)
+        self.assertEqual(sample["containers"]["rbbench-x-app-1"]["mem_bytes"], 1288490188)
+
+    def test_container_row_missing_a_counter_is_refused(self):
+        with self.assertRaises(ValueError):
+            ls.parse_sut_probe(SUT_LINE.replace("C rbbench-x-app-1 2000000 1288490188", "C rbbench-x-app-1 2000000"))
 
     def test_malformed_probe_line_is_refused(self):
         with self.assertRaises(ValueError):
