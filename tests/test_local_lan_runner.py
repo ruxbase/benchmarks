@@ -1,0 +1,166 @@
+"""TDD for the LOCAL_BARE_METAL_LAN trial runner: plan building, classification, aggregation and evidence.
+
+Uses the real read_bench plan builder and a fake k6 executable on PATH, so the
+subprocess, summary-path and receipt plumbing are exercised. A fake summary that
+is missing or failing must classify as invalid evidence, never as a pass.
+"""
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+import local_lan_runner as rn
+
+SUT = "10.99.0.61"
+MANIFEST = {"profile": "small", "post_count": 200, "seed": 42}
+FAKE_K6 = """#!/usr/bin/env python3
+import os, sys
+mode = os.environ.get("FAKE_K6_MODE", "missing")
+summary = os.environ["BENCH_SUMMARY_PATH"]
+if mode == "fail":
+    sys.exit(3)
+if mode == "write-garbage":
+    open(summary, "w").write("{not json")
+sys.exit(0)
+"""
+
+
+def _fake_k6_dir(tmp):
+    bin_dir = Path(tmp) / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "k6"
+    exe.write_text(FAKE_K6)
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+LAN_ARGS = {"sut_address": SUT, "approved_ports": {18090}}
+
+
+class BuildWorkloadTests(unittest.TestCase):
+    def test_lan_origin_is_carried_into_the_plan_and_placeholder_stays_internal(self):
+        origin = f"http://{SUT}:18090"
+        workload = rn.build_workload("ruxbase", origin, MANIFEST, "read", 100, 10, **LAN_ARGS)
+        self.assertEqual(workload["origin"], origin)
+        self.assertEqual(workload["rate"], 100)
+        self.assertEqual(workload["seconds"], 10)
+        self.assertEqual(workload["mode"], "read")
+
+    def test_unadmitted_origin_is_refused_before_any_plan_is_built(self):
+        with self.assertRaises(ValueError):
+            rn.build_workload("ruxbase", "http://10.99.0.62:18090", MANIFEST, "read", 100, 10, **LAN_ARGS)
+
+    def test_unapproved_port_is_refused(self):
+        with self.assertRaises(ValueError):
+            rn.build_workload("ruxbase", f"http://{SUT}:18091", MANIFEST, "read", 100, 10, **LAN_ARGS)
+
+    def test_mixed_mode_builds_at_ten_requests_per_second(self):
+        big = {"profile": "medium", "post_count": 4000, "seed": 42}
+        workload = rn.build_workload("ruxbase", f"http://{SUT}:18090", big, "mixed", 10, 10, **LAN_ARGS)
+        self.assertEqual(workload["mode"], "mixed")
+        self.assertEqual(workload["rate"], 10)
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_clean_trial_passes(self):
+        status = rn.classify(exit_code=0, counts={"invalid": 0, "dropped": 0}, coverage_ok=True, stage=None)
+        self.assertEqual(status, "DIAGNOSTIC_PASS")
+
+    def test_dropped_or_invalid_requests_fail_the_trial(self):
+        for counts in ({"invalid": 1, "dropped": 0}, {"invalid": 0, "dropped": 2}):
+            with self.subTest(counts=counts):
+                self.assertEqual(rn.classify(exit_code=0, counts=counts, coverage_ok=True, stage=None), "INVALID_EVIDENCE")
+
+    def test_nonzero_exit_or_missing_coverage_fails(self):
+        self.assertEqual(rn.classify(exit_code=3, counts={"invalid": 0, "dropped": 0}, coverage_ok=True, stage=None), "FAIL")
+        self.assertEqual(rn.classify(exit_code=0, counts={"invalid": 0, "dropped": 0}, coverage_ok=False, stage=None), "INVALID_EVIDENCE")
+
+    def test_an_explicit_stage_failure_is_never_a_pass(self):
+        self.assertEqual(rn.classify(exit_code=0, counts={"invalid": 0, "dropped": 0}, coverage_ok=True, stage="SUMMARY_MISSING"), "INVALID_EVIDENCE")
+
+
+class AggregationTests(unittest.TestCase):
+    def test_sut_cpu_busy_and_peak_container_memory(self):
+        samples = [
+            {"t_unix_ms": 0, "cpu_ticks": [100, 0, 50, 800, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 10, "swap_free_bytes": 10,
+             "containers": {"app": {"cpu_pct": 100.0, "mem_bytes": 1000}}},
+            {"t_unix_ms": 1000, "cpu_ticks": [200, 0, 100, 1000, 0, 0, 0, 0, 0, 0], "swap_total_bytes": 10, "swap_free_bytes": 10,
+             "containers": {"app": {"cpu_pct": 180.0, "mem_bytes": 2000}}},
+        ]
+        summary = rn.aggregate_sut(samples)
+        self.assertAlmostEqual(summary["cpu_busy_pct_peak"], 100 * 150 / 350, places=2)
+        self.assertEqual(summary["containers"]["app"]["mem_bytes_peak"], 2000)
+        self.assertEqual(summary["containers"]["app"]["cpu_pct_peak"], 180.0)
+        self.assertEqual(summary["swap_used_bytes_peak"], 0)
+
+    def test_mac_headroom_takes_the_worst_observed_values(self):
+        samples = [
+            {"cpu": {"idle_pct": 80.0}, "memory": {"compressor_bytes": 100, "free_bytes": 5}, "memory_pressure_free_pct": 42, "swap_used_mb": 1.0},
+            {"cpu": {"idle_pct": 60.0}, "memory": {"compressor_bytes": 300, "free_bytes": 3}, "memory_pressure_free_pct": 30, "swap_used_mb": 2.0},
+        ]
+        summary = rn.aggregate_mac(samples)
+        self.assertEqual(summary["cpu_idle_pct_min"], 60.0)
+        self.assertEqual(summary["compressor_bytes_peak"], 300)
+        self.assertEqual(summary["memory_pressure_free_pct_min"], 30)
+        self.assertEqual(summary["swap_used_mb_peak"], 2.0)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_sha256_manifest_lists_every_file_except_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.json").write_text("{}")
+            (root / "sub").mkdir()
+            (root / "sub" / "b.json").write_text("[]")
+            manifest = rn.write_manifest(root)
+            names = {row["path"] for row in manifest["files"]}
+            self.assertEqual(names, {"a.json", "sub/b.json"})
+            self.assertTrue(all(len(row["sha256"]) == 64 for row in manifest["files"]))
+            self.assertTrue((root / "SHA256SUMS.json").is_file())
+
+
+class ExecutionPathTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.bin = _fake_k6_dir(self.root)
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "BENCH_USER_TOKEN": "x" * 16}
+        self.workload = rn.build_workload("ruxbase", f"http://{SUT}:18090", MANIFEST, "read", 100, 10, **LAN_ARGS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run(self, mode):
+        out = self.root / f"out-{mode}"
+        env = dict(self.env, FAKE_K6_MODE=mode)
+        return rn.execute_trial(workload=self.workload, out_dir=out, env=env, samplers={},
+                                seconds=10, min_samples=0, trial_label="t1")
+
+    def test_missing_summary_is_invalid_evidence_with_stage(self):
+        receipt = self._run("missing")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_MISSING")
+
+    def test_nonzero_k6_exit_is_a_failed_trial(self):
+        receipt = self._run("fail")
+        self.assertEqual(receipt["status"], "FAIL")
+        self.assertEqual(receipt["exit_code"], 3)
+
+    def test_unparseable_summary_is_invalid_evidence(self):
+        receipt = self._run("write-garbage")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_PARSE")
+
+    def test_receipt_is_written_and_never_claims_ranked_readiness(self):
+        self._run("missing")
+        receipt = json.loads((self.root / "out-missing" / "trial-receipt.json").read_text())
+        self.assertEqual(receipt["purpose"], "LOCAL_LAN_DIAGNOSTIC_ONLY")
+        self.assertFalse(receipt["ranked_ready"])
+        self.assertEqual(receipt["origin"], f"http://{SUT}:18090")
+
+
+if __name__ == "__main__":
+    unittest.main()
