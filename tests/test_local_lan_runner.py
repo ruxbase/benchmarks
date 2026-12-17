@@ -342,6 +342,8 @@ class MutationEnforcementTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
         self.assertEqual(receipt["failure_stage"], "SUMMARY_UNREADABLE")
         self.assertFalse(receipt["mutation"]["verified"])
+        # Unsealed by design: the manifest walk failed, so this trial has no SHA256SUMS.json.
+        self.assertFalse((self.root / "unstatable" / rn.MANIFEST_NAME).exists())
 
     def test_a_timed_out_mixed_trial_still_records_its_write_accounting(self):
         def timed_out(*args, **kwargs):

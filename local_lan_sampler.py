@@ -100,7 +100,7 @@ class Sampler:
         while not self._stop.is_set():
             try:
                 self._rows.append(self._sample())
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except Exception as exc:  # any fault is recorded and fails the window; a truncated window is never valid
                 self._error = type(exc).__name__
                 return
             self._stop.wait(self._interval)

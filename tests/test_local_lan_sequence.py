@@ -272,8 +272,33 @@ class CompletedSlotTests(unittest.TestCase):
         lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): seq.SharedFailure("slice went away")})
         rows, outcomes, _, _ = run(lifecycle, CrashingRunner())
         self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
-        self.assertEqual(outcomes["ruxbase"]["trial_reason"], "k6 driver crashed")
+        self.assertEqual(outcomes["ruxbase"]["platform_outcome"]["reason"], "k6 driver crashed")
         self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
+
+
+class SharedOutcomeTests(unittest.TestCase):
+    """A shared stop keeps whatever the platform had already recorded, nested whole under platform_outcome."""
+
+    def test_an_integrity_failure_survives_a_shared_failure_at_the_stop(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): ValueError("persisted row mismatch"),
+                                        ("stop", "ruxbase"): seq.SharedFailure("slice went away")})
+        _, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(outcomes["ruxbase"]["platform_outcome"]["state"], seq.STATE_INTEGRITY)
+        self.assertEqual(outcomes["ruxbase"]["platform_outcome"]["reason"], "persisted row mismatch")
+
+    def test_a_prepare_failure_is_kept_as_a_prepare_failure(self):
+        lifecycle = FakeLifecycle(fail={("identity", "ruxbase"): ValueError("wrong identity"),
+                                        ("stop", "ruxbase"): seq.SharedFailure("slice went away")})
+        _, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(outcomes["ruxbase"]["platform_outcome"]["phase"], "identity")
+
+    def test_a_shared_failure_from_the_check_is_never_reported_as_completed(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): seq.SharedFailure("slice went away")})
+        _, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(outcomes["ruxbase"]["platform_outcome"]["state"], seq.STATE_CHECK_PENDING)
 
 
 class ExitCodeTests(unittest.TestCase):

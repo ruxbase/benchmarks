@@ -24,6 +24,7 @@ STATE_COMPLETED = "COMPLETED"
 STATE_PLATFORM = "PLATFORM_FAILED"
 STATE_INTEGRITY = "INTEGRITY_FAILED"
 STATE_SHARED = "SHARED_FAILURE"
+STATE_CHECK_PENDING = "CHECK_PENDING"  # trials finished; the post-workload check has not yet recorded a result
 STATE_NOT_RUN = "NOT_RUN"
 STATE_BLOCKED = "BLOCKED_READINESS"
 INTEGRITY_PASS = "PASS"
@@ -141,13 +142,15 @@ def _run_trials(platform, lifecycle, runner, record, others):
         record[platform] = (_partial_rows(platform, done), {})
         raise
     except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
-        # Finished slots are stored before the check, so a shared failure raised by the check keeps them too.
+        # Finished slots and the trial's own reason are stored before the check, so a shared failure raised by the
+        # check keeps both; run_sequence nests the stored outcome under the shared one.
         partial = _partial_rows(platform, done)
         record[platform] = (partial, {"state": STATE_PLATFORM, "phase": "trial", "reason": str(exc)})
         record[platform] = (partial, _outcome_after_crash(lifecycle, platform, str(exc)))
         return
-    # Trial rows are stored before the check, so a campaign stop during the check cannot drop them.
-    record[platform] = (rows, {"state": STATE_COMPLETED})
+    # Trial rows are stored before the check, so a campaign stop during the check cannot drop them. The pending
+    # state is never COMPLETED: only the check's own result can complete a platform.
+    record[platform] = (rows, {"state": STATE_CHECK_PENDING})
     record[platform] = (rows, _outcome_after_trials(lifecycle, platform))
 
 
@@ -213,10 +216,10 @@ def run_sequence(lifecycle, runner, blocked=BLOCKED_PLATFORMS):
 
 
 def _shared_outcome(stopped_by, earlier):
-    """Shared-failure outcome. A trial that had already raised keeps its own reason as trial_reason."""
+    """Shared-failure outcome. Whatever the platform had already recorded is kept whole under platform_outcome."""
     outcome = {"state": STATE_SHARED, "reason": stopped_by}
-    if earlier.get("state") == STATE_PLATFORM:
-        outcome["trial_reason"] = earlier["reason"]
+    if earlier:
+        outcome["platform_outcome"] = earlier
     return outcome
 
 

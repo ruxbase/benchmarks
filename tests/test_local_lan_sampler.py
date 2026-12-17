@@ -86,6 +86,22 @@ class SamplerLifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sampler.require_window(minimum=1)
 
+    def test_an_unexpected_sampling_fault_fails_the_window_instead_of_truncating_it(self):
+        calls = []
+
+        def faults_after_two_samples():
+            calls.append(1)
+            if len(calls) > 2:
+                raise IndexError("row out of range")
+            return {"ok": 1}
+
+        sampler = ls.Sampler(faults_after_two_samples, interval=0.01)
+        sampler.start()
+        time.sleep(0.1)
+        sampler.stop()
+        with self.assertRaises(ValueError):
+            sampler.require_window(minimum=2)
+
     def test_stop_is_idempotent_and_joins_the_thread(self):
         sampler = ls.Sampler(lambda: {"ok": 1}, interval=0.01)
         sampler.start()
