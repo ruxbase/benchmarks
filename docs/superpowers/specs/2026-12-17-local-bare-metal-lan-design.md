@@ -223,7 +223,7 @@ Builder calls above where they differ.
    mean successive difference 0.37 ms. No probe exceeded 20 ms. TCP and HTTP
    delivery probes were blocked by UFW (the SUT drops the Mac's TCP
    connections), so application-path readiness is not established yet. The
-   owner's rules in `scripts/local-lan/sut-firewall-rules.sh` open only the
+   owner's rules in `scripts/local-lan/sut-envelope-and-firewall.sh` open only the
    assessment ports, then the platform ports, from the Mac address.
 6. **Image pins.** `configs/local-lan-images.json` records every digest and
    amd64 platform check from registry metadata only (no pulls). All 11
