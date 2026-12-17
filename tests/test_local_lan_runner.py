@@ -172,5 +172,27 @@ class ExecutionPathTests(unittest.TestCase):
         self.assertEqual(self._run("missing")["origin_kind"], "LAN")
 
 
+class NativeProcessAggregateTests(unittest.TestCase):
+    def snapshot(self, t_ms, ticks, rss_kb, process=True):
+        return {"t_unix_ms": t_ms, "cpu_ticks": [t_ms, 0, 0, 0, 0, 0, 0, 0], "containers": {},
+                "swap_total_bytes": 0, "swap_free_bytes": 0,
+                "process": {"ticks": ticks, "rss_bytes": rss_kb * 1024, "swap_bytes": 0} if process else None}
+
+    def test_process_cpu_is_tick_delta_over_wall_seconds(self):
+        import local_lan_runner as runner
+
+        samples = [self.snapshot(0, 0, 1000), self.snapshot(2000, 300, 3000), self.snapshot(4000, 400, 2000)]
+        process = runner.aggregate_sut(samples)["process"]
+        self.assertEqual(process["cpu_pct_peak"], 150.0)
+        self.assertEqual(process["rss_bytes_peak"], 3000 * 1024)
+        self.assertEqual(process["samples"], 3)
+
+    def test_container_only_samples_report_no_process_block(self):
+        import local_lan_runner as runner
+
+        samples = [self.snapshot(0, 0, 0, process=False), self.snapshot(2000, 0, 0, process=False)]
+        self.assertIsNone(runner.aggregate_sut(samples)["process"])
+
+
 if __name__ == "__main__":
     unittest.main()

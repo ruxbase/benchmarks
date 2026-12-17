@@ -83,6 +83,12 @@ def build_rehearsal_workload(platform, origin, manifest, mode, rate, seconds, *,
     return workload
 
 
+def fetch_trailbase_env(run, *, users_file, user_email, port):
+    """TrailBase: native login for one seeded user. The auth token is the only value passed on."""
+    token = _single_value(run(["python3", "-", users_file, user_email, str(port)], TRAILBASE_TOKEN_SCRIPT))
+    return {"BENCH_USER_TOKEN": token}
+
+
 def _single_value(output):
     value = output.strip()
     if not value or len(value) > TOKEN_MAX_LENGTH or not set(value) <= TOKEN_CHARS:
@@ -102,16 +108,36 @@ def fetch_supabase_env(run, *, users_file, user_email, env_file, port):
     return {"BENCH_USER_TOKEN": token, "BENCH_SUPABASE_ANON_KEY": anon}
 
 
-def rehearsal_samplers(run_mac, run_sut, project):
+def rehearsal_samplers(run_mac, run_sut, project=None, native_pid=None):
     """Mac and SUT samplers for the trial. Names match the runner's aggregation keys."""
     return {
         "mac": Sampler(lambda: pr.mac_sample(run_mac), interval=SAMPLE_INTERVAL_SECONDS),
-        "sut": Sampler(lambda: pr.sut_sample(run_sut, project), interval=SAMPLE_INTERVAL_SECONDS),
+        "sut": Sampler(lambda: pr.sut_sample(run_sut, project=project, pid=native_pid), interval=SAMPLE_INTERVAL_SECONDS),
     }
 
 
 SUPABASE_GATEWAY_PORT = 18080
-SUT_PORTS = {"ruxbase": SUT_APP_PORT, "supabase": SUPABASE_GATEWAY_PORT}
+TRAILBASE_PORT = 4000
+SUT_PORTS = {"ruxbase": SUT_APP_PORT, "supabase": SUPABASE_GATEWAY_PORT, "trailbase": TRAILBASE_PORT}
+TRAILBASE_TOKEN_SCRIPT = """\
+import json, sys, urllib.request
+users_path, email, port = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(users_path, encoding="utf-8") as fp:
+    users = json.load(fp)
+matches = [entry for entry in users.values() if entry["email"] == email]
+if len(matches) != 1:
+    sys.exit("user not found")
+body = json.dumps({"email": email, "password": matches[0]["password"]}).encode()
+request = urllib.request.Request(
+    f"http://127.0.0.1:{port}/api/auth/v1/login",
+    data=body, headers={"Content-Type": "application/json"}, method="POST")
+try:
+    with urllib.request.urlopen(request, timeout=10) as response:
+        result = json.loads(response.read())
+except Exception:
+    sys.exit("authentication failed")
+sys.stdout.write(result["auth_token"])
+"""
 SUPABASE_TOKEN_SCRIPT = """\
 import json, sys, urllib.request
 users_path, email, port, env_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -197,7 +223,8 @@ def parse_args(argv):
     parser.add_argument("--out-root", required=True, help="parent of the new private trial directory")
     parser.add_argument("--users-file", required=True, help="SUT path to users.local.json (mode 0600)")
     parser.add_argument("--user-email", default=DEFAULT_USER_EMAIL)
-    parser.add_argument("--project", required=True, help="benchmark compose project name")
+    parser.add_argument("--project", help="benchmark compose project name (ruxbase, supabase)")
+    parser.add_argument("--trail-pid", type=int, help="native TrailBase process id on the SUT (trailbase)")
     parser.add_argument("--ssh-target", required=True, help="SSH alias with an open ControlMaster")
     parser.add_argument("--control-path", required=True)
     parser.add_argument("--tunnel-port", type=_bounded_int(1024, 65535), default=28090)
@@ -210,6 +237,9 @@ def platform_env(args, remote):
     if args.platform == "supabase":
         return fetch_supabase_env(remote, users_file=args.users_file, user_email=args.user_email,
                                   env_file=args.env_file, port=SUPABASE_GATEWAY_PORT)
+    if args.platform == "trailbase":
+        return fetch_trailbase_env(remote, users_file=args.users_file, user_email=args.user_email,
+                                   port=TRAILBASE_PORT)
     return {"BENCH_USER_TOKEN": fetch_user_token(remote, users_file=args.users_file, user_email=args.user_email,
                                                  port=SUT_APP_PORT)}
 
@@ -222,7 +252,8 @@ def run_rehearsal(args, *, stamp):
     origin = f"http://127.0.0.1:{args.tunnel_port}"
     workload = build_rehearsal_workload(args.platform, origin, manifest, args.mode, args.rate, args.seconds,
                                         tunnel_port=args.tunnel_port)
-    samplers = rehearsal_samplers(run_local, remote_shell_runner(args.control_path, args.ssh_target), args.project)
+    samplers = rehearsal_samplers(run_local, remote_shell_runner(args.control_path, args.ssh_target),
+                                 project=args.project, native_pid=args.trail_pid)
     out = Path(args.out_root) / f"rehearsal-{args.platform}-{args.mode}-{args.rate}-{stamp}"
     receipt = execute_trial(workload=workload, out_dir=out, env=dict(os.environ, **credentials),
                             samplers=samplers, seconds=args.seconds, min_samples=MIN_SAMPLES,
@@ -230,10 +261,22 @@ def run_rehearsal(args, *, stamp):
     return receipt, out
 
 
+def target_problem(args):
+    """Why the SUT target is incomplete for this platform, or None when it is complete."""
+    if args.platform == "supabase" and not args.env_file:
+        return "--env-file is required for supabase"
+    if args.platform == "trailbase" and args.trail_pid is None:
+        return "--trail-pid is required for trailbase"
+    if args.platform != "trailbase" and not args.project:
+        return "--project is required"
+    return None
+
+
 def main(argv=None):
     args = parse_args(argv if argv is not None else sys.argv[1:])
-    if args.platform == "supabase" and not args.env_file:
-        print("rehearsal refused: --env-file is required for supabase", file=sys.stderr)
+    problem = target_problem(args)
+    if problem:
+        print(f"rehearsal refused: {problem}", file=sys.stderr)
         return 2
     sut_port = SUT_PORTS[args.platform]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

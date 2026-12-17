@@ -15,6 +15,7 @@ import local_lan_admission as la
 from local_lan_profile import private_lan_address
 
 PROJECT_RE = re.compile(r"rbbench-[a-f0-9]{12}")
+MAX_PID = 4194304
 REQUIRED_CONTROLLERS = {"cpu", "memory", "cpuset"}
 
 
@@ -64,6 +65,18 @@ def sut_probe_command(project):
     )
 
 
+def native_process_probe_command(pid):
+    """Read-only SUT probe for one native process: CPU ticks, VmRSS and VmSwap, plus host memory and CPU."""
+    _require(isinstance(pid, int) and not isinstance(pid, bool) and 1 < pid < MAX_PID, "invalid native process id")
+    return (
+        "t=$(date +%s%3N); echo \"T $t\"; "
+        "head -1 /proc/stat | sed 's/^/S /'; "
+        "grep -E '^(MemAvailable|SwapTotal|SwapFree):' /proc/meminfo | awk '{print \"M\", $1, $2}' | tr -d ':'; "
+        f"[ -r /proc/{pid}/stat ] && awk '{{print \"P\", $14+$15}}' /proc/{pid}/stat; "
+        f"[ -r /proc/{pid}/status ] && awk '/^VmRSS:/{{r=$2}} /^VmSwap:/{{s=$2}} END{{print \"N\", r+0, s+0}}' /proc/{pid}/status"
+    )
+
+
 def sut_admission(*, route_text, meminfo_text, listen_text, controllers_text, ufw_text, sut, mac, device,
                   approved_ports, nonce):
     """Linux SUT evidence: route, host swap, cgroup controllers, listeners and UFW state."""
@@ -96,8 +109,10 @@ def sut_admission(*, route_text, meminfo_text, listen_text, controllers_text, uf
     }
 
 
-def sut_sample(run_remote, project):
-    """One SUT resource sample, parsed by the sampler's probe parser."""
+def sut_sample(run_remote, project=None, pid=None):
+    """One SUT resource sample for a compose project or one native process, via the sampler's parser."""
     from local_lan_sampler import parse_sut_probe
 
-    return parse_sut_probe(run_remote(sut_probe_command(project)))
+    _require((project is None) != (pid is None), "exactly one of project or pid is required")
+    command = native_process_probe_command(pid) if pid is not None else sut_probe_command(project)
+    return parse_sut_probe(run_remote(command))

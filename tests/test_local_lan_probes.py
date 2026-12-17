@@ -106,5 +106,27 @@ class SutProbeTests(unittest.TestCase):
                              ufw_text=UFW, sut=SUT, mac=MAC, device=SUT_IFACE, approved_ports={18090}, nonce="d" * 32)
 
 
+class NativeProcessProbeTests(unittest.TestCase):
+    def test_native_probe_reads_only_the_named_process_and_host_memory(self):
+        import local_lan_probes as probes
+
+        command = probes.native_process_probe_command(4242)
+        self.assertIn("/proc/4242/stat", command)
+        self.assertIn("/proc/4242/status", command)
+        self.assertNotIn("docker", command)
+
+    def test_native_probe_refuses_a_non_integer_process_id(self):
+        import local_lan_probes as probes
+
+        with self.assertRaises(ValueError):
+            probes.native_process_probe_command("4242; rm -rf /")
+
+    def test_sut_sample_needs_exactly_one_target(self):
+        import local_lan_probes as probes
+
+        with self.assertRaises(ValueError):
+            probes.sut_sample(lambda command: "", None, None)
+
+
 if __name__ == "__main__":
     unittest.main()

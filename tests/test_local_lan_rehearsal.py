@@ -191,5 +191,66 @@ class SupabaseTokenScriptTests(unittest.TestCase):
         self.assertEqual(seen["path"], "/auth/v1/token?grant_type=password")
 
 
+class TrailBaseRehearsalTests(unittest.TestCase):
+    def test_trailbase_forward_targets_the_native_port_on_loopback(self):
+        self.assertEqual(rh.forward_spec(TUNNEL, rh.SUT_PORTS["trailbase"]), "127.0.0.1:28090:127.0.0.1:4000")
+
+    def test_trailbase_credential_is_one_token_from_the_login_route(self):
+        seen = []
+
+        def run(argv, stdin=None):
+            seen.append(stdin)
+            return "tb.token.value\n"
+
+        env = rh.fetch_trailbase_env(run, users_file="/u.json", user_email=USER_EMAIL, port=4000)
+        self.assertEqual(env, {"BENCH_USER_TOKEN": "tb.token.value"})
+        self.assertIn("/api/auth/v1/login", seen[0])
+
+    def test_trailbase_samplers_accept_a_native_process_id(self):
+        samplers = rh.rehearsal_samplers(lambda command: "", lambda command: "", native_pid=4242)
+        self.assertEqual(set(samplers), {"mac", "sut"})
+
+
+class TrailBaseTokenScriptTests(unittest.TestCase):
+    def test_token_script_returns_only_the_auth_token_from_the_login_response(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = {}
+
+        class Stub(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen["path"] = self.path
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = json.dumps({"auth_token": "stub.tb.token"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                users = pathlib.Path(root, "users.json")
+                users.write_text(json.dumps({"u1": {"email": USER_EMAIL, "password": "pw"}}))
+                result = subprocess.run(
+                    [sys.executable, "-", str(users), USER_EMAIL, str(server.server_port)],
+                    input=rh.TRAILBASE_TOKEN_SCRIPT, capture_output=True, text=True, timeout=30)
+        finally:
+            server.shutdown()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "stub.tb.token")
+        self.assertEqual(seen["path"], "/api/auth/v1/login")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -73,7 +73,30 @@ def aggregate_sut(samples):
         "samples": len(samples),
         "cpu_busy_pct_peak": round(max(busy), 2) if busy else 0.0,
         "containers": containers,
+        "process": process_peaks(samples),
         "swap_used_bytes_peak": max(s["swap_total_bytes"] - s["swap_free_bytes"] for s in samples),
+    }
+
+
+CLOCK_TICKS_PER_SECOND = 100
+
+
+def process_peaks(samples):
+    """Native process peaks. CPU percent is ticks / CLOCK_TICKS_PER_SECOND over wall seconds, times 100."""
+    observed = [s for s in samples if s.get("process")]
+    if not observed:
+        return None
+    rates = []
+    for before, after in zip(observed, observed[1:]):
+        elapsed_s = (after["t_unix_ms"] - before["t_unix_ms"]) / 1000
+        _require(elapsed_s > 0, "process samples did not advance in time")
+        cpu_seconds = (after["process"]["ticks"] - before["process"]["ticks"]) / CLOCK_TICKS_PER_SECOND
+        rates.append(cpu_seconds / elapsed_s * 100)
+    return {
+        "samples": len(observed),
+        "cpu_pct_peak": round(max(rates), 2) if rates else None,
+        "rss_bytes_peak": max(s["process"]["rss_bytes"] for s in observed),
+        "swap_bytes_peak": max(s["process"]["swap_bytes"] for s in observed),
     }
 
 

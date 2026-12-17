@@ -30,9 +30,13 @@ def parse_mem_usage(text):
     raise ValueError("unrecognised memory usage unit")
 
 
+PROCESS_KEYS = frozenset({"ticks", "rss_bytes", "swap_bytes"})
+
+
 def parse_sut_probe(text):
-    """Parse one tagged probe; a probe without T, S and at least one K row is refused."""
+    """Parse one tagged probe; a probe without T, S and at least one container or process row is refused."""
     sample = {"t_unix_ms": None, "cpu_ticks": None, "containers": {}, "meminfo_kb": {}}
+    process = {}
     for line in text.splitlines():
         tag, _, rest = line.partition(" ")
         if tag == "T":
@@ -48,8 +52,16 @@ def parse_sut_probe(text):
         elif tag == "K":
             name, cpu, usage = rest.split(" ", 2)
             sample["containers"][name] = {"cpu_pct": float(cpu.rstrip("%")), "mem_bytes": parse_mem_usage(usage)}
+        elif tag == "P":
+            process["ticks"] = int(rest)
+        elif tag == "N":
+            rss_kb, swap_kb = rest.split()
+            process["rss_bytes"] = int(rss_kb) * 1024
+            process["swap_bytes"] = int(swap_kb) * 1024
     _require(sample["t_unix_ms"] is not None and sample["cpu_ticks"] is not None, "probe missing T or S line")
-    _require(sample["containers"], "probe has no container rows")
+    _require(process == {} or set(process) == PROCESS_KEYS, "probe has a partial native process row")
+    sample["process"] = process or None
+    _require(sample["containers"] or sample["process"], "probe has no container or process rows")
     _require(all(key in sample["meminfo_kb"] for key in PROBE_MEM_KEYS), "probe missing meminfo values")
     sample["swap_total_bytes"] = sample["meminfo_kb"]["SwapTotal"] * 1024
     sample["swap_free_bytes"] = sample["meminfo_kb"]["SwapFree"] * 1024

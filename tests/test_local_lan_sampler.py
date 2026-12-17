@@ -97,5 +97,24 @@ class SamplerLifecycleTests(unittest.TestCase):
             sampler.require_window(minimum=8)
 
 
+class NativeProcessParseTests(unittest.TestCase):
+    PROBE = ("T 1000\nS cpu 100 0 100 800 0 0 0 0 0 0\nM MemAvailable 8000000\n"
+             "M SwapTotal 0\nM SwapFree 0\nP 500\nN 2048 0\n")
+
+    def test_native_process_row_is_accepted_without_container_rows(self):
+        import local_lan_sampler as sampler
+
+        sample = sampler.parse_sut_probe(self.PROBE)
+        self.assertEqual(sample["process"], {"ticks": 500, "rss_bytes": 2048 * 1024, "swap_bytes": 0})
+        self.assertEqual(sample["containers"], {})
+
+    def test_probe_with_neither_containers_nor_a_process_is_refused(self):
+        import local_lan_sampler as sampler
+
+        bare = self.PROBE.replace("P 500\n", "").replace("N 2048 0\n", "")
+        with self.assertRaises(ValueError):
+            sampler.parse_sut_probe(bare)
+
+
 if __name__ == "__main__":
     unittest.main()
