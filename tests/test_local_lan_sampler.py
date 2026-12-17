@@ -88,19 +88,44 @@ class SamplerLifecycleTests(unittest.TestCase):
 
     def test_an_unexpected_sampling_fault_fails_the_window_instead_of_truncating_it(self):
         calls = []
+        faulted = threading.Event()
 
         def faults_after_two_samples():
             calls.append(1)
             if len(calls) > 2:
+                faulted.set()
                 raise IndexError("row out of range")
             return {"ok": 1}
 
         sampler = ls.Sampler(faults_after_two_samples, interval=0.01)
         sampler.start()
-        time.sleep(0.1)
+        self.assertTrue(faulted.wait(timeout=5))
         sampler.stop()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "IndexError: row out of range"):
             sampler.require_window(minimum=2)
+
+    def test_a_probe_still_running_at_stop_fails_the_window(self):
+        calls = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def stalls_on_second_sample():
+            calls.append(1)
+            if len(calls) == 1:
+                return {"ok": 1}
+            entered.set()
+            release.wait(timeout=5)
+            return {"ok": 2}
+
+        sampler = ls.Sampler(stalls_on_second_sample, interval=0.01, join_timeout=0.05)
+        sampler.start()
+        self.assertTrue(entered.wait(timeout=5))
+        sampler.stop()
+        try:
+            with self.assertRaisesRegex(ValueError, "still running"):
+                sampler.require_window(minimum=1)
+        finally:
+            release.set()
 
     def test_stop_is_idempotent_and_joins_the_thread(self):
         sampler = ls.Sampler(lambda: {"ok": 1}, interval=0.01)

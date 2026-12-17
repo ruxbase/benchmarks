@@ -3,7 +3,8 @@
 
 For each platform in order: stop every other platform, verify the shared slice, start this
 platform, verify its identity, placement, fixture and containment, run its planned slots,
-verify post-run integrity, then stop it without deleting data.
+verify post-run integrity, then stop it without deleting data. A platform is COMPLETED only once its
+post-run integrity check passes; until then it is CHECK_PENDING.
 
 Failures are classified:
   SharedFailure    infrastructure-wide (the slice, exposure of a forbidden port, a platform that

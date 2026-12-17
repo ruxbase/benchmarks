@@ -80,12 +80,17 @@ def cpu_busy_pct(before, after):
     return 100.0 * (total - idle) / total
 
 
+MIN_JOIN_SECONDS = 5.0
+JOIN_INTERVALS = 3
+
+
 class Sampler:
     """Collect samples from `sample()` every `interval` seconds on a daemon thread."""
 
-    def __init__(self, sample, interval=1.0):
+    def __init__(self, sample, interval=1.0, join_timeout=None):
         self._sample = sample
         self._interval = interval
+        self._join_timeout = max(MIN_JOIN_SECONDS, interval * JOIN_INTERVALS) if join_timeout is None else join_timeout
         self._rows = []
         self._error = None
         self._stop = threading.Event()
@@ -101,14 +106,17 @@ class Sampler:
             try:
                 self._rows.append(self._sample())
             except Exception as exc:  # any fault is recorded and fails the window; a truncated window is never valid
-                self._error = type(exc).__name__
+                self._error = f"{type(exc).__name__}: {exc}"
                 return
             self._stop.wait(self._interval)
 
     def stop(self):
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=max(5.0, self._interval * 3))
+            self._thread.join(timeout=self._join_timeout)
+            if self._thread.is_alive() and self._error is None:
+                # A probe still in flight at stop has an unknown window; it must not count as coverage.
+                self._error = f"still running {self._join_timeout:g} s after stop"
         return list(self._rows)
 
     def require_window(self, *, minimum):
