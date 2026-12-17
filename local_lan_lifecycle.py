@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Remote lifecycle for one LOCAL_BARE_METAL_LAN platform at a time (the adapter behind local_lan_sequence).
+
+Start is `compose up -d` or a unit start; stop is `compose stop` or a unit stop. Nothing here runs
+`down`, `rm` or `-v`, so volumes and native depots are kept. Privileged systemd control, if the owner
+allows it, is a configured argv prefix. This module never adds sudo itself.
+
+`preflight` refuses to run unless every platform has a configuration, a fixture verifier and an
+expected runtime identity, so the campaign cannot start with an unverified fixture.
+"""
+
+import socket
+
+import local_lan_campaign as camp
+import local_lan_profile as lp
+
+SLICE = lp.SLICE
+CGROUP_ROOT = "/sys/fs/cgroup"
+SLICE_FILES = (("cpu.max", "500000 100000"), ("memory.max", "6442450944"), ("memory.swap.max", "0"))
+FORBIDDEN_PORTS = (5432, 6379, 8123, 9000, 9009)
+KINDS = ("compose", "unit")
+CONNECT_TIMEOUT_SECONDS = 2
+
+
+def _require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _can_connect(host, port):
+    try:
+        with socket.create_connection((host, port), timeout=CONNECT_TIMEOUT_SECONDS):
+            return True
+    except OSError:
+        return False
+
+
+class LanLifecycle:
+    """`specs[platform]` describes one platform:
+    compose kind: "compose" (argv prefix with -p/-f/--env-file), "project", "image_ids", "service_count";
+    unit kind: "unit", "control" (argv prefix for systemctl, may be empty), "binary", "binary_sha256".
+    Both kinds: "port" (the approved LAN port) and "verify" (a callable(platform) for fixture and integrity).
+    """
+
+    def __init__(self, specs, *, lan_ip, remote, connect=None):
+        self.specs = specs
+        self.lan_ip = lp.private_lan_address(lan_ip)
+        self.remote = remote
+        self.connect = connect or _can_connect
+
+    # --- start / stop: never down, never -v -------------------------------------------------
+    def stop(self, platform):
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            self.remote(spec["compose"] + ["stop"])
+        else:
+            self.remote(spec["control"] + ["stop", spec["unit"]])
+
+    def start(self, platform):
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            self.remote(spec["compose"] + ["up", "-d"])
+        else:
+            self.remote(spec["control"] + ["start", spec["unit"]])
+
+    # --- read-only verification ---------------------------------------------------------------
+    def verify_slice(self):
+        for name, expected in SLICE_FILES:
+            value = self.remote(["cat", f"{CGROUP_ROOT}/{SLICE}/{name}"]).strip()
+            _require(value == expected, f"{name} is '{value}', expected '{expected}'")
+
+    def verify_identity(self, platform):
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            ids = self._container_ids(spec)
+            _require(len(ids) == spec["service_count"], f"{len(ids)} containers, expected {spec['service_count']}")
+            images = self.remote(["docker", "inspect", "-f", "{{.Image}}", *ids]).split()
+            unexpected = sorted(set(images) - set(spec["image_ids"]))
+            _require(not unexpected, f"containers run unexpected image ids: {len(unexpected)}")
+        else:
+            digest = self.remote(["sha256sum", spec["binary"]]).split()[0]
+            _require(digest == spec["binary_sha256"], "native binary digest does not match the pinned identity")
+
+    def verify_placement(self, platform):
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            for container in self._container_ids(spec):
+                parent = self.remote(["docker", "inspect", "-f", "{{.HostConfig.CgroupParent}}", container]).strip()
+                _require(parent == SLICE, "a container is outside the shared slice")
+        else:
+            pid = self.remote(["systemctl", "show", spec["unit"], "--property=MainPID", "--value"]).strip()
+            _require(pid.isdigit() and int(pid) > 1, "native unit has no running process")
+            cgroup = self.remote(["cat", f"/proc/{pid}/cgroup"])
+            _require(f"{SLICE}/{spec['unit']}" in cgroup, "native process is outside the shared slice")
+
+    def contained(self, platform):
+        """Per-platform containment from the Generator: this endpoint answers; others and databases do not."""
+        spec = self.specs[platform]
+        platform_problems = []
+        shared = []
+        if not self.connect(self.lan_ip, spec["port"]):
+            platform_problems.append(f"approved port {spec['port']} not reachable")
+        for other, other_spec in self.specs.items():
+            if other != platform and self.connect(self.lan_ip, other_spec["port"]):
+                shared.append(f"{other} answers on {other_spec['port']} while {platform} is active")
+        for port in FORBIDDEN_PORTS:
+            if self.connect(self.lan_ip, port):
+                shared.append(f"forbidden port {port} reachable")
+        return {"platform": platform_problems, "shared": shared}
+
+    def verify_fixture(self, platform):
+        self._verifier(platform)(platform)
+
+    def verify_integrity(self, platform):
+        self._verifier(platform)(platform)
+
+    def _verifier(self, platform):
+        verify = self.specs[platform].get("verify")
+        _require(callable(verify), f"no fixture verifier wired for {platform}")
+        return verify
+
+    def _container_ids(self, spec):
+        ids = self.remote(["docker", "ps", "-q", "--no-trunc", "--filter",
+                           f"label=com.docker.compose.project={spec['project']}"]).split()
+        _require(ids, "no containers for this platform project")
+        return ids
+
+
+def preflight(specs, *, expected_platforms=None):
+    """Refuse before touching the SUT unless every platform is fully specified and verifiable."""
+    expected = tuple(expected_platforms or camp.PLATFORM_ORDER)
+    _require(set(specs) == set(expected), "specs must describe every platform exactly once")
+    for platform in expected:
+        spec = specs[platform]
+        _require(spec.get("kind") in KINDS, f"{platform}: kind must be compose or unit")
+        _require(type(spec.get("port")) is int and 1024 <= spec["port"] <= 65535, f"{platform}: unprivileged port required")
+        _require(callable(spec.get("verify")), f"{platform}: fixture verifier not wired; refusing to start")
+        if spec["kind"] == "compose":
+            _require(spec.get("project") and spec.get("image_ids") and spec.get("service_count"),
+                     f"{platform}: compose identity incomplete")
+        else:
+            _require(spec.get("unit") and spec.get("binary") and spec.get("binary_sha256"),
+                     f"{platform}: native identity incomplete")
+            _require(spec.get("control") and spec["control"][-1] == "systemctl",
+                     f"{platform}: control prefix must end in systemctl")
+    return True

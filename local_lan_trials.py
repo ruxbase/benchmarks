@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 """LOCAL_BARE_METAL_LAN trials: one campaign row per trial, over the owner-approved LAN origin.
 
-Auth and realtime rows are NOT_RUN_HARNESS_PENDING and never run. Every other planned row
-runs one warm-up and one measured trial against the SUT LAN address. Nothing is published
-or run unless the caller confirms the owner's firewall apply, and the Generator confirms
-containment (approved ports answer, database ports do not) first.
+Auth and realtime rows are NOT_RUN_HARNESS_PENDING and never run. Every other planned row runs
+one warm-up and one measured trial against the SUT LAN address. Platforms run one at a time
+(local_lan_sequence): each is started alone, proven contained, measured, and stopped. Nothing is
+published or run unless the caller confirms the owner's firewall apply, and preflight refuses
+before any SUT command when a fixture verifier or runtime identity is missing.
 """
 
 import argparse
 import json
 import os
-import socket
 import time
 from pathlib import Path
 
 import dataset
 import local_lan_campaign as camp
+import local_lan_lifecycle as lc
 import local_lan_rehearsal as lr
 import local_lan_runner as rn
+import local_lan_sequence as seq
 import read_bench as rb
 from local_lan_profile import private_lan_address
 
 HARNESS_MODES = frozenset({"auth", "realtime"})
 ORIGIN_KIND = "LAN"
 ACTIVE_MODE_WRITE_PERCENT = 20
-CONNECT_TIMEOUT_SECONDS = 2
-FORBIDDEN_PORTS = (5432, 6379, 8123, 9000, 9009)
 REQUIRED_CONFIG_KEYS = ("lan_ip", "approved_ports", "control_path", "ssh_target", "dataset", "out_root", "platforms")
 MIN_UNPRIVILEGED_PORT = 1024
 MAX_PORT = 65535
@@ -51,22 +51,6 @@ def build_lan_workload(platform, lan_ip, port, manifest, mode, rate, seconds, *,
     workload["origin_kind"] = ORIGIN_KIND
     workload["local_lan_profile"] = True
     return workload
-
-
-def _can_connect(host, port):
-    try:
-        with socket.create_connection((host, port), timeout=CONNECT_TIMEOUT_SECONDS):
-            return True
-    except OSError:
-        return False
-
-
-def containment_problems(lan_ip, approved_ports, *, connect=None):
-    """Generator-side check before any publish-dependent run. Returns a list; empty means contained."""
-    connect = connect or _can_connect
-    problems = [f"approved port {port} not reachable" for port in approved_ports if not connect(lan_ip, port)]
-    problems += [f"forbidden port {port} reachable" for port in FORBIDDEN_PORTS if connect(lan_ip, port)]
-    return problems
 
 
 def _platform_args(platform, settings):
@@ -117,13 +101,22 @@ def make_trial_runner(config, *, stamp, run_trial=None):
     return runner
 
 
-def run_campaign(config, *, stamp, confirm_lan_publish, containment=None, runner=None):
-    """Run the planned matrix over the LAN origin. Refuses without owner confirmation and containment."""
+def run_campaign(config, *, stamp, confirm_lan_publish, lifecycle, runner=None):
+    """Run the matrix one platform at a time. Refuses without owner confirmation before any SUT command."""
     _require(confirm_lan_publish is True, "LAN publish requires explicit owner confirmation")
-    problems = (containment or containment_problems)(config["lan_ip"], config["approved_ports"])
-    _require(not problems, "containment failed: " + "; ".join(problems))
-    rows = camp.execute(runner or make_trial_runner(config, stamp=stamp))
-    return rows, camp.exit_code_for(rows)
+    rows, outcomes = seq.run_sequence(lifecycle, runner or make_trial_runner(config, stamp=stamp))
+    return rows, outcomes, seq.campaign_exit_code(outcomes, rows)
+
+
+# Fixture verifiers are attached in code, never read from JSON. Empty means preflight refuses to start.
+FIXTURE_VERIFIERS = {}
+
+
+def lifecycle_specs(config):
+    """Per-platform lifecycle specs from the private config, with the code-side fixture verifiers attached."""
+    _require(isinstance(config.get("lifecycle"), dict), "config missing lifecycle specs")
+    return {platform: dict(config["lifecycle"][platform], verify=FIXTURE_VERIFIERS.get(platform))
+            for platform in camp.PLATFORM_ORDER}
 
 
 def load_config(path):
@@ -161,10 +154,15 @@ def main(argv=None):
                         help="the owner has applied the firewall and authorized the LAN publish")
     args = parser.parse_args(argv)
     config = load_config(args.config)
+    specs = lifecycle_specs(config)
+    lc.preflight(specs)  # refuses before any SUT command when a fixture verifier or identity is missing
+    adapter = lc.LanLifecycle(specs, lan_ip=config["lan_ip"],
+                              remote=lr.remote_argv_runner(config["control_path"], config["ssh_target"]))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    rows, code = run_campaign(config, stamp=stamp, confirm_lan_publish=args.confirm_lan_publish)
-    _write_private(Path(config["out_root"]) / f"campaign-{stamp}.json", rows)
-    print(json.dumps({"exit_code": code, "statuses": _summary(rows)}, sort_keys=True))
+    rows, outcomes, code = run_campaign(config, stamp=stamp, confirm_lan_publish=args.confirm_lan_publish,
+                                        lifecycle=adapter)
+    _write_private(Path(config["out_root"]) / f"campaign-{stamp}.json", {"rows": rows, "outcomes": outcomes})
+    print(json.dumps({"exit_code": code, "statuses": _summary(rows), "outcomes": outcomes}, sort_keys=True))
     return code
 
 

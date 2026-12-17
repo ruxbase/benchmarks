@@ -1,0 +1,207 @@
+"""TDD for the sequential LOCAL_BARE_METAL_LAN platform lifecycle.
+
+One platform is active at a time. Shared failures (infrastructure-wide) stop the campaign;
+platform failures are recorded for that platform and the next platform still runs.
+"""
+
+import unittest
+
+import local_lan_campaign as camp
+import local_lan_sequence as seq
+
+
+class FakeLifecycle:
+    """Records every lifecycle call. `fail` maps (call, platform-or-None) to an exception."""
+
+    def __init__(self, fail=None, problems=None):
+        self.calls = []
+        self.fail = fail or {}
+        self.problems = problems or {}
+
+    def _call(self, name, platform=None):
+        self.calls.append((name, platform))
+        exc = self.fail.get((name, platform)) or self.fail.get((name, None))
+        if exc is not None:
+            raise exc
+
+    def stop(self, platform):
+        self._call("stop", platform)
+
+    def start(self, platform):
+        self._call("start", platform)
+
+    def verify_identity(self, platform):
+        self._call("identity", platform)
+
+    def verify_slice(self):
+        self._call("slice")
+
+    def verify_placement(self, platform):
+        self._call("placement", platform)
+
+    def verify_fixture(self, platform):
+        self._call("fixture", platform)
+
+    def contained(self, platform):
+        self._call("contained", platform)
+        return self.problems.get(platform, {"platform": [], "shared": []})
+
+    def verify_integrity(self, platform):
+        self._call("integrity", platform)
+
+    def started(self):
+        return [platform for name, platform in self.calls if name == "start"]
+
+
+class FakeRunner:
+    def __init__(self, statuses=None):
+        self.calls = []
+        self.statuses = statuses or {}
+
+    def __call__(self, row):
+        self.calls.append((row["platform"], row["mode"]))
+        if row["mode"] in ("auth", "realtime"):
+            return camp.HARNESS_PENDING
+        return self.statuses.get((row["platform"], row["mode"]), camp.DIAGNOSTIC_STATUS)
+
+
+def run(lifecycle=None, runner=None):
+    lifecycle = lifecycle or FakeLifecycle()
+    runner = runner or FakeRunner()
+    rows, outcomes = seq.run_sequence(lifecycle, runner)
+    return rows, outcomes, lifecycle, runner
+
+
+def statuses_for(rows, platform):
+    return {row["mode"]: row["status"] for row in rows if row["platform"] == platform}
+
+
+class SequenceOrderTests(unittest.TestCase):
+    def test_platforms_start_one_at_a_time_in_the_declared_order(self):
+        _, _, lifecycle, _ = run()
+        self.assertEqual(lifecycle.started(), list(camp.PLATFORM_ORDER))
+
+    def test_every_other_platform_is_stopped_before_each_start(self):
+        _, _, lifecycle, _ = run()
+        calls = lifecycle.calls
+        for platform in camp.PLATFORM_ORDER:
+            start_index = calls.index(("start", platform))
+            before = calls[:start_index][-len(camp.PLATFORM_ORDER):]
+            for other in camp.PLATFORM_ORDER:
+                if other != platform:
+                    self.assertIn(("stop", other), before, f"{other} not stopped before {platform}")
+
+    def test_active_platform_is_stopped_after_its_run(self):
+        _, _, lifecycle, _ = run()
+        for platform in camp.PLATFORM_ORDER:
+            start = lifecycle.calls.index(("start", platform))
+            self.assertIn(("stop", platform), lifecycle.calls[start:])
+
+
+class SequenceRowTests(unittest.TestCase):
+    def test_eleven_eligible_slots_are_measured_and_harness_rows_are_pending(self):
+        rows, _, _, runner = run()
+        measured = [call for call in runner.calls if call[1] not in ("auth", "realtime")]
+        self.assertEqual(len(measured), 11)
+        harness = {row["status"] for row in rows if row["mode"] in ("auth", "realtime")}
+        self.assertEqual(harness - camp.EXCLUDED_STATUSES, {camp.HARNESS_PENDING})
+
+    def test_rows_come_back_once_per_matrix_cell_in_matrix_order(self):
+        rows, _, _, _ = run()
+        self.assertEqual([(r["platform"], r["mode"]) for r in rows],
+                         [(c["platform"], c["mode"]) for c in camp.MATRIX])
+
+    def test_appwrite_mixed_stays_not_equivalent(self):
+        rows, _, _, runner = run()
+        self.assertEqual(statuses_for(rows, "appwrite")["mixed"], "NOT_EQUIVALENT")
+        self.assertNotIn(("appwrite", "mixed"), runner.calls)
+
+
+class PlatformFailureTests(unittest.TestCase):
+    def test_start_failure_records_that_platform_and_the_next_one_still_runs(self):
+        lifecycle = FakeLifecycle(fail={("start", "supabase"): RuntimeError("compose up failed")})
+        rows, outcomes, _, runner = run(lifecycle)
+        self.assertEqual(outcomes["supabase"]["state"], "PLATFORM_FAILED")
+        self.assertEqual(outcomes["supabase"]["phase"], "start")
+        planned = {mode: status for mode, status in statuses_for(rows, "supabase").items() if mode in ("read", "query", "mixed")}
+        self.assertEqual(set(planned.values()), {seq.NOT_RUN_PLATFORM})
+        self.assertFalse(any(platform == "supabase" for platform, _ in runner.calls))
+        self.assertEqual(outcomes["appwrite"]["state"], "COMPLETED")
+        self.assertIn(("appwrite", "read"), runner.calls)
+
+    def test_identity_failure_runs_no_trials_for_that_platform(self):
+        lifecycle = FakeLifecycle(fail={("identity", "appwrite"): ValueError("image id changed")})
+        _, outcomes, _, runner = run(lifecycle)
+        self.assertEqual(outcomes["appwrite"]["phase"], "identity")
+        self.assertFalse(any(platform == "appwrite" for platform, _ in runner.calls))
+
+    def test_placement_failure_is_confined_to_its_platform(self):
+        lifecycle = FakeLifecycle(fail={("placement", "trailbase"): ValueError("container outside slice")})
+        _, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["trailbase"]["state"], "PLATFORM_FAILED")
+        self.assertEqual(outcomes["ruxbase"]["state"], "COMPLETED")
+
+    def test_platform_containment_problem_is_a_platform_failure(self):
+        lifecycle = FakeLifecycle(problems={"ruxbase": {"platform": ["approved port 18090 not reachable"], "shared": []}})
+        _, outcomes, _, runner = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], "PLATFORM_FAILED")
+        self.assertFalse(any(platform == "ruxbase" for platform, _ in runner.calls))
+
+    def test_active_platform_is_still_stopped_after_a_failed_start(self):
+        lifecycle = FakeLifecycle(fail={("start", "supabase"): RuntimeError("boom")})
+        run(lifecycle)
+        self.assertIn(("stop", "supabase"), lifecycle.calls)
+
+
+class SharedFailureTests(unittest.TestCase):
+    def test_slice_failure_stops_the_campaign_before_any_platform_starts(self):
+        lifecycle = FakeLifecycle(fail={("slice", None): RuntimeError("cpu.max is MISSING")})
+        rows, outcomes, lifecycle, runner = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], "SHARED_FAILURE")
+        self.assertEqual(lifecycle.started(), [])
+        self.assertEqual(runner.calls, [])
+        for platform in camp.PLATFORM_ORDER[1:]:
+            self.assertEqual(outcomes[platform]["state"], "NOT_RUN")
+        for platform in camp.PLATFORM_ORDER[1:]:
+            planned = {s for s in statuses_for(rows, platform).values()
+                       if s not in camp.EXCLUDED_STATUSES and s != camp.HARNESS_PENDING}
+            self.assertEqual(planned, {seq.NOT_RUN_STOPPED})
+
+    def test_forbidden_port_reachable_is_infrastructure_wide(self):
+        problems = {"ruxbase": {"platform": [], "shared": ["forbidden port 5432 reachable"]}}
+        _, outcomes, lifecycle, _ = run(FakeLifecycle(problems=problems))
+        self.assertEqual(outcomes["ruxbase"]["state"], "SHARED_FAILURE")
+        self.assertEqual(lifecycle.started(), ["ruxbase"])
+
+    def test_failure_to_stop_another_platform_stops_the_campaign_before_any_start(self):
+        lifecycle = FakeLifecycle(fail={("stop", "supabase"): RuntimeError("still listening")})
+        _, outcomes, lifecycle, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], "SHARED_FAILURE")
+        self.assertEqual(lifecycle.started(), [])
+        self.assertEqual(outcomes["appwrite"]["state"], "NOT_RUN")
+
+    def test_trial_evidence_survives_a_failed_stop_of_its_own_platform(self):
+        lifecycle = FakeLifecycle(fail={("stop", "ruxbase"): RuntimeError("cannot stop")})
+        rows, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], "SHARED_FAILURE")
+        self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
+
+
+class IntegrityTests(unittest.TestCase):
+    def test_integrity_failure_keeps_the_trial_rows_and_the_campaign_continues(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): ValueError("digest changed")})
+        rows, outcomes, _, _ = run(lifecycle)
+        self.assertEqual(outcomes["ruxbase"]["state"], "INTEGRITY_FAILED")
+        self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
+        self.assertEqual(outcomes["supabase"]["state"], "COMPLETED")
+
+
+class ExitCodeTests(unittest.TestCase):
+    def test_pending_harness_rows_keep_the_campaign_from_reporting_success(self):
+        rows, outcomes, _, _ = run()
+        self.assertNotEqual(seq.campaign_exit_code(outcomes, rows), 0)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

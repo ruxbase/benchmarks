@@ -1,4 +1,4 @@
-"""LOCAL_BARE_METAL_LAN trial runner: origin rules, containment gate, publish gate and trial count."""
+"""LOCAL_BARE_METAL_LAN trial runner: origin rules, publish gate, preflight and trial count."""
 
 import json
 import tempfile
@@ -67,31 +67,53 @@ class EligibleCountTests(unittest.TestCase):
         self.assertEqual(sum(row["mode"] == "read" for row in eligible), 4)
 
 
-class ContainmentTests(unittest.TestCase):
-    def test_closed_approved_port_and_open_database_port_are_reported(self):
-        open_ports = {(LAN_IP, 18090), (LAN_IP, 5432)}
-        problems = lt.containment_problems(LAN_IP, APPROVED, connect=lambda h, p: (h, p) in open_ports)
-        self.assertIn("approved port 18080 not reachable", problems)
-        self.assertIn("forbidden port 5432 reachable", problems)
-        self.assertNotIn("approved port 18090 not reachable", problems)
+class SliceDownLifecycle:
+    """Stands in for an adapter whose shared slice is not verified."""
 
-    def test_all_approved_ports_open_and_no_database_port_is_clean(self):
-        open_ports = {(LAN_IP, p) for p in APPROVED}
-        self.assertEqual(lt.containment_problems(LAN_IP, APPROVED, connect=lambda h, p: (h, p) in open_ports), [])
+    def stop(self, platform):
+        pass
+
+    def verify_slice(self):
+        raise ValueError("cpu.max is 'MISSING'")
 
 
 class PublishGateTests(unittest.TestCase):
     def test_campaign_refuses_without_explicit_publish_confirmation(self):
         with self.assertRaises(ValueError):
-            lt.run_campaign({}, stamp="t", confirm_lan_publish=False)
+            lt.run_campaign({}, stamp="t", confirm_lan_publish=False, lifecycle=SliceDownLifecycle())
 
-    def test_campaign_refuses_when_containment_fails(self):
-        config = {"lan_ip": LAN_IP, "approved_ports": APPROVED}
-        with self.assertRaises(ValueError) as caught:
-            lt.run_campaign(config, stamp="t", confirm_lan_publish=True,
-                            containment=lambda ip, ports: ["approved port 18090 not reachable"],
-                            runner=lambda row: self.fail("no trial may run after a containment failure"))
-        self.assertIn("containment failed", str(caught.exception))
+    def test_campaign_runs_no_trial_when_the_shared_slice_is_not_verified(self):
+        rows, outcomes, code = lt.run_campaign(
+            {}, stamp="t", confirm_lan_publish=True, lifecycle=SliceDownLifecycle(),
+            runner=lambda row: self.fail("no trial may run without a verified shared slice"))
+        self.assertEqual(outcomes["ruxbase"]["state"], "SHARED_FAILURE")
+        self.assertNotEqual(code, 0)
+
+
+class PreflightBeforeSutTests(unittest.TestCase):
+    def test_main_refuses_before_any_sut_command_when_fixture_verifiers_are_not_wired(self):
+        import json as _json
+        import tempfile
+        from pathlib import Path as _Path
+        from unittest import mock
+        tmp = _Path(tempfile.mkdtemp(prefix="lbm-trials-"))
+        config = {"lan_ip": "10.99.0.61", "approved_ports": [18090, 18080, 4000],
+                  "control_path": str(tmp / "cm"), "ssh_target": "sut", "dataset": str(tmp),
+                  "out_root": str(tmp), "platforms": {p: {"users_file": str(tmp / "u.json")} for p in camp_order()},
+                  "lifecycle": {p: {"kind": "compose", "port": 18080, "project": p, "compose": ["docker"],
+                                    "image_ids": ["sha256:" + "a" * 64], "service_count": 1}
+                                for p in camp_order()}}
+        path = tmp / "campaign.json"
+        path.write_text(_json.dumps(config), encoding="utf-8")
+        with mock.patch.object(lt.lr, "remote_argv_runner", side_effect=AssertionError("SUT touched")), \
+                self.assertRaises(ValueError) as caught:
+            lt.main(["--config", str(path), "--confirm-lan-publish"])
+        self.assertIn("fixture verifier not wired", str(caught.exception))
+
+
+def camp_order():
+    import local_lan_campaign as camp
+    return camp.PLATFORM_ORDER
 
 
 class ConfigTests(unittest.TestCase):
