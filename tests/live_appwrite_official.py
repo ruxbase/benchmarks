@@ -158,10 +158,10 @@ def pin_gateway_image(model):
     return overlay,expected,{"traefik":{"upstream":upstream,"pinned":pinned}}
 
 
-def bootstrap():
+def bootstrap(port=PORT,project_id=PROJECT):
     # Pinned upstream ProjectCustom.php uses a console account/session, team,
     # project, scoped project API key and localhost platform.
-    client=app.Client(PORT,"console",90)
+    client=app.Client(port,"console",90)
     email="benchmark-admin@example.invalid"
     password=secrets.token_urlsafe(30)
     admin=app.ok(client,"POST","/v1/account",(201,),{"userId":"rbbench-admin","email":email,"password":password,"name":"Benchmark Admin"})
@@ -172,14 +172,14 @@ def bootstrap():
     try:
         team=app.ok(client,"POST","/v1/teams",(200,201),{"teamId":"rbbench-team","name":"Benchmark Team"},cookie=cookie)
         check(team.get("$id")=="rbbench-team","console team mismatch")
-        project=app.ok(client,"POST","/v1/projects",(201,),{"projectId":PROJECT,"name":"Benchmark","teamId":team["$id"]},cookie=cookie)
-        check(project.get("$id")==PROJECT,"console project mismatch")
+        project=app.ok(client,"POST","/v1/projects",(201,),{"projectId":project_id,"name":"Benchmark","teamId":team["$id"]},cookie=cookie)
+        check(project.get("$id")==project_id,"console project mismatch")
         # Legacy project-scoped route used by the pinned upstream E2E fixture.
-        key=app.ok(client,"POST","/v1/projects/"+PROJECT+"/keys",(201,),
+        key=app.ok(client,"POST","/v1/projects/"+project_id+"/keys",(201,),
                    {"keyId":"rbbench-setup","name":"Disposable setup","scopes":SCOPES+["platforms.write"]},cookie=cookie)
         secret=key.get("secret")
         check(isinstance(secret,str) and bool(secret),"setup key missing")
-        scoped=app.Client(PORT,PROJECT,60)
+        scoped=app.Client(port,project_id,60)
         platform=app.ok(scoped,"POST","/v1/project/platforms/web",(201,),
                         {"platformId":"bench-web","name":"Benchmark local","hostname":"localhost"},key=secret)
         check(platform.get("hostname")=="localhost","localhost platform mismatch")

@@ -1,0 +1,7 @@
+# LOCAL_BARE_METAL_LAN: the benchmark run user may start and stop the TrailBase unit, and nothing else.
+# No password, no daemon-reload, no other verbs, no unit editing, no shell. Installed by the owner with
+# visudo validation (see the setup command in the runbook); the owner keeps every other sudo rule.
+# Install as /etc/sudoers.d/rbbench-trailbase-lan: no dot in the name, because sudo skips
+# /etc/sudoers.d files whose names contain a dot.
+Cmnd_Alias RBBENCH_TRAILBASE_LAN = /usr/bin/systemctl start rbbench-trailbase-lan.service, /usr/bin/systemctl stop rbbench-trailbase-lan.service
+az ALL=(root) NOPASSWD: RBBENCH_TRAILBASE_LAN

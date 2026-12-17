@@ -57,8 +57,9 @@ def guard(origin, compose_project, project):
 
 
 class Client:
-    def __init__(self,port,project,seconds):
+    def __init__(self,port,project,seconds,host="127.0.0.1"):
         self.port=port
+        self.host=host
         self.project=project
         self.deadline=time.monotonic()+seconds
 
@@ -73,7 +74,7 @@ class Client:
             if value is not None:
                 check(isinstance(value,str) and value and len(value)<=8192 and not re.search(r"[\r\n]",value),"invalid credential")
                 headers[name]=value
-        conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=min(10,remaining))
+        conn=http.client.HTTPConnection(self.host,self.port,timeout=min(10,remaining))
         try:
             conn.request(method,path,body=json.dumps(body).encode() if body is not None else None,headers=headers)
             response=conn.getresponse()
@@ -240,7 +241,14 @@ def scan_table(client,table,manifest,mapping,key):
     return live_fixture_scan.verify_rows(table,manifest,observed())
 
 
-def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False,timed_fixture=None,*,medium_seed_only=False):
+def write_credentials(path,users,passwords):
+    """Persist each ordinary user's login for later token acquisition: owner-only, created once."""
+    payload={u["id"]:{"email":u["email"],"password":passwords[u["id"]]} for u in users}
+    with fixtures.private_file(path) as fp:
+        json.dump(payload,fp)
+
+
+def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage=False,auth_concurrency=False,pagination=False,timed_fixture=None,*,medium_seed_only=False,admit_medium=None,credentials_path=None):
     stage="verify fresh project"
     sessions=[]
     ordinary_tokens={}
@@ -248,7 +256,11 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
     try:
         if medium_seed_only:
             import fixture_admission
-            live_fixture_scan.guard_medium(os.environ.get("BENCH_SHARED_ENVELOPE")=="true")
+            # The official CI guard stays in force unless a local admission is supplied.
+            if admit_medium is None:
+                live_fixture_scan.guard_medium(os.environ.get("BENCH_SHARED_ENVELOPE")=="true")
+            else:
+                admit_medium()
             fixture_admission.scope(manifest)
             check(not any((write_contract,realtime,storage,auth_concurrency,pagination,timed_fixture)),"medium seed-only cannot run timed features")
             receipt.update(kind="APPWRITE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={},
@@ -271,6 +283,8 @@ def seed(client,manifest,key,receipt,write_contract=False,realtime=False,storage
             check(result.get("$id")==u["id"] and result.get("email")==u["email"],"user identity mismatch")
             mapping[u["id"]]=u["id"]
             passwords[u["id"]]=password
+        if credentials_path is not None:
+            write_credentials(credentials_path,users,passwords)
         stage="create database and schema"
         check(ok(client,"POST","/v1/tablesdb",(201,),{"databaseId":"bench","name":"bench"},key=key).get("$id")=="bench","database identity mismatch")
         for table in dataset.TABLES:

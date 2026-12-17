@@ -1,0 +1,501 @@
+{
+  "schema": 1,
+  "profile": "LOCAL_BARE_METAL_LAN",
+  "verified_on": "2026-12-17",
+  "method": "Registry HEAD for manifest digest and GET of the image index for platform list; no image pulled; anonymous tokens",
+  "status": "DIGEST_RESOLVED_NOT_PULLED",
+  "ranked_ready": false,
+  "platforms": {
+    "ruxbase": {
+      "source_commit": "45184bc3ee5eb05ea30e58bac8374c1bd958febf",
+      "images": [
+        {
+          "ref": "golang:1.27.4-trixie",
+          "index_digest": "sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee",
+          "pinned_in": "Dockerfile (app build stage); the tag now resolves to a different index",
+          "tag_current_index_digest": "sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28",
+          "pinned_ref": "golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee",
+          "role": "app build stage",
+          "linux_amd64": "not_verified_here_pinned_digest_is_not_the_current_index"
+        },
+        {
+          "ref": "debian:trixie-slim",
+          "index_digest": "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+          "pinned_ref": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+          "pinned_in": "Dockerfile (app runtime stage)",
+          "role": "app runtime stage",
+          "linux_amd64": true
+        },
+        {
+          "ref": "debian:trixie-slim",
+          "index_digest": "sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2",
+          "pinned_ref": "debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2",
+          "pinned_in": "bench/docker-compose.yml BENCH_BASE_IMAGE default",
+          "role": "bench stack base image (differs from Dockerfile pin)",
+          "linux_amd64": "not_verified_here"
+        },
+        {
+          "ref": "pgvector/pgvector:0.8.7-pg18-trixie",
+          "index_digest": "sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+          "pinned_ref": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+          "pinned_in": "bench/docker-compose.yml BENCH_POSTGRES_IMAGE default",
+          "role": "PostgreSQL 18 (database)",
+          "linux_amd64": true
+        }
+      ]
+    },
+    "supabase": {
+      "source_commit": "d65dacdb74d173f73839c98c09d74ddcc88a6502",
+      "images": [
+        {
+          "ref": "supabase/studio:2026.11.30-sha-2135b29",
+          "index_digest": "sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925",
+          "pinned_ref": "supabase/studio:2026.11.30-sha-2135b29@sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "studio",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "envoyproxy/envoy:v1.39.6",
+          "index_digest": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed",
+          "pinned_ref": "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+          ],
+          "role": "gateway",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/gotrue:v2.199.0",
+          "index_digest": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+          "pinned_ref": "supabase/gotrue:v2.199.0@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "auth",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "postgrest/postgrest:v14.18",
+          "index_digest": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+          "pinned_ref": "postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown"
+          ],
+          "role": "rest",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/realtime:v2.177.1",
+          "index_digest": "sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d",
+          "pinned_ref": "supabase/realtime:v2.177.1@sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "realtime",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/storage-api:v1.98.7",
+          "index_digest": "sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f",
+          "pinned_ref": "supabase/storage-api:v1.98.7@sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "storage",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "ghcr.io/imgproxy/imgproxy:v4.0.25",
+          "index_digest": "sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb",
+          "pinned_ref": "ghcr.io/imgproxy/imgproxy:v4.0.25@sha256:cad8bfc8031d75efaeab622454f62a3e10dd1fe3a21056d40ab67aed812388cb",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+          ],
+          "role": "imgproxy",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/postgres-meta:v0.100.1",
+          "index_digest": "sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025",
+          "pinned_ref": "supabase/postgres-meta:v0.100.1@sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "meta",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/edge-runtime:v1.79.2",
+          "index_digest": "sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb",
+          "pinned_ref": "supabase/edge-runtime:v1.79.2@sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "functions",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/postgres:17.6.1.136",
+          "index_digest": "sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00",
+          "pinned_ref": "supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "database (PostgreSQL 17)",
+          "source": "docker/docker-compose.yml"
+        },
+        {
+          "ref": "supabase/supavisor:2.10.2",
+          "index_digest": "sha256:f3b520dbbb6cac7963d82a59c853346e69d0fe1d1900128cfe104a1a0b0832cf",
+          "pinned_ref": "supabase/supavisor:2.10.2@sha256:f3b520dbbb6cac7963d82a59c853346e69d0fe1d1900128cfe104a1a0b0832cf",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "pooler",
+          "source": "docker/docker-compose.yml"
+        }
+      ]
+    },
+    "appwrite": {
+      "source_commit": "24e14b4b584fcd0c765b469f4d6b605fe260b316",
+      "stable_version": "2.8.0",
+      "images": [
+        {
+          "ref": "appwrite/appwrite:2.8.0",
+          "index_digest": "sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "pinned_ref": "appwrite/appwrite:2.8.0@sha256:3760294af5cf132f5a69f6e70fcfacfa99d1dadba266ecf3738cace6fa6cfc78",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/appwrite:2.8.0-worker-executions",
+          "index_digest": "sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d",
+          "pinned_ref": "appwrite/appwrite:2.8.0-worker-executions@sha256:0d279249e983bd8d16c75fdd58e0bea85039dc830c62fe09818c13803421491d",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/appwrite:2.8.0-worker-mails",
+          "index_digest": "sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a",
+          "pinned_ref": "appwrite/appwrite:2.8.0-worker-mails@sha256:fa658522cf033a1371627f40132831b5ff58e844aa71f1d503ef571b0e90f82a",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "traefik:3.8",
+          "index_digest": "sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968",
+          "pinned_ref": "traefik:3.8@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm/v6",
+            "linux/arm64/v8",
+            "linux/ppc64le",
+            "linux/riscv64",
+            "linux/s390x",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/browser:0.3.10",
+          "index_digest": "sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a",
+          "pinned_ref": "appwrite/browser:0.3.10@sha256:b8f46c59a23683c8afac4da4d1859fce632c8909e59ebb2e749d179bd1913b3a",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/embedding:0.4.0",
+          "index_digest": "sha256:12d85860874f856655799fe84697eba0ebd2c308f2bf1f6e0f8dca546cb26569",
+          "pinned_ref": "appwrite/embedding:0.4.0@sha256:12d85860874f856655799fe84697eba0ebd2c308f2bf1f6e0f8dca546cb26569",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/geo:0.3.2",
+          "index_digest": "sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb",
+          "pinned_ref": "appwrite/geo:0.3.2@sha256:a6323c5e56e19685fb4550f7f5272b021f56d383fe55075a93f8d6242a02dbcb",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/postgres:0.1.0",
+          "index_digest": "sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9",
+          "pinned_ref": "appwrite/postgres:0.1.0@sha256:77156232a16d80f5830d914edb44f52a0853058939f2365cc3301d08db9d05e9",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "clickhouse/clickhouse-server:26.4.3-alpine",
+          "index_digest": "sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b",
+          "pinned_ref": "clickhouse/clickhouse-server:26.4.3-alpine@sha256:128168041226ef603588377b42e07ab4afd7d8f87f59ea46558a69655ff5ad4b",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "openruntimes/executor:1.3.10",
+          "index_digest": "sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81",
+          "pinned_ref": "openruntimes/executor:1.3.10@sha256:88e1c1b160a6f949ab6d88178bcb8509ea462cdc0ee2b6af46fef2228adeae81",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "ghcr.io/open-runtimes/orchestrator/orchestrator:5.0.0",
+          "index_digest": "sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527",
+          "pinned_ref": "ghcr.io/open-runtimes/orchestrator/orchestrator:5.0.0@sha256:53cd007f3322d9b17f4f736af10894859e086abe0ceb57b1e09587d8fe667527",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64/v8"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "mariadb:10.11",
+          "index_digest": "sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71",
+          "pinned_ref": "mariadb:10.11@sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64/v8",
+            "linux/ppc64le",
+            "linux/s390x",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "mongo:8.3.17",
+          "index_digest": "sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa",
+          "pinned_ref": "mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64/v8",
+            "unknown/unknown",
+            "unknown/unknown",
+            "windows/amd64",
+            "windows/amd64"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "redis:7.4.7-alpine",
+          "index_digest": "sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf",
+          "pinned_ref": "redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/386",
+            "linux/amd64",
+            "linux/arm/v6",
+            "linux/arm/v7",
+            "linux/arm64/v8",
+            "linux/ppc64le",
+            "linux/riscv64",
+            "linux/s390x",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "ghcr.io/appwrite/exiftool:0.1.1",
+          "index_digest": "sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9",
+          "pinned_ref": "ghcr.io/appwrite/exiftool:0.1.1@sha256:1088a67df8639de033e7deeb66a24eb40bf4bfea1de041c5cd319da61c4f2fc9",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "ghcr.io/appwrite/autogravity:0.0.11",
+          "index_digest": "sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104",
+          "pinned_ref": "ghcr.io/appwrite/autogravity:0.0.11@sha256:ba67720a2ba285d1ba42369bf8426068a0429d1647c3131c07261bf3759d2104",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "ghcr.io/appwrite/hansi:0.6.12",
+          "index_digest": "sha256:63c4cd16f4fd96d13d8ee4ef38d1732713b4619b977f2caca9a6a63288115fb8",
+          "pinned_ref": "ghcr.io/appwrite/hansi:0.6.12@sha256:63c4cd16f4fd96d13d8ee4ef38d1732713b4619b977f2caca9a6a63288115fb8",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        },
+        {
+          "ref": "appwrite/new:1.2.401-self-hosted",
+          "index_digest": "sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6",
+          "pinned_ref": "appwrite/new:1.2.401-self-hosted@sha256:15f7232aa71f979f6a0f6a4d4ef139d98a844b07f1f9aebf3b71e14331ddc9c6",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+          ],
+          "role": "candidate from repository compose; installer output must be verified",
+          "source": "docker-compose.yml"
+        }
+      ]
+    },
+    "trailbase": {
+      "source_commit": "5dcb802305af8a62e930613d14489ce4f83a463d",
+      "images": [
+        {
+          "ref": "trailbase/trailbase:0.37.5",
+          "index_digest": "sha256:7dce88b1527e3ddb6ab74c06cde24eb4d186f459f66ee50b8b7e39404e208058",
+          "pinned_ref": "trailbase/trailbase:0.37.5@sha256:7dce88b1527e3ddb6ab74c06cde24eb4d186f459f66ee50b8b7e39404e208058",
+          "linux_amd64": true,
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64",
+            "unknown/unknown",
+            "unknown/unknown"
+          ],
+          "role": "release-specific runtime (repository compose uses :latest and is not admissible); tag v0.37.5 does not exist",
+          "source": "docker-compose.yml"
+        }
+      ]
+    }
+  }
+}
