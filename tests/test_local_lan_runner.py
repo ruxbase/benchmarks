@@ -25,6 +25,9 @@ if mode == "fail":
     sys.exit(3)
 if mode == "write-summary":
     open(summary, "w").write(os.environ["FAKE_K6_SUMMARY"])
+if mode == "fail-with-summary":
+    open(summary, "w").write(os.environ["FAKE_K6_SUMMARY"])
+    sys.exit(3)
 if mode == "write-garbage":
     open(summary, "w").write("{not json")
 sys.exit(0)
@@ -238,17 +241,59 @@ class MutationEnforcementTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
         self.assertEqual(receipt["failure_stage"], "MUTATION_UNVERIFIED")
 
-    def test_missing_mutation_evidence_is_invalid_and_records_no_verdict(self):
+    def test_missing_mutation_evidence_is_invalid_and_records_unverified_writes(self):
         receipt = self._trial(_summary({}), "missing")
         self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
         self.assertEqual(receipt["failure_stage"], "SUMMARY_VALIDATION")
-        self.assertNotIn("mutation", receipt)
+        self.assertFalse(receipt["mutation"]["verified"])
 
     def test_read_trials_carry_no_mutation_record(self):
         read = rn.build_workload("ruxbase", f"http://{SUT}:18090", MIXED_MANIFEST, "read", 10, 10, **LAN_ARGS)
         receipt = self._trial(_summary({}), "read", workload=read)
         self.assertEqual(receipt["status"], "DIAGNOSTIC_PASS")
         self.assertNotIn("mutation", receipt)
+
+    def test_restore_failure_is_unverified_even_when_every_write_was_restored(self):
+        receipt = self._trial(_summary(dict(MIXED_WRITES, restore_failures=1)), "restore-count")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "MUTATION_UNVERIFIED")
+        self.assertFalse(receipt["mutation"]["verified"])
+
+    def test_valid_writes_short_of_attempts_are_never_a_pass(self):
+        receipt = self._trial(_summary(dict(MIXED_WRITES, valid_writes=19)), "valid-short")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "MUTATION_UNVERIFIED")
+
+    def test_under_attempted_writes_are_never_a_pass_even_when_self_consistent(self):
+        five = {"write_attempts": 5, "valid_writes": 5, "persisted_writes": 5, "restored_writes": 5,
+                "restore_failures": 0}
+        receipt = self._trial(_summary(five), "under-attempted")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_VALIDATION")
+
+    def test_a_summary_that_is_not_a_json_object_is_invalid_and_still_gets_a_receipt(self):
+        for name, raw in (("null-summary", None), ("list-summary", [])):
+            receipt = self._trial(raw, name)
+            self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+            self.assertEqual(receipt["failure_stage"], "SUMMARY_VALIDATION")
+            self.assertTrue((self.root / name / "trial-receipt.json").is_file())
+
+    def _failed_trial(self, mode, summary, name):
+        env = dict(self.env, FAKE_K6_MODE=mode, FAKE_K6_SUMMARY=json.dumps(summary))
+        return rn.execute_trial(workload=self.mixed, out_dir=self.root / name, env=env, samplers={},
+                                seconds=10, min_samples=0, trial_label="t1")
+
+    def test_a_mixed_trial_that_exits_non_zero_still_records_its_write_accounting(self):
+        summary = _summary(dict(MIXED_WRITES, restored_writes=19, restore_failures=1))
+        receipt = self._failed_trial("fail-with-summary", summary, "exit-with-summary")
+        self.assertEqual(receipt["status"], "FAIL")
+        self.assertEqual(receipt["mutation"]["restore_failures"], 1)
+        self.assertFalse(receipt["mutation"]["verified"])
+
+    def test_a_mixed_trial_that_exits_non_zero_without_a_summary_records_unverified_writes(self):
+        receipt = self._failed_trial("fail", None, "exit-no-summary")
+        self.assertEqual(receipt["status"], "FAIL")
+        self.assertFalse(receipt["mutation"]["verified"])
 
 
 class NativeProcessAggregateTests(unittest.TestCase):

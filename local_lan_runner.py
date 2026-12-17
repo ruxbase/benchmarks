@@ -195,6 +195,8 @@ def _read_summary(out, workload, seconds):
         raw = json.loads(summary.read_text())
     except ValueError:
         return None, "SUMMARY_PARSE", None
+    if not isinstance(raw, dict):
+        return None, "SUMMARY_VALIDATION", "summary is not a JSON object"
     try:
         result = _validated_result(raw, workload, seconds)
     except (ValueError, KeyError, TypeError) as exc:
@@ -205,19 +207,36 @@ def _read_summary(out, workload, seconds):
     return evidence, None, None
 
 
-def _record_verdict(receipt, out, workload, seconds, *, exit_code, coverage_ok):
-    """Classify the read summary and record its counts, write accounting and any failure on the receipt."""
-    evidence, stage, reason = _read_summary(out, workload, seconds)
+def _record_verdict(receipt, evidence, stage, reason, *, exit_code, coverage_ok):
+    """Classify a successfully run trial from its summary evidence and record counts and any failure."""
     counts = evidence["counts"] if evidence else None
     status = classify(exit_code=exit_code, counts=counts or {"invalid": 1, "dropped": 1},
                       coverage_ok=coverage_ok, stage=stage)
     receipt.update(status=status, counts=counts)
-    if evidence and evidence["mutation"] is not None:
-        receipt["mutation"] = evidence["mutation"]
     if stage is not None:
         receipt["failure_stage"] = stage
     if reason is not None:
         receipt["failure_reason"] = reason
+
+
+def _attach_mutation(receipt, workload, evidence):
+    """A mixed trial always records its write accounting; without a readable summary it is recorded unverified."""
+    if workload["mode"] != "mixed":
+        return
+    receipt["mutation"] = evidence["mutation"] if evidence and evidence["mutation"] else {"verified": False}
+
+
+def _judge(receipt, out, workload, seconds, *, exit_code, coverage_ok, stage):
+    """Settle the trial's status from its summary and attach its write record, whatever the run outcome."""
+    evidence, read_stage, reason = _read_summary(out, workload, seconds)
+    _attach_mutation(receipt, workload, evidence)
+    receipt["exit_code"] = exit_code
+    if stage is not None:
+        receipt.update(status="INVALID_EVIDENCE", failure_stage=stage)
+    elif exit_code != 0:
+        receipt["status"] = "FAIL"
+    else:
+        _record_verdict(receipt, evidence, read_stage, reason, exit_code=exit_code, coverage_ok=coverage_ok)
 
 
 def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, trial_label, admission=None,
@@ -256,14 +275,7 @@ def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, tri
     stage = stage or _evidence_stage(resources, aggregation_error, native_required)
     if aggregation_error is not None:
         receipt["failure_reason"] = aggregation_error
-    if stage is not None:
-        receipt.update(status="INVALID_EVIDENCE", failure_stage=stage, exit_code=exit_code)
-        return _finish(receipt, out, resources)
-    receipt["exit_code"] = exit_code
-    if exit_code != 0:
-        receipt["status"] = "FAIL"
-        return _finish(receipt, out, resources)
-    _record_verdict(receipt, out, workload, seconds, exit_code=exit_code, coverage_ok=coverage_ok)
+    _judge(receipt, out, workload, seconds, exit_code=exit_code, coverage_ok=coverage_ok, stage=stage)
     return _finish(receipt, out, resources)
 
 

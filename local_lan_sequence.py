@@ -132,16 +132,40 @@ def _run_trials(platform, lifecycle, runner, record, others):
         record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
                             {"state": STATE_PLATFORM, "phase": exc.phase, "reason": str(exc)})
         return
+    done = {}
     try:
-        rows = [row for row in camp.execute(runner, blocked_platforms=others) if row["platform"] == platform]
+        rows = [row for row in camp.execute(_recording(runner, done), blocked_platforms=others)
+                if row["platform"] == platform]
     except SharedFailure:
+        # Slots that finished keep their status; run_sequence supplies the shared-failure outcome.
+        record[platform] = (_partial_rows(platform, done), {})
         raise
     except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
-        record[platform] = (_marked(platform, NOT_RUN_PLATFORM), _outcome_after_crash(lifecycle, platform, str(exc)))
+        record[platform] = (_partial_rows(platform, done), _outcome_after_crash(lifecycle, platform, str(exc)))
         return
     # Trial rows are stored before the check, so a campaign stop during the check cannot drop them.
     record[platform] = (rows, {"state": STATE_COMPLETED})
     record[platform] = (rows, _outcome_after_trials(lifecycle, platform))
+
+
+def _recording(runner, done):
+    """Wraps the runner so each finished slot's status is kept, even when a later slot raises."""
+    def record_status(row):
+        status = runner(row)
+        done[row["mode"]] = status
+        return status
+    return record_status
+
+
+def _partial_rows(platform, done):
+    """Rows for a platform that stopped early: finished slots keep their status, unfinished planned slots fail."""
+    return [dict(cell, status=_partial_status(cell, done)) for cell in _cells(platform)]
+
+
+def _partial_status(cell, done):
+    if cell["status"] != "PLANNED":
+        return cell["status"]
+    return done.get(cell["mode"], NOT_RUN_PLATFORM)
 
 
 def _post_workload_check(lifecycle, platform):

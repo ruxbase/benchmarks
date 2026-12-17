@@ -237,12 +237,36 @@ class PostWorkloadIntegrityTests(unittest.TestCase):
         _, outcomes, _, _ = run(lifecycle, CrashingRunner())
         self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_PLATFORM)
         self.assertEqual(outcomes["ruxbase"]["post_workload_integrity"], "FAILED: persisted row mismatch")
+        self.assertEqual(outcomes["ruxbase"]["reason"], "k6 driver crashed")
 
     def test_a_platform_whose_integrity_check_fails_is_never_completed(self):
         lifecycle = FakeLifecycle(fail={("integrity", "trailbase"): ValueError("digest changed")})
         rows, outcomes, _, _ = run(lifecycle)
         self.assertNotEqual(outcomes["trailbase"]["state"], seq.STATE_COMPLETED)
         self.assertNotEqual(seq.campaign_exit_code(outcomes, rows), 0)
+
+
+class SharedCrashingRunner(FakeRunner):
+    """Raises a shared failure from one planned slot, as an infrastructure fault would."""
+
+    def __call__(self, row):
+        if (row["platform"], row["mode"]) == ("ruxbase", "query"):
+            raise seq.SharedFailure("slice went away")
+        return super().__call__(row)
+
+
+class CompletedSlotTests(unittest.TestCase):
+    """Slots that finished before a crash or shared failure keep their status; only unfinished slots are failed."""
+
+    def test_slots_completed_before_a_crash_keep_their_status(self):
+        rows, _, _, _ = run(runner=CrashingRunner())
+        self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
+        self.assertEqual(statuses_for(rows, "ruxbase")["query"], seq.NOT_RUN_PLATFORM)
+
+    def test_slots_completed_before_a_shared_failure_keep_their_status(self):
+        rows, outcomes, _, _ = run(runner=SharedCrashingRunner())
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
 
 
 class ExitCodeTests(unittest.TestCase):

@@ -34,7 +34,8 @@ PLAN_RATE = 10
 PLAN_SECONDS = 10
 SCAN_DEADLINE_SECONDS = 900
 SCAN_TIMEOUT_SECONDS = 600
-# Every row of the medium seed-42 fixture: 100 tenants, 200 users, 400 categories, 100,000 posts, 100,000 comments.
+# Total rows of the medium fixture (seed 42): 100 tenants, 200 users, 400 categories, 100,000 posts, 100,000 comments.
+# This count is only a size guard; the per-table digests against the manifest bind the content.
 CANONICAL_RECORD_COUNT = 200_700
 DENIED_STATUSES = (401, 403, 404)
 SUPABASE_DB_CONTAINER = "supabase-db"
