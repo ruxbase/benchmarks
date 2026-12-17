@@ -64,7 +64,8 @@ def sut_probe_command(project):
         f"ids=$(docker ps -q --no-trunc --filter label=com.docker.compose.project={project}); "
         "[ -n \"$ids\" ] && docker inspect -f '{{.Name}} {{.State.Pid}}' $ids | while read name pid; do "
         "rel=$(awk -F: '$1==0{print $3}' /proc/$pid/cgroup); d=/sys/fs/cgroup$rel; "
-        "echo \"C ${name#/} $(awk '/^usage_usec /{print $2}' $d/cpu.stat) $(cat $d/memory.current)\"; done"
+        "t=$(date +%s%3N); u=$(awk '/^usage_usec /{print $2}' $d/cpu.stat); m=$(cat $d/memory.current); "
+        "echo \"C ${name#/} $u $m $t\"; done"
     )
 
 

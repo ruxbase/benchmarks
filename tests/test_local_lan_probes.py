@@ -107,6 +107,16 @@ class SutProbeTests(unittest.TestCase):
                              ufw_text=UFW, sut=SUT, mac=MAC, device=SUT_IFACE, approved_ports={18090}, nonce="d" * 32)
 
 
+class ProbeTimingTests(unittest.TestCase):
+    def test_each_container_is_stamped_inside_the_loop_just_before_its_counter_reads(self):
+        cmd = pr.sut_probe_command("rbbench-appwrite-lan3")
+        loop = cmd.index("while read")
+        stamp = cmd.index("t=$(date +%s%3N); u=$(awk", loop)
+        self.assertLess(stamp, cmd.index("cpu.stat", stamp))
+        self.assertIn("m=$(cat $d/memory.current)", cmd[stamp:])
+        self.assertIn('echo "C ${name#/} $u $m $t"', cmd)
+
+
 class AppwriteProjectProbeTests(unittest.TestCase):
     def test_sut_probe_accepts_the_appwrite_project_name(self):
         cmd = pr.sut_probe_command("rbbench-appwrite-lan3")
