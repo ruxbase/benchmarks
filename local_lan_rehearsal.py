@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""TUNNEL_REHEARSAL: the LAN execution path over an SSH forward to SUT loopback.
+
+The forward maps a Mac loopback port to the SUT's 127.0.0.1:18090. It exercises the
+real runner, k6 and samplers before any LAN exposure exists. Its receipts carry
+origin_kind=TUNNEL_REHEARSAL and are never LAN measurements.
+"""
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import dataset
+import local_lan_probes as pr
+import read_bench as rb
+from local_lan_runner import LOOPBACK_PLACEHOLDER, execute_trial
+from local_lan_sampler import Sampler
+
+REHEARSAL_KIND = "TUNNEL_REHEARSAL"
+SUT_APP_PORT = 18090
+MODES = ("read", "query", "mixed")
+MAX_RATE = 5000
+MIN_SECONDS = 5
+MAX_SECONDS = 120
+MIN_SAMPLES = 3
+COMMAND_TIMEOUT_SECONDS = 60
+DEFAULT_K6 = str(Path.home() / "rb-local" / "bin" / "k6")
+DEFAULT_USER_EMAIL = "bench000@example.invalid"
+MIN_TUNNEL_PORT = 1024
+MAX_TUNNEL_PORT = 65535
+SAMPLE_INTERVAL_SECONDS = 1.0
+TOKEN_CHARS = frozenset(chr(code) for code in range(0x21, 0x7F))
+TOKEN_MAX_LENGTH = 8192
+
+# Runs on the SUT via stdin. It logs in one seeded ordinary user and prints only the token.
+# Credentials are read from the mode-0600 seed output and never printed or written.
+TOKEN_SCRIPT = """\
+import json, sys, urllib.request
+users_path, email, port = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(users_path, encoding="utf-8") as fp:
+    users = json.load(fp)
+matches = [(uid, entry) for uid, entry in users.items() if entry["email"] == email]
+if len(matches) != 1:
+    sys.exit("user not found")
+uid, entry = matches[0]
+body = json.dumps({"identity": email, "password": entry["password"]}).encode()
+request = urllib.request.Request(
+    f"http://127.0.0.1:{port}/api/collections/bench_users/auth-with-password",
+    data=body, headers={"Content-Type": "application/json"}, method="POST")
+try:
+    with urllib.request.urlopen(request, timeout=10) as response:
+        result = json.loads(response.read())
+except Exception:
+    sys.exit("authentication failed")
+if result.get("record", {}).get("id") != uid:
+    sys.exit("token identity mismatch")
+sys.stdout.write(result["token"])
+"""
+
+
+def admit_rehearsal_origin(origin, tunnel_port):
+    """Admit exactly the canonical Mac loopback tunnel origin on an unprivileged port."""
+    if not isinstance(tunnel_port, int) or not MIN_TUNNEL_PORT <= tunnel_port <= MAX_TUNNEL_PORT:
+        raise ValueError("tunnel port outside the unprivileged range")
+    if origin != f"http://127.0.0.1:{tunnel_port}":
+        raise ValueError("rehearsal origin must be the canonical loopback tunnel origin")
+    return {"origin": origin, "port": tunnel_port, "kind": REHEARSAL_KIND}
+
+
+def build_rehearsal_workload(platform, origin, manifest, mode, rate, seconds, *, tunnel_port,
+                             write_percent=20, owner=0):
+    """Build the read_bench plan for the tunnel origin, labelled as rehearsal."""
+    admitted = admit_rehearsal_origin(origin, tunnel_port)
+    base = rb.plan(platform, LOOPBACK_PLACEHOLDER, manifest, 0, rate, seconds)
+    workload = rb.extend_plan(base, mode, write_percent, owner)
+    workload["origin"] = admitted["origin"]
+    workload["origin_kind"] = REHEARSAL_KIND
+    workload["local_lan_profile"] = True
+    return workload
+
+
+def fetch_user_token(run, *, users_file, user_email, port):
+    """Log in one seeded ordinary user on the SUT and return its token. Output must be one token."""
+    output = run(["python3", "-", users_file, user_email, str(port)], TOKEN_SCRIPT)
+    token = output.strip()
+    if not token or len(token) > TOKEN_MAX_LENGTH or not set(token) <= TOKEN_CHARS:
+        raise ValueError("token output is not a single token")
+    return token
+
+
+def rehearsal_samplers(run_mac, run_sut, project):
+    """Mac and SUT samplers for the trial. Names match the runner's aggregation keys."""
+    return {
+        "mac": Sampler(lambda: pr.mac_sample(run_mac), interval=SAMPLE_INTERVAL_SECONDS),
+        "sut": Sampler(lambda: pr.sut_sample(run_sut, project), interval=SAMPLE_INTERVAL_SECONDS),
+    }
+
+
+def forward_spec(tunnel_port):
+    """Loopback on both ends: the Mac tunnel port forwards to the SUT's app loopback port."""
+    return f"127.0.0.1:{tunnel_port}:127.0.0.1:{SUT_APP_PORT}"
+
+
+def ssh_command(control_path, target, remote):
+    """ssh argv that reuses the existing multiplexed master; no new login is created."""
+    return ["ssh", "-o", "BatchMode=yes", "-o", f"ControlPath={control_path}", target, remote]
+
+
+def _checked(argv, stdin=None):
+    """Run a command; any failure becomes OSError so the sampler records it instead of dying silently."""
+    try:
+        proc = subprocess.run(argv, input=stdin, capture_output=True, text=True,
+                              timeout=COMMAND_TIMEOUT_SECONDS, check=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise OSError(f"command failed: {type(exc).__name__}") from exc
+    return proc.stdout
+
+
+def run_local(argv):
+    """Mac-side read-only probe command."""
+    return _checked(argv)
+
+
+def remote_argv_runner(control_path, target):
+    """Run an argv on the SUT (quoted), with optional stdin for the token script."""
+    return lambda argv, stdin=None: _checked(ssh_command(control_path, target, shlex.join(argv)), stdin)
+
+
+def remote_shell_runner(control_path, target):
+    """Run one read-only shell command string on the SUT (the probe command)."""
+    return lambda command: _checked(ssh_command(control_path, target, command))
+
+
+def _forward(control_path, target, operation, tunnel_port):
+    argv = ["ssh", "-O", operation, "-L", forward_spec(tunnel_port),
+            "-o", f"ControlPath={control_path}", target]
+    _checked(argv)
+
+
+def _bounded_int(low, high):
+    def parse(value):
+        number = int(value)
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return number
+    return parse
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="TUNNEL_REHEARSAL trial (not LAN evidence)")
+    parser.add_argument("--mode", choices=MODES, required=True)
+    parser.add_argument("--rate", type=_bounded_int(1, MAX_RATE), required=True)
+    parser.add_argument("--seconds", type=_bounded_int(MIN_SECONDS, MAX_SECONDS), default=10)
+    parser.add_argument("--dataset", required=True, help="Mac-side verified fixture directory")
+    parser.add_argument("--out-root", required=True, help="parent of the new private trial directory")
+    parser.add_argument("--users-file", required=True, help="SUT path to users.local.json (mode 0600)")
+    parser.add_argument("--user-email", default=DEFAULT_USER_EMAIL)
+    parser.add_argument("--project", required=True, help="benchmark compose project name")
+    parser.add_argument("--ssh-target", required=True, help="SSH alias with an open ControlMaster")
+    parser.add_argument("--control-path", required=True)
+    parser.add_argument("--tunnel-port", type=_bounded_int(1024, 65535), default=28090)
+    parser.add_argument("--k6", default=DEFAULT_K6)
+    return parser.parse_args(argv)
+
+
+def run_rehearsal(args, *, stamp):
+    """Fetch the token, build the tunnel workload, and run one trial with both samplers."""
+    remote = remote_argv_runner(args.control_path, args.ssh_target)
+    token = fetch_user_token(remote, users_file=args.users_file, user_email=args.user_email, port=SUT_APP_PORT)
+    manifest = dataset.verify(args.dataset)
+    origin = f"http://127.0.0.1:{args.tunnel_port}"
+    workload = build_rehearsal_workload("ruxbase", origin, manifest, args.mode, args.rate, args.seconds,
+                                        tunnel_port=args.tunnel_port)
+    samplers = rehearsal_samplers(run_local, remote_shell_runner(args.control_path, args.ssh_target), args.project)
+    out = Path(args.out_root) / f"rehearsal-{args.mode}-{args.rate}-{stamp}"
+    return execute_trial(workload=workload, out_dir=out, env=dict(os.environ, BENCH_USER_TOKEN=token),
+                         samplers=samplers, seconds=args.seconds, min_samples=MIN_SAMPLES,
+                         trial_label=f"rehearsal-{args.mode}", k6_path=args.k6), out
+
+
+def main(argv=None):
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    try:
+        _forward(args.control_path, args.ssh_target, "forward", args.tunnel_port)
+    except OSError:
+        print("rehearsal blocked: SSH forward could not be opened", file=sys.stderr)
+        return 2
+    try:
+        receipt, out = run_rehearsal(args, stamp=stamp)
+    except (OSError, ValueError) as exc:
+        print(f"rehearsal blocked: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    finally:
+        _forward(args.control_path, args.ssh_target, "cancel", args.tunnel_port)
+    print(f"{receipt['status']} {out}")
+    return 0 if receipt["status"] == "DIAGNOSTIC_PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

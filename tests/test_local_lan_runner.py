@@ -161,6 +161,16 @@ class ExecutionPathTests(unittest.TestCase):
         self.assertFalse(receipt["ranked_ready"])
         self.assertEqual(receipt["origin"], f"http://{SUT}:18090")
 
+    def test_receipt_labels_rehearsal_trials_so_they_cannot_pass_as_lan_evidence(self):
+        rehearsal = dict(self.workload, origin="http://127.0.0.1:28090", origin_kind="TUNNEL_REHEARSAL")
+        receipt = rn.execute_trial(workload=rehearsal, out_dir=self.root / "out-rehearsal",
+                                   env=dict(self.env, FAKE_K6_MODE="missing"), samplers={},
+                                   seconds=10, min_samples=0, trial_label="rehearsal")
+        self.assertEqual(receipt["origin_kind"], "TUNNEL_REHEARSAL")
+
+    def test_untagged_workloads_default_to_lan_origin_kind(self):
+        self.assertEqual(self._run("missing")["origin_kind"], "LAN")
+
 
 if __name__ == "__main__":
     unittest.main()

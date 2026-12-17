@@ -143,6 +143,7 @@ def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, tri
     receipt = {
         "kind": "LOCAL_LAN_TRIAL", "purpose": PURPOSE, "ranked_ready": False, "label": trial_label,
         "platform": workload["platform"], "mode": workload["mode"], "origin": workload["origin"],
+        "origin_kind": workload.get("origin_kind", "LAN"),
         "rate": workload["rate"], "seconds": seconds, "plan_sha256": _sha256(plan_file),
         "admission": admission, "status": "INCOMPLETE",
     }
