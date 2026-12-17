@@ -10,17 +10,17 @@ import local_lan_probes as pr
 
 SUT = "10.99.0.61"
 MAC = "10.99.0.76"
-IFACE = "en7"
-SUT_IFACE = "enp42s0"
+IFACE = "ifmac0"
+SUT_IFACE = "ifsut0"
 
-ROUTE_MAC = "   route to: 10.99.0.61\ndestination: 10.99.0.61\n  interface: en7\n"
+ROUTE_MAC = "   route to: 10.99.0.61\ndestination: 10.99.0.61\n  interface: ifmac0\n"
 IFADDR = "10.99.0.76\n"
 TOP = "CPU usage: 8.33% user, 12.94% sys, 78.71% idle\n"
 VMSTAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
           "Pages free: 9052.\nPages occupied by compressor: 1512303.\n")
 PRESSURE = "System-wide memory free percentage: 42%\n"
 SWAP = "total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)\n"
-ROUTE_SUT = '[{"dst":"10.99.0.76","dev":"enp42s0","prefsrc":"10.99.0.61"}]'
+ROUTE_SUT = '[{"dst":"10.99.0.76","dev":"ifsut0","prefsrc":"10.99.0.61"}]'
 MEMINFO = ("MemTotal: 15766972 kB\nMemAvailable: 14672364 kB\nSwapTotal: 4194300 kB\nSwapFree: 4194300 kB\n")
 LISTEN = ("State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
           "LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 128 *:5201 *:*\n"

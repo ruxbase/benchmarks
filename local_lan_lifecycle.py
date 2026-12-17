@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Remote lifecycle for one LOCAL_BARE_METAL_LAN platform at a time (the adapter behind local_lan_sequence).
 
-Start is `compose up -d` or a unit start; stop is `compose stop` or a unit stop. Nothing here runs
-`down`, `rm` or `-v`, so volumes and native depots are kept. Privileged systemd control, if the owner
-allows it, is a configured argv prefix. This module never adds sudo itself.
+Start renders and checks the LAN override on the SUT, then runs `compose up -d` with it; a unit start is
+the owner-approved control prefix. Stop is `compose stop` or a unit stop. Nothing here runs `down`, `rm` or
+`-v`, so volumes and native depots are kept. Privileged systemd control is exactly OWNER_CONTROL, the one
+sudoers rule the owner installs; preflight refuses any other prefix and this module never adds sudo itself.
 
 `preflight` refuses to run unless every platform has a configuration, a fixture verifier and an
 expected runtime identity, so the campaign cannot start with an unverified fixture.
 """
 
+import json
 import socket
 
 import local_lan_campaign as camp
 import local_lan_profile as lp
+import local_lan_start as ls
 
 SLICE = lp.SLICE
 CGROUP_ROOT = "/sys/fs/cgroup"
@@ -21,6 +24,10 @@ FORBIDDEN_PORTS = (5432, 6379, 8123, 9000, 9009)
 KINDS = ("compose", "unit")
 CONNECT_TIMEOUT_SECONDS = 2
 STOPPED_UNIT_STATES = ("inactive", "failed")
+# The only privileged command: the owner's sudoers drop-in allows exactly start and stop of the TrailBase unit.
+OWNER_CONTROL = ["sudo", "-n", "/usr/bin/systemctl"]
+# The only native unit the owner may start or stop, by platform: the unit the sudoers drop-in names.
+OWNER_UNITS = {"trailbase": "rbbench-trailbase-lan.service"}
 
 
 def _require(ok, message):
@@ -73,9 +80,28 @@ class LanLifecycle:
     def start(self, platform):
         spec = self.specs[platform]
         if spec["kind"] == "compose":
-            self.remote(spec["compose"] + ["up", "-d"])
+            self._start_compose(spec)
         else:
             self.remote(spec["control"] + ["start", spec["unit"]])
+
+    def _start_compose(self, spec):
+        """Render the LAN override on the SUT and check the merged model before `up -d` can run."""
+        summary = json.loads(self.remote(ls.render_argv(spec, self.lan_ip, spec["port"])))
+        ls.check_effective(summary, lan_address=self.lan_ip, endpoint_port=spec["port"],
+                           expected_services=spec["service_count"])
+        self.remote(ls.start_argv(spec, spec["lan_override"]["path"]))
+
+    def verify_bindings(self, platform):
+        """Runtime proof of the endpoint: running containers, or the native listener, sit on the LAN address only."""
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            ids = self._container_ids(spec)
+            lines = self.remote(["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", *ids]).splitlines()
+            ls.check_runtime_bindings([json.loads(line) for line in lines if line.strip()],
+                                      lan_address=self.lan_ip, endpoint_port=spec["port"])
+        else:
+            ls.check_native_listener(self.remote(["ss", "-ltnH"]), lan_address=self.lan_ip,
+                                     endpoint_port=spec["port"])
 
     # --- read-only verification ---------------------------------------------------------------
     def verify_slice(self):
@@ -165,9 +191,14 @@ def preflight(specs, *, expected_platforms=None):
         if spec["kind"] == "compose":
             _require(spec.get("project") and spec.get("image_ids") and spec.get("service_count"),
                      f"{platform}: compose identity incomplete")
+            override = spec.get("lan_override")
+            _require(isinstance(override, dict) and override.get("bench_dir") and override.get("path"),
+                     f"{platform}: LAN override location missing")
         else:
             _require(spec.get("unit") and spec.get("binary") and spec.get("binary_sha256"),
                      f"{platform}: native identity incomplete")
-            _require(spec.get("control") and spec["control"][-1] == "systemctl",
-                     f"{platform}: control prefix must end in systemctl")
+            _require(spec.get("control") == OWNER_CONTROL,
+                     f"{platform}: control must be the owner-approved sudo systemctl prefix")
+            _require(spec.get("unit") == OWNER_UNITS.get(platform),
+                     f"{platform}: unit must be the owner-approved unit")
     return True

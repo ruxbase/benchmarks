@@ -91,7 +91,7 @@ class PublishGateTests(unittest.TestCase):
 
 
 class PreflightBeforeSutTests(unittest.TestCase):
-    def test_main_refuses_before_any_sut_command_when_fixture_verifiers_are_not_wired(self):
+    def test_main_refuses_before_any_sut_command_when_runtime_identity_is_incomplete(self):
         import json as _json
         import tempfile
         from pathlib import Path as _Path
@@ -101,14 +101,22 @@ class PreflightBeforeSutTests(unittest.TestCase):
                   "control_path": str(tmp / "cm"), "ssh_target": "sut", "dataset": str(tmp),
                   "out_root": str(tmp), "platforms": {p: {"users_file": str(tmp / "u.json")} for p in camp_order()},
                   "lifecycle": {p: {"kind": "compose", "port": 18080, "project": p, "compose": ["docker"],
-                                    "image_ids": ["sha256:" + "a" * 64], "service_count": 1}
+                                    "image_ids": ([] if p == "ruxbase" else ["sha256:" + "a" * 64]),
+                                    "service_count": 1}
                                 for p in camp_order()}}
         path = tmp / "campaign.json"
         path.write_text(_json.dumps(config), encoding="utf-8")
         with mock.patch.object(lt.lr, "remote_argv_runner", side_effect=AssertionError("SUT touched")), \
                 self.assertRaises(ValueError) as caught:
             lt.main(["--config", str(path), "--confirm-lan-publish"])
-        self.assertIn("fixture verifier not wired", str(caught.exception))
+        self.assertIn("identity incomplete", str(caught.exception))
+
+    def test_lifecycle_specs_refuse_a_platform_with_no_fixture_verifier(self):
+        config = {"lifecycle": {p: {"kind": "compose", "port": 18080} for p in camp_order()}}
+        with mock.patch.dict(lt.FIXTURE_VERIFIERS, clear=False):
+            lt.FIXTURE_VERIFIERS.pop("ruxbase")
+            with self.assertRaisesRegex(ValueError, "fixture verifier not wired"):
+                lt.lifecycle_specs(config, lambda argv, stdin=None: "")
 
 
 def camp_order():

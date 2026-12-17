@@ -89,7 +89,7 @@ class CommandTests(unittest.TestCase):
 
         seen = {}
 
-        def fake_checked(argv, stdin=None):
+        def fake_checked(argv, stdin=None, timeout=None):
             seen["argv"], seen["stdin"] = argv, stdin
             return ""
 
@@ -270,7 +270,7 @@ class AppwriteRehearsalTests(unittest.TestCase):
         env = rh.fetch_appwrite_env(run, users_file="/u.json", user_email=USER_EMAIL, port=18080,
                                     project=APPWRITE_PROJECT)
         self.assertEqual(env, {"BENCH_USER_TOKEN": "aaa.bbb.ccc", "BENCH_APPWRITE_PROJECT": APPWRITE_PROJECT})
-        self.assertEqual(seen[0][-1], APPWRITE_PROJECT)
+        self.assertEqual(seen[0][-2], APPWRITE_PROJECT)
 
     def test_appwrite_project_must_be_a_benchmark_project_name(self):
         def run(argv, stdin=None):

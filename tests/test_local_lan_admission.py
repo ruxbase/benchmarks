@@ -12,15 +12,15 @@ import local_lan_admission as la
 
 MAC = "10.99.0.76"
 SUT = "10.99.0.61"
-IFACE = "en7"
+IFACE = "ifmac0"
 
 ROUTE_MAC = """   route to: 10.99.0.61
 destination: 10.99.0.61
-  interface: en7
+  interface: ifmac0
       flags: <UP,HOST,DONE,LLINFO,WASCLONED,IFSCOPE,IFREF>
 """
 
-ROUTE_MAC_VIA_GATEWAY = ROUTE_MAC.replace("  interface: en7", "    gateway: 192.168.1.1\n  interface: en7")
+ROUTE_MAC_VIA_GATEWAY = ROUTE_MAC.replace("  interface: ifmac0", "    gateway: 192.168.1.1\n  interface: ifmac0")
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                9052.
@@ -49,7 +49,7 @@ SwapFree:        4194300 kB
 """
 
 LINUX_ROUTE = (
-    '[{"dst":"10.99.0.76","dev":"enp42s0","prefsrc":"10.99.0.61",'
+    '[{"dst":"10.99.0.76","dev":"ifsut0","prefsrc":"10.99.0.61",'
     '"uid":1000,"cache":[],"flags":[]}]'
 )
 
@@ -112,8 +112,8 @@ class SutObservationTests(unittest.TestCase):
         self.assertEqual(mem["swap_free_bytes"], 4194300 * 1024)
 
     def test_linux_route_reuses_the_existing_validator(self):
-        row = la.parse_linux_route(LINUX_ROUTE, SUT, MAC, "enp42s0")
-        self.assertEqual(row["dev"], "enp42s0")
+        row = la.parse_linux_route(LINUX_ROUTE, SUT, MAC, "ifsut0")
+        self.assertEqual(row["dev"], "ifsut0")
 
     def test_linux_route_on_wrong_device_is_refused(self):
         with self.assertRaises(ValueError):

@@ -25,6 +25,17 @@ STATE_PLATFORM = "PLATFORM_FAILED"
 STATE_INTEGRITY = "INTEGRITY_FAILED"
 STATE_SHARED = "SHARED_FAILURE"
 STATE_NOT_RUN = "NOT_RUN"
+STATE_BLOCKED = "BLOCKED_READINESS"
+# Platforms whose planned LAN cells are recorded BLOCKED: never started, verified or trialed. A stop is still
+# issued as a safety step (see _run_platform).
+BLOCKED_PLATFORMS = {
+    "appwrite": "LAN readiness gate failed (tunnel rehearsals, 100 req/s, 10 s): read 856 valid / 144 dropped / "
+                "0 invalid, P95 1571 ms (rehearsal-appwrite-read-100-20261217T115853Z); query 809 valid / "
+                "191 dropped / 0 invalid, P95 2264 ms (rehearsal-appwrite-query-100-20261217T115906Z). An earlier "
+                "read attempt (rehearsal-appwrite-read-100-20261217T113448Z) had 447 valid, 204 dropped, 349 invalid. "
+                "The API's 0.5 CPU quota is a documented confounder, not a measured Appwrite limit; the gate stays "
+                "closed and nothing was measured.",
+}
 
 
 class SharedFailure(RuntimeError):
@@ -87,13 +98,22 @@ def _prepare(platform, lifecycle):
     _stage("start", lifecycle.start, platform)
     _stage("identity", lifecycle.verify_identity, platform)
     _stage("placement", lifecycle.verify_placement, platform)
+    _stage("bindings", lifecycle.verify_bindings, platform)
     _stage("fixture", lifecycle.verify_fixture, platform)
     _containment(lifecycle, platform)
 
 
-def _run_platform(platform, lifecycle, runner, record):
+def _run_platform(platform, lifecycle, runner, record, blocked):
     """Run one platform's slots and store its (rows, outcome). Raises SharedFailure to stop the campaign."""
+    if platform in blocked:
+        # Every platform is listed as blocked, so the runner is never called; this only renders the BLOCKED rows.
+        rows = [row for row in camp.execute(runner, blocked_platforms=tuple(camp.PLATFORM_ORDER))
+                if row["platform"] == platform]
+        record[platform] = (rows, {"state": STATE_BLOCKED, "reason": blocked[platform]})
+        return
     others = [other for other in camp.PLATFORM_ORDER if other != platform]
+    # Every other platform is stopped first, blocked ones included: a stop is idempotent and removes nothing,
+    # and Appwrite shares port 18080 with Supabase, so it must not be left running.
     for other in others:
         _stop(lifecycle, other)
     try:
@@ -120,7 +140,7 @@ def _run_platform(platform, lifecycle, runner, record):
         _stop(lifecycle, platform)
 
 
-def run_sequence(lifecycle, runner):
+def run_sequence(lifecycle, runner, blocked=BLOCKED_PLATFORMS):
     """Run every platform one at a time. Returns (rows in matrix order, outcome per platform)."""
     record = {}
     stopped_by = None
@@ -129,7 +149,7 @@ def run_sequence(lifecycle, runner):
             record[platform] = (_marked(platform, NOT_RUN_STOPPED), {"state": STATE_NOT_RUN, "reason": stopped_by})
             continue
         try:
-            _run_platform(platform, lifecycle, runner, record)
+            _run_platform(platform, lifecycle, runner, record, blocked)
         except SharedFailure as exc:
             stopped_by = str(exc)
             kept_rows = record.get(platform, (_marked(platform, NOT_RUN_STOPPED), None))[0]

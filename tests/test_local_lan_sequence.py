@@ -39,6 +39,9 @@ class FakeLifecycle:
     def verify_placement(self, platform):
         self._call("placement", platform)
 
+    def verify_bindings(self, platform):
+        return None
+
     def verify_fixture(self, platform):
         self._call("fixture", platform)
 
@@ -65,10 +68,13 @@ class FakeRunner:
         return self.statuses.get((row["platform"], row["mode"]), camp.DIAGNOSTIC_STATUS)
 
 
-def run(lifecycle=None, runner=None):
+NO_BLOCKS = {}
+
+
+def run(lifecycle=None, runner=None, blocked=NO_BLOCKS):
     lifecycle = lifecycle or FakeLifecycle()
     runner = runner or FakeRunner()
-    rows, outcomes = seq.run_sequence(lifecycle, runner)
+    rows, outcomes = seq.run_sequence(lifecycle, runner, blocked=blocked)
     return rows, outcomes, lifecycle, runner
 
 
@@ -201,6 +207,36 @@ class ExitCodeTests(unittest.TestCase):
         rows, outcomes, _, _ = run()
         self.assertNotEqual(seq.campaign_exit_code(outcomes, rows), 0)
 
+
+
+class ReadinessBlockedTests(unittest.TestCase):
+    def test_appwrite_is_recorded_blocked_without_any_start_or_trial(self):
+        rows, outcomes, lifecycle, runner = run(blocked=seq.BLOCKED_PLATFORMS)
+        self.assertEqual(outcomes["appwrite"]["state"], seq.STATE_BLOCKED)
+        self.assertNotIn("appwrite", lifecycle.started())
+        self.assertFalse(any(platform == "appwrite" for platform, _ in runner.calls))
+        appwrite = statuses_for(rows, "appwrite")
+        self.assertEqual(appwrite["read"], "BLOCKED")
+        self.assertEqual(appwrite["query"], "BLOCKED")
+
+    def test_the_blocked_reason_keeps_the_measured_readiness_numbers(self):
+        _, outcomes, _, _ = run(blocked=seq.BLOCKED_PLATFORMS)
+        reason = outcomes["appwrite"]["reason"]
+        for fact in ("856 valid", "144 dropped", "1571 ms", "809 valid", "191 dropped", "2264 ms",
+                     "rehearsal-appwrite-read-100-20261217T115853Z",
+                     "rehearsal-appwrite-query-100-20261217T115906Z",
+                     "rehearsal-appwrite-read-100-20261217T113448Z"):
+            self.assertIn(fact, reason)
+
+    def test_blocked_appwrite_is_stopped_as_a_safety_step_but_never_started(self):
+        _, _, lifecycle, _ = run(blocked=seq.BLOCKED_PLATFORMS)
+        self.assertIn(("stop", "appwrite"), lifecycle.calls)
+        self.assertNotIn("appwrite", lifecycle.started())
+
+    def test_blocking_appwrite_does_not_stop_the_other_platforms(self):
+        _, outcomes, _, _ = run(blocked=seq.BLOCKED_PLATFORMS)
+        for platform in ("ruxbase", "supabase", "trailbase"):
+            self.assertEqual(outcomes[platform]["state"], seq.STATE_COMPLETED)
 
 
 if __name__ == "__main__":

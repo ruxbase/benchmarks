@@ -1,5 +1,6 @@
 """TDD for the LOCAL_BARE_METAL_LAN platform lifecycle adapter (remote commands are faked)."""
 
+import json
 import unittest
 
 import local_lan_campaign as camp
@@ -9,23 +10,29 @@ LAN = "10.99.0.61"
 PROJECT = "rbbench-appwrite-lan3"
 IMAGE = "sha256:" + "a" * 64
 DIGEST = "b" * 64
-COMPOSE = ["docker", "compose", "-p", PROJECT, "-f", "/r/base.yml", "-f", "/r/lan.yml"]
+BASE_COMPOSE = ["docker", "compose", "-p", PROJECT, "-f", "/r/base.yml"]
 
 
 def verifier(platform):
     return None
 
 
+OVERRIDE = {"bench_dir": "/r/bench", "path": "/r/lan.override.yml"}
+RENDERED_TWO_SERVICES = json.dumps({"override_sha256": DIGEST, "services": {
+    "app": {"cgroup_parent": "rbbenchbudget.slice", "ports": [{"host_ip": LAN, "published": "18080", "target": 8080}]},
+    "db": {"cgroup_parent": "rbbenchbudget.slice", "ports": []}}})
+
+
 def specs():
     return {
-        "ruxbase": {"kind": "compose", "port": 18090, "project": "rb", "compose": COMPOSE,
-                    "image_ids": [IMAGE], "service_count": 1, "verify": verifier},
-        "supabase": {"kind": "compose", "port": 18080, "project": "sb", "compose": COMPOSE,
-                     "image_ids": [IMAGE], "service_count": 1, "verify": verifier},
-        "appwrite": {"kind": "compose", "port": 18080, "project": PROJECT, "compose": COMPOSE,
-                     "image_ids": [IMAGE], "service_count": 2, "verify": verifier},
+        "ruxbase": {"kind": "compose", "port": 18090, "project": "rb", "compose": BASE_COMPOSE,
+                    "image_ids": [IMAGE], "service_count": 1, "verify": verifier, "lan_override": OVERRIDE},
+        "supabase": {"kind": "compose", "port": 18080, "project": "sb", "compose": BASE_COMPOSE,
+                     "image_ids": [IMAGE], "service_count": 1, "verify": verifier, "lan_override": OVERRIDE},
+        "appwrite": {"kind": "compose", "port": 18080, "project": PROJECT, "compose": BASE_COMPOSE,
+                     "image_ids": [IMAGE], "service_count": 2, "verify": verifier, "lan_override": OVERRIDE},
         "trailbase": {"kind": "unit", "port": 4000, "unit": "rbbench-trailbase-lan.service",
-                      "control": ["systemctl"], "binary": "/home/az/lbm/trailbase/trail",
+                      "control": list(lc.OWNER_CONTROL), "binary": "/home/az/lbm/trailbase/trail",
                       "binary_sha256": DIGEST, "verify": verifier},
     }
 
@@ -51,7 +58,7 @@ def lifecycle(remote=None, connect=None):
 
 class StartStopTests(unittest.TestCase):
     def test_compose_stop_and_start_never_remove_volumes_or_networks(self):
-        remote = FakeRemote()
+        remote = FakeRemote({("python3",): RENDERED_TWO_SERVICES})
         adapter = lifecycle(remote)
         adapter.stop("appwrite")
         adapter.start("appwrite")
@@ -63,11 +70,43 @@ class StartStopTests(unittest.TestCase):
         up_calls = [argv for argv in remote.calls if argv[-2:] == ["up", "-d"]]
         self.assertEqual(len(up_calls), 1)
 
-    def test_unit_control_is_exactly_the_configured_prefix_and_adds_no_sudo(self):
+    def test_unit_start_uses_only_the_owner_sudoers_control_prefix(self):
         remote = FakeRemote()
         lifecycle(remote).start("trailbase")
-        self.assertEqual(remote.calls[-1], ["systemctl", "start", "rbbench-trailbase-lan.service"])
-        self.assertNotIn("sudo", remote.calls[-1])
+        self.assertEqual(remote.calls[-1], ["sudo", "-n", "/usr/bin/systemctl", "start", "rbbench-trailbase-lan.service"])
+
+    def test_compose_start_refuses_a_merged_model_that_binds_loopback_before_up(self):
+        loopback = json.loads(RENDERED_TWO_SERVICES)
+        loopback["services"]["app"]["ports"][0]["host_ip"] = "127.0.0.1"
+        remote = FakeRemote({("python3",): json.dumps(loopback)})
+        with self.assertRaisesRegex(ValueError, "outside the LAN address"):
+            lifecycle(remote).start("appwrite")
+        self.assertFalse(any(argv[-2:] == ["up", "-d"] for argv in remote.calls))
+
+    def test_compose_start_renders_the_override_before_it_runs_up_with_that_override(self):
+        remote = FakeRemote({("python3",): RENDERED_TWO_SERVICES})
+        lifecycle(remote).start("appwrite")
+        render, up = remote.calls[0], remote.calls[-1]
+        self.assertEqual(render[:2], ["python3", "-c"])
+        self.assertEqual(up[-4:], ["-f", "/r/lan.override.yml", "up", "-d"])
+
+    def test_preflight_refuses_any_control_prefix_other_than_the_owner_sudoers_rule(self):
+        bad = specs()
+        bad["trailbase"]["control"] = ["systemctl"]
+        with self.assertRaisesRegex(ValueError, "owner-approved"):
+            lc.LanLifecycle(bad, lan_ip=LAN, remote=FakeRemote())
+
+    def test_preflight_refuses_a_native_unit_other_than_the_trailbase_unit(self):
+        bad = specs()
+        bad["trailbase"]["unit"] = "ssh.service"
+        with self.assertRaisesRegex(ValueError, "owner-approved unit"):
+            lc.LanLifecycle(bad, lan_ip=LAN, remote=FakeRemote())
+
+    def test_preflight_refuses_a_compose_platform_without_a_lan_override_location(self):
+        bad = specs()
+        del bad["ruxbase"]["lan_override"]
+        with self.assertRaisesRegex(ValueError, "LAN override location missing"):
+            lc.LanLifecycle(bad, lan_ip=LAN, remote=FakeRemote())
 
 
 class VerificationTests(unittest.TestCase):
@@ -160,6 +199,28 @@ class PreflightTests(unittest.TestCase):
         bad["ruxbase"]["port"] = 80
         with self.assertRaises(ValueError):
             lc.preflight(bad)
+
+
+class RuntimeBindingsTests(unittest.TestCase):
+    def test_compose_runtime_bindings_must_sit_on_the_lan_address(self):
+        inspected = json.dumps({"18080/tcp": [{"HostIp": LAN, "HostPort": "18080"}]})
+        remote = FakeRemote({("docker", "ps"): "c1\n", ("docker", "inspect"): inspected + "\n"})
+        lifecycle(remote).verify_bindings("appwrite")
+
+    def test_compose_runtime_loopback_binding_is_refused(self):
+        inspected = json.dumps({"18080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]})
+        remote = FakeRemote({("docker", "ps"): "c1\n", ("docker", "inspect"): inspected + "\n"})
+        with self.assertRaisesRegex(ValueError, "outside the LAN address"):
+            lifecycle(remote).verify_bindings("appwrite")
+
+    def test_native_listener_must_be_the_lan_address_only(self):
+        remote = FakeRemote({("ss",): f"LISTEN 0 4096 {LAN}:4000 0.0.0.0:*\n"})
+        lifecycle(remote).verify_bindings("trailbase")
+
+    def test_native_wildcard_listener_is_refused(self):
+        remote = FakeRemote({("ss",): "LISTEN 0 4096 0.0.0.0:4000 0.0.0.0:*\n"})
+        with self.assertRaises(ValueError):
+            lifecycle(remote).verify_bindings("trailbase")
 
 
 if __name__ == "__main__":

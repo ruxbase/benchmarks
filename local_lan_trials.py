@@ -20,6 +20,7 @@ import local_lan_lifecycle as lc
 import local_lan_rehearsal as lr
 import local_lan_runner as rn
 import local_lan_sequence as seq
+import local_lan_verify as lv
 import read_bench as rb
 from local_lan_profile import private_lan_address
 
@@ -61,10 +62,11 @@ def phase_directory(root, stamp, platform, mode, phase):
     return run_dir / f"{platform}-{mode}-{phase}"
 
 
-def _platform_args(platform, settings):
+def _platform_args(platform, settings, host):
+    """Credential-fetch arguments. The SUT endpoint host is the LAN address, so tokens come from the bound endpoint."""
     return argparse.Namespace(platform=platform, users_file=settings["users_file"],
                               user_email=settings.get("user_email", lr.DEFAULT_USER_EMAIL),
-                              env_file=settings.get("env_file"), project=settings.get("project"))
+                              env_file=settings.get("env_file"), project=settings.get("project"), host=host)
 
 
 def _run_phase(row, *, config, lifecycle, phase, seconds, manifest, credentials, stamp):
@@ -91,7 +93,7 @@ def _run_trial(row, *, config, stamp, lifecycle=None):
     settings = config["platforms"][row["platform"]]
     manifest = dataset.verify(config["dataset"])
     remote = lr.remote_argv_runner(config["control_path"], config["ssh_target"])
-    credentials = lr.platform_env(_platform_args(row["platform"], settings), remote)
+    credentials = lr.platform_env(_platform_args(row["platform"], settings, config["lan_ip"]), remote)
     status = None
     for phase, seconds in (("warmup", row["warm_up_seconds"]), ("measured", row["seconds"])):
         status = _run_phase(row, config=config, lifecycle=lifecycle, phase=phase, seconds=seconds,
@@ -120,14 +122,24 @@ def run_campaign(config, *, stamp, confirm_lan_publish, lifecycle, runner=None):
     return rows, outcomes, seq.campaign_exit_code(outcomes, rows)
 
 
-# Fixture verifiers are attached in code, never read from JSON. Empty means preflight refuses to start.
-FIXTURE_VERIFIERS = {}
+# Live fixture and integrity verifiers, one per platform, attached in code and never read from JSON.
+# Each re-reads the platform through the LAN endpoint (local_lan_verify); no receipt satisfies a check.
+FIXTURE_VERIFIERS = {platform: lv.verifier_for for platform in camp.PLATFORM_ORDER}
 
 
-def lifecycle_specs(config):
-    """Per-platform lifecycle specs from the private config, with the code-side fixture verifiers attached."""
+def sut_runner(config):
+    """SUT argv runner with the verification timeout. Built per call, so no SSH runner exists before preflight."""
+    return lambda argv, stdin=None: lr.remote_argv_runner(
+        config["control_path"], config["ssh_target"], timeout=lv.SCAN_TIMEOUT_SECONDS)(argv, stdin)
+
+
+def lifecycle_specs(config, remote):
+    """Per-platform lifecycle specs with the live verifiers attached. Building them runs no SUT command."""
     _require(isinstance(config.get("lifecycle"), dict), "config missing lifecycle specs")
-    return {platform: dict(config["lifecycle"][platform], verify=FIXTURE_VERIFIERS.get(platform))
+    for platform in camp.PLATFORM_ORDER:
+        _require(platform in FIXTURE_VERIFIERS, f"{platform}: fixture verifier not wired; refusing to start")
+    return {platform: dict(config["lifecycle"][platform],
+                           verify=FIXTURE_VERIFIERS[platform](platform, config, remote))
             for platform in camp.PLATFORM_ORDER}
 
 
@@ -166,7 +178,7 @@ def main(argv=None):
                         help="the owner has applied the firewall and authorized the LAN publish")
     args = parser.parse_args(argv)
     config = load_config(args.config)
-    specs = lifecycle_specs(config)
+    specs = lifecycle_specs(config, sut_runner(config))
     lc.preflight(specs)  # refuses before any SUT command (the SSH runner below is built only after this passes)
     adapter = lc.LanLifecycle(specs, lan_ip=config["lan_ip"],
                               remote=lr.remote_argv_runner(config["control_path"], config["ssh_target"]))
