@@ -141,6 +141,28 @@ class InterimLimitsTests(unittest.TestCase):
         self.assertNotIn("ports:", text)
 
 
+class ApprovedMemoryAdjustmentTests(unittest.TestCase):
+    """Owner-approved redistribution inside the unchanged 5 CPU / 6144 MiB envelope (2026-12-17)."""
+
+    def test_api_and_task_containers_carry_the_approved_memory(self):
+        self.assertEqual(la.LIMITS["appwrite"], (0.5, 1024))
+        for name in ("appwrite-task-interval", "appwrite-task-maintenance", "appwrite-task-scheduler"):
+            with self.subTest(service=name):
+                self.assertEqual(la.LIMITS[name], (0.05, 256))
+
+    def test_exiftool_keeps_its_warm_up_memory_and_other_services_are_unchanged(self):
+        self.assertEqual(la.LIMITS["appwrite-exiftool"], (0.1, 128))
+        self.assertEqual(la.LIMITS["postgresql"], (1.0, 1024))
+
+    def test_totals_are_6016_mib_and_4_10_cpus_inside_the_ceiling(self):
+        memory = sum(mib for _, mib in la.LIMITS.values())
+        cpus = round(sum(cpu for cpu, _ in la.LIMITS.values()), 2)
+        self.assertEqual(memory, 6016)
+        self.assertEqual(cpus, 4.10)
+        self.assertLessEqual(memory, la.MEMORY_CEILING_MIB)
+        self.assertLessEqual(cpus, la.CPU_CEILING)
+
+
 class InstallerTests(unittest.TestCase):
     def args(self, **overrides):
         options = {"folder": Path("/private/appwrite"), "uid": 1000, "gid": 1000, "docker_gid": 104,

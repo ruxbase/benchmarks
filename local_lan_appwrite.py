@@ -58,10 +58,10 @@ ALLOWED_REASONS = ("official API readiness deadline exceeded", "one platform at 
                    "fresh project required: existing containers, volumes or networks",
                    "approved loopback ports must be free")
 
-# Interim per-service (cpus, memory MiB). Zero swap. Sums to 4.10 CPU and 4896 MiB, inside the
-# envelope. Replaced by the owner-created aggregate slice before any measured run.
+# Interim per-service (cpus, memory MiB). Zero swap. Sums to 4.10 CPU and 6016 MiB, inside the envelope
+# (owner-approved 2026-12-17 redistribution). Replaced by the owner-created aggregate slice before measured runs.
 LIMITS = {
-    "appwrite": (0.5, 384),
+    "appwrite": (0.5, 1024),
     "appwrite-autogravity": (0.05, 128),
     "appwrite-browser": (0.1, 256),
     "appwrite-console": (0.1, 128),
@@ -69,9 +69,9 @@ LIMITS = {
     "appwrite-geo": (0.1, 256),
     "appwrite-mqtt": (0.1, 128),
     "appwrite-realtime": (0.25, 256),
-    "appwrite-task-interval": (0.05, 96),
-    "appwrite-task-maintenance": (0.05, 96),
-    "appwrite-task-scheduler": (0.05, 96),
+    "appwrite-task-interval": (0.05, 256),
+    "appwrite-task-maintenance": (0.05, 256),
+    "appwrite-task-scheduler": (0.05, 256),
     "appwrite-worker": (0.25, 256),
     "appwrite-worker-executions": (0.1, 128),
     "appwrite-worker-mails": (0.1, 128),
