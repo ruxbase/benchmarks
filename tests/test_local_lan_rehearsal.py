@@ -252,5 +252,109 @@ class TrailBaseTokenScriptTests(unittest.TestCase):
         self.assertEqual(seen["path"], "/api/auth/v1/login")
 
 
+APPWRITE_PROJECT = "rbbench-appwrite-lan"
+
+
+class AppwriteRehearsalTests(unittest.TestCase):
+    def test_appwrite_rehearsal_targets_the_gateway_on_loopback(self):
+        self.assertEqual(rh.SUT_PORTS["appwrite"], 18080)
+        self.assertEqual(rh.forward_spec(TUNNEL, rh.SUT_PORTS["appwrite"]), "127.0.0.1:28090:127.0.0.1:18080")
+
+    def test_appwrite_credentials_are_a_jwt_and_the_benchmark_project(self):
+        seen = []
+
+        def run(argv, stdin=None):
+            seen.append(argv)
+            return "aaa.bbb.ccc\n"
+
+        env = rh.fetch_appwrite_env(run, users_file="/u.json", user_email=USER_EMAIL, port=18080,
+                                    project=APPWRITE_PROJECT)
+        self.assertEqual(env, {"BENCH_USER_TOKEN": "aaa.bbb.ccc", "BENCH_APPWRITE_PROJECT": APPWRITE_PROJECT})
+        self.assertEqual(seen[0][-1], APPWRITE_PROJECT)
+
+    def test_appwrite_project_must_be_a_benchmark_project_name(self):
+        def run(argv, stdin=None):
+            return "aaa.bbb.ccc"
+
+        with self.assertRaises(ValueError):
+            rh.fetch_appwrite_env(run, users_file="/u.json", user_email=USER_EMAIL, port=18080,
+                                  project="bad;rm -rf /")
+
+
+class AppwriteTokenScriptTests(unittest.TestCase):
+    """Runs the real remote script against a loopback stub of the two Appwrite account routes."""
+
+    def serve(self, seen):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Stub(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                seen.setdefault("paths", []).append(self.path)
+                seen["project"] = self.headers.get("X-Appwrite-Project")
+                if self.path == "/v1/account/sessions/email":
+                    if json.loads(body).get("password") != "good-pw":
+                        return self.reply(401, {"message": "invalid credentials"})
+                    return self.reply(201, {"userId": "u1"},
+                                      cookie=f"a_session_{APPWRITE_PROJECT}=c2Vzc2lvbg%3D%3D; Path=/")
+                if self.path == "/v1/account/jwts":
+                    seen["cookie"] = self.headers.get("Cookie")
+                    return self.reply(201, {"jwt": "stub.jwt.value"})
+                return self.reply(404, {})
+
+            def reply(self, status, payload, cookie=None):
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                if cookie:
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def run_script(self, password):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+
+        seen = {}
+        server = self.serve(seen)
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                users = pathlib.Path(root, "users.json")
+                users.write_text(json.dumps({"u1": {"email": USER_EMAIL, "password": password}}))
+                result = subprocess.run(
+                    [sys.executable, "-", str(users), USER_EMAIL, str(server.server_port), APPWRITE_PROJECT],
+                    input=rh.APPWRITE_TOKEN_SCRIPT, capture_output=True, text=True, timeout=30)
+        finally:
+            server.shutdown()
+            server.server_close()
+        return result, seen
+
+    def test_token_script_returns_only_the_jwt_after_session_login(self):
+        result, seen = self.run_script("good-pw")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "stub.jwt.value")
+        self.assertEqual(seen["paths"], ["/v1/account/sessions/email", "/v1/account/jwts"])
+        self.assertEqual(seen["project"], APPWRITE_PROJECT)
+        self.assertIn(f"a_session_{APPWRITE_PROJECT}=", seen["cookie"])
+
+    def test_rejected_login_fails_without_printing_a_credential(self):
+        result, _ = self.run_script("wrong-pw")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("wrong-pw", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

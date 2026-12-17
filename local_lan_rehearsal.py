@@ -8,6 +8,7 @@ origin_kind=TUNNEL_REHEARSAL and are never LAN measurements.
 
 import argparse
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -101,6 +102,14 @@ def fetch_user_token(run, *, users_file, user_email, port):
     return _single_value(run(["python3", "-", users_file, user_email, str(port)], TOKEN_SCRIPT))
 
 
+def fetch_appwrite_env(run, *, users_file, user_email, port, project):
+    """Appwrite: session login then JWT for one seeded user. Returns the JWT and the benchmark project."""
+    if not APPWRITE_PROJECT_PATTERN.fullmatch(project):
+        raise ValueError("appwrite project must be a benchmark project name")
+    token = _single_value(run(["python3", "-", users_file, user_email, str(port), project], APPWRITE_TOKEN_SCRIPT))
+    return {"BENCH_USER_TOKEN": token, "BENCH_APPWRITE_PROJECT": project}
+
+
 def fetch_supabase_env(run, *, users_file, user_email, env_file, port):
     """Supabase: GoTrue password login for one seeded user, plus the public anon key from the SUT env file."""
     token = _single_value(run(["python3", "-", users_file, user_email, str(port), env_file], SUPABASE_TOKEN_SCRIPT))
@@ -118,7 +127,10 @@ def rehearsal_samplers(run_mac, run_sut, project=None, native_pid=None):
 
 SUPABASE_GATEWAY_PORT = 18080
 TRAILBASE_PORT = 4000
-SUT_PORTS = {"ruxbase": SUT_APP_PORT, "supabase": SUPABASE_GATEWAY_PORT, "trailbase": TRAILBASE_PORT}
+APPWRITE_GATEWAY_PORT = 18080
+APPWRITE_PROJECT_PATTERN = re.compile(r"rbbench-[a-z0-9][a-z0-9-]{2,24}")
+SUT_PORTS = {"ruxbase": SUT_APP_PORT, "supabase": SUPABASE_GATEWAY_PORT, "trailbase": TRAILBASE_PORT,
+             "appwrite": APPWRITE_GATEWAY_PORT}
 TRAILBASE_TOKEN_SCRIPT = """\
 import json, sys, urllib.request
 users_path, email, port = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -159,6 +171,39 @@ try:
 except Exception:
     sys.exit("authentication failed")
 sys.stdout.write(result["access_token"])
+"""
+
+
+APPWRITE_TOKEN_SCRIPT = """\
+import json, sys, urllib.request
+users_path, email, port, project = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+with open(users_path, encoding="utf-8") as fp:
+    users = json.load(fp)
+matches = [entry for entry in users.values() if entry["email"] == email]
+if len(matches) != 1:
+    sys.exit("user not found")
+headers = {"Content-Type": "application/json", "X-Appwrite-Project": project, "Origin": "http://localhost"}
+base = f"http://127.0.0.1:{port}"
+body = json.dumps({"email": email, "password": matches[0]["password"]}).encode()
+try:
+    login = urllib.request.Request(base + "/v1/account/sessions/email", data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(login, timeout=10) as response:
+        cookies = response.headers.get_all("Set-Cookie") or []
+    from http.cookies import SimpleCookie
+    jar = SimpleCookie()
+    for value in cookies:
+        jar.load(value)
+    name = "a_session_" + project
+    if name not in jar:
+        sys.exit("session cookie missing")
+    cookie = name + "=" + jar[name].coded_value
+    jwt = urllib.request.Request(base + "/v1/account/jwts", data=b"{}",
+                                 headers={**headers, "Cookie": cookie}, method="POST")
+    with urllib.request.urlopen(jwt, timeout=10) as response:
+        result = json.loads(response.read())
+except Exception:
+    sys.exit("authentication failed")
+sys.stdout.write(result["jwt"])
 """
 
 
@@ -223,7 +268,7 @@ def parse_args(argv):
     parser.add_argument("--out-root", required=True, help="parent of the new private trial directory")
     parser.add_argument("--users-file", required=True, help="SUT path to users.local.json (mode 0600)")
     parser.add_argument("--user-email", default=DEFAULT_USER_EMAIL)
-    parser.add_argument("--project", help="benchmark compose project name (ruxbase, supabase)")
+    parser.add_argument("--project", help="benchmark compose project name (ruxbase, supabase, appwrite)")
     parser.add_argument("--trail-pid", type=int, help="native TrailBase process id on the SUT (trailbase)")
     parser.add_argument("--ssh-target", required=True, help="SSH alias with an open ControlMaster")
     parser.add_argument("--control-path", required=True)
@@ -240,6 +285,9 @@ def platform_env(args, remote):
     if args.platform == "trailbase":
         return fetch_trailbase_env(remote, users_file=args.users_file, user_email=args.user_email,
                                    port=TRAILBASE_PORT)
+    if args.platform == "appwrite":
+        return fetch_appwrite_env(remote, users_file=args.users_file, user_email=args.user_email,
+                                  port=APPWRITE_GATEWAY_PORT, project=args.project)
     return {"BENCH_USER_TOKEN": fetch_user_token(remote, users_file=args.users_file, user_email=args.user_email,
                                                  port=SUT_APP_PORT)}
 
