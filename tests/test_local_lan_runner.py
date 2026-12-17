@@ -326,6 +326,23 @@ class MutationEnforcementTests(unittest.TestCase):
         self.assertFalse(receipt["mutation"]["verified"])
         self.assertTrue((self.root / "unreadable" / "trial-receipt.json").is_file())
 
+    def test_a_summary_whose_status_cannot_be_read_is_invalid_and_leaves_a_receipt(self):
+        real_is_file = Path.is_file
+
+        def unstatable_summary(path):
+            if path.name == "k6-summary.json":
+                raise PermissionError("stat denied")
+            return real_is_file(path)
+
+        with mock.patch.object(Path, "is_file", new=unstatable_summary):
+            # The manifest walk stats the same file after the receipt is written, so its error surfaces loudly.
+            with self.assertRaises(PermissionError):
+                self._trial(_summary(MIXED_WRITES), "unstatable")
+        receipt = json.loads((self.root / "unstatable" / "trial-receipt.json").read_text())
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_UNREADABLE")
+        self.assertFalse(receipt["mutation"]["verified"])
+
     def test_a_timed_out_mixed_trial_still_records_its_write_accounting(self):
         def timed_out(*args, **kwargs):
             Path(kwargs["env"]["BENCH_SUMMARY_PATH"]).write_text(json.dumps(_summary(MIXED_WRITES)))

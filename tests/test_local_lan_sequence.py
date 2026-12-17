@@ -272,6 +272,7 @@ class CompletedSlotTests(unittest.TestCase):
         lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): seq.SharedFailure("slice went away")})
         rows, outcomes, _, _ = run(lifecycle, CrashingRunner())
         self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(outcomes["ruxbase"]["trial_reason"], "k6 driver crashed")
         self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
 
 

@@ -207,9 +207,17 @@ def run_sequence(lifecycle, runner, blocked=BLOCKED_PLATFORMS):
             _run_platform(platform, lifecycle, runner, record, blocked)
         except SharedFailure as exc:
             stopped_by = str(exc)
-            kept_rows = record.get(platform, (_marked(platform, NOT_RUN_STOPPED), None))[0]
-            record[platform] = (kept_rows, {"state": STATE_SHARED, "reason": stopped_by})
+            kept_rows, earlier = record.get(platform, (_marked(platform, NOT_RUN_STOPPED), {}))
+            record[platform] = (kept_rows, _shared_outcome(stopped_by, earlier))
     return _assemble(record), {platform: record[platform][1] for platform in camp.PLATFORM_ORDER}
+
+
+def _shared_outcome(stopped_by, earlier):
+    """Shared-failure outcome. A trial that had already raised keeps its own reason as trial_reason."""
+    outcome = {"state": STATE_SHARED, "reason": stopped_by}
+    if earlier.get("state") == STATE_PLATFORM:
+        outcome["trial_reason"] = earlier["reason"]
+    return outcome
 
 
 def _assemble(record):

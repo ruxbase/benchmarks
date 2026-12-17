@@ -189,9 +189,9 @@ def _mutation_record(result):
 def _read_summary(out, workload, seconds):
     """Return (evidence, stage, reason). Evidence holds counts and the write record; stage is the first failed check."""
     summary = out / "k6-summary.json"
-    if not summary.is_file():
-        return None, "SUMMARY_MISSING", None
     try:
+        if not summary.is_file():
+            return None, "SUMMARY_MISSING", None
         raw = json.loads(summary.read_text())
     except OSError as exc:
         return None, "SUMMARY_UNREADABLE", str(exc)
