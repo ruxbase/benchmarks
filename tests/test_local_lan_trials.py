@@ -1,5 +1,6 @@
 """LOCAL_BARE_METAL_LAN trial runner: origin rules, publish gate, preflight and trial count."""
 
+import io
 import json
 import tempfile
 import unittest
@@ -163,6 +164,21 @@ class ConfigTests(unittest.TestCase):
             path.write_text(json.dumps(config), encoding="utf-8")
             with self.assertRaises(ValueError):
                 lt.load_config(path)
+
+
+class CliRefusalTests(unittest.TestCase):
+    def test_a_deliberate_refusal_exits_two_with_its_message_and_no_traceback(self):
+        err = io.StringIO()
+        with mock.patch.object(lt, "main", side_effect=ValueError("LAN publish requires explicit owner confirmation")), \
+                mock.patch("sys.stderr", err):
+            code = lt.cli([])
+        self.assertEqual(code, 2)
+        self.assertIn("LAN publish requires explicit owner confirmation", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_a_successful_run_returns_the_campaign_exit_code(self):
+        with mock.patch.object(lt, "main", return_value=0):
+            self.assertEqual(lt.cli([]), 0)
 
 
 if __name__ == "__main__":

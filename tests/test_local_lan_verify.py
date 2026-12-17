@@ -1,8 +1,11 @@
 """Live fixture and integrity verification: persisted content and ordinary-user authorization, read-only."""
+import http.server
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -35,6 +38,13 @@ def table_reports(modules):
 
 def local_hashes(names):
     return {name: lv._local_sha256(f"{name}.py") for name in names}
+
+
+RUXBASE_MODULES = ("dataset", "seed_ruxbase")
+APPWRITE_MODULES = ("competitor_fixtures", "dataset", "seed_appwrite")
+RUXBASE_SETTINGS = {"bench_dir": "/home/az/lbm/bench", "admin_env": "/srv/admin.env"}
+APPWRITE_SETTINGS = {"bench_dir": "/home/az/lbm/bench", "key_file": "/srv/setup-key.local.json",
+                     "project": "rbbench-lan3"}
 
 
 class RemoteTimeoutTests(unittest.TestCase):
@@ -190,55 +200,153 @@ class PersistedScanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "every table"):
             lv._scan_trailbase(target("trailbase", remote=lambda argv, stdin=None: short, settings=config))
 
-    def test_ruxbase_scan_checks_every_table_with_the_admin_token_on_the_lan_host(self):
-        clients, tokens = [], []
+    def test_ruxbase_scan_runs_on_the_sut_and_never_calls_the_api_from_the_mac(self):
+        seen = {}
 
-        def verify_table(client, table, manifest, token, **_):
-            clients.append(client.host)
-            tokens.append(token)
+        def remote(argv, stdin=None):
+            seen["argv"], seen["stdin"] = argv, stdin
+            return table_reports(local_hashes(RUXBASE_MODULES))
 
-        with mock.patch.object(lv.sr, "verify_table", side_effect=verify_table):
-            lv._scan_ruxbase(target("ruxbase", remote=lambda argv, stdin=None: "admin-token",
-                                    settings={"admin_env": "/srv/admin.env"}))
-        self.assertEqual(len(clients), len(dataset.TABLES))
-        self.assertEqual(set(clients), {LAN_HOST})
-        self.assertEqual(set(tokens), {"admin-token"})
+        with mock.patch.object(lv.sr, "Client", side_effect=AssertionError("API called from the Mac")):
+            lv._scan_ruxbase(target("ruxbase", remote=remote, settings=RUXBASE_SETTINGS))
+        self.assertEqual(seen["argv"][:2], ["python3", "-c"])
+        self.assertIn(RUXBASE_SETTINGS["admin_env"], seen["argv"])
+        self.assertEqual(json.loads(seen["stdin"]), MANIFEST)
 
-    def test_ruxbase_scan_requests_the_per_table_digest_for_every_table(self):
-        evidence_seen = []
+    def test_ruxbase_scan_refuses_a_table_digest_that_differs_from_the_manifest(self):
+        tables = {name: dict(MANIFEST["tables"][name]) for name in dataset.TABLES}
+        tables["posts"]["sha256"] = "0" * 64
+        remote = lambda argv, stdin=None: json.dumps({"modules": local_hashes(RUXBASE_MODULES), "tables": tables})
+        with self.assertRaisesRegex(ValueError, "posts"):
+            lv._scan_ruxbase(target("ruxbase", remote=remote, settings=RUXBASE_SETTINGS))
 
-        def verify_table(client, table, manifest, token, *, evidence=None):
-            evidence_seen.append(evidence)
+    def test_ruxbase_scan_propagates_a_failure_reported_by_the_sut(self):
+        def remote(argv, stdin=None):
+            raise OSError("command failed: CalledProcessError")
 
-        with mock.patch.object(lv.sr, "verify_table", side_effect=verify_table):
-            lv._scan_ruxbase(target("ruxbase", remote=lambda argv, stdin=None: "admin-token",
-                                    settings={"admin_env": "/srv/admin.env"}))
-        self.assertEqual(len(evidence_seen), len(dataset.TABLES))
-        self.assertTrue(all(isinstance(item, dict) for item in evidence_seen))
+        with self.assertRaises(OSError):
+            lv._scan_ruxbase(target("ruxbase", remote=remote, settings=RUXBASE_SETTINGS))
 
-    def test_ruxbase_scan_propagates_a_mismatch_instead_of_passing(self):
-        with mock.patch.object(lv.sr, "verify_table", side_effect=ValueError("posts: persisted count mismatch")):
-            with self.assertRaisesRegex(ValueError, "count mismatch"):
-                lv._scan_ruxbase(target("ruxbase", remote=lambda argv, stdin=None: "admin-token",
-                                        settings={"admin_env": "/srv/admin.env"}))
+    def test_appwrite_scan_runs_on_the_sut_and_never_reads_the_setup_key_on_the_mac(self):
+        seen = {}
 
-    def test_appwrite_scan_uses_the_setup_key_on_the_lan_host_with_identity_mapping(self):
-        hosts, keys, mappings = [], [], []
+        def remote(argv, stdin=None):
+            seen["argv"] = argv
+            return table_reports(local_hashes(APPWRITE_MODULES))
 
-        def scan_table(client, table, manifest, mapping, key):
-            hosts.append(client.host)
-            keys.append(key)
-            mappings.append(mapping)
+        with mock.patch.object(lv.sa, "Client", side_effect=AssertionError("API called from the Mac")):
+            lv._scan_appwrite(target("appwrite", remote=remote, settings=APPWRITE_SETTINGS))
+        self.assertIn(APPWRITE_SETTINGS["key_file"], seen["argv"])
+        self.assertFalse(any("setup-key-value" in part for part in seen["argv"]))
 
-        remote = lambda argv, stdin=None: json.dumps({"key": "setup-key-value"})
-        with mock.patch.object(lv.sa, "scan_table", side_effect=scan_table):
-            lv._scan_appwrite(target("appwrite", remote=remote,
-                                     settings={"key_file": "/srv/setup-key.local.json", "project": "rbbench-lan3"}))
-        self.assertEqual(set(hosts), {LAN_HOST})
-        self.assertEqual(set(keys), {"setup-key-value"})
-        expected = {user["id"]: user["id"] for user in cf.canonical_users(MANIFEST)}
-        self.assertTrue(all(mapping == expected for mapping in mappings))
-        self.assertEqual(len(mappings), len(dataset.TABLES))
+
+class SutScriptsKeepCredentialsInsideTests(unittest.TestCase):
+    """Runs the SUT-side scripts locally against stub modules and a local login server. The credential must
+    reach the stub inside the process and must never appear in the script's output or errors."""
+    TOKEN = "superuser-token-never-leaves-the-sut"
+    KEY = "setup-key-never-leaves-the-sut"
+    DIGEST = {"rows": 1, "sha256": "stub"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bench = self.tmp.name
+        tables = repr(tuple(dataset.TABLES))
+        self.write("dataset.py", f"TABLES = {tables}\n")
+        self.write("seed_ruxbase.py", RUXBASE_STUB.replace("@TOKEN@", self.TOKEN))
+        self.write("competitor_fixtures.py", "def canonical_users(manifest):\n    return [{'id': 'u1'}]\n")
+        self.write("seed_appwrite.py", APPWRITE_STUB.replace("@KEY@", self.KEY))
+        self.env = self.write("admin.env", "BENCH_ADMIN_EMAIL=admin@example.test\nBENCH_ADMIN_PASSWORD=pw-value\n")
+        self.key_file = self.write("setup-key.local.json", json.dumps({"key": self.KEY}))
+        self.port = self.start_login_server()
+
+    def write(self, name, text):
+        path = os.path.join(self.bench, name)
+        with open(path, "w", encoding="utf-8") as fp:
+            fp.write(text)
+        return path
+
+    def start_login_server(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LoginHandler)
+        server.token = self.TOKEN
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def run_ruxbase(self, manifest):
+        argv = [sys.executable, "-c", lv.RUXBASE_SCAN_SCRIPT, self.bench, self.env, str(self.port),
+                "127.0.0.1", "900"]
+        return subprocess.run(argv, input=json.dumps(manifest), capture_output=True, text=True, timeout=60)
+
+    def test_ruxbase_script_uses_the_superuser_token_and_prints_only_digests(self):
+        done = self.run_ruxbase({"fail": False})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(self.TOKEN, done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(set(report["tables"]), set(dataset.TABLES))
+        self.assertEqual(report["tables"][dataset.TABLES[0]], self.DIGEST)
+
+    def test_ruxbase_script_reports_only_the_failure_class_and_keeps_the_token_out(self):
+        done = self.run_ruxbase({"fail": True})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("persisted scan failed: ValueError", done.stderr)
+        self.assertNotIn(self.TOKEN, done.stdout + done.stderr)
+
+    def test_appwrite_script_uses_the_setup_key_and_prints_only_digests(self):
+        argv = [sys.executable, "-c", lv.APPWRITE_SCAN_SCRIPT, self.bench, self.key_file, str(self.port),
+                "127.0.0.1", "rbbench-lan3", "900"]
+        done = subprocess.run(argv, input=json.dumps(MANIFEST), capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(self.KEY, done.stdout + done.stderr)
+        self.assertEqual(set(json.loads(done.stdout)["tables"]), set(dataset.TABLES))
+
+
+RUXBASE_STUB = """\
+TOKEN = "@TOKEN@"
+
+
+class Client:
+    def __init__(self, port, seconds, host="127.0.0.1"):
+        self.port, self.host = port, host
+
+
+def verify_table(client, table, manifest, token, *, evidence=None):
+    if token != TOKEN:
+        raise ValueError("superuser token was not passed through")
+    if manifest.get("fail"):
+        raise ValueError("posts: persisted digest mismatch")
+    evidence[table] = {"rows": 1, "sha256": "stub"}
+    return 1
+"""
+
+APPWRITE_STUB = """\
+KEY = "@KEY@"
+
+
+class Client:
+    def __init__(self, port, project, seconds, host="127.0.0.1"):
+        self.host = host
+
+
+def scan_table(client, table, manifest, mapping, key):
+    if key != KEY:
+        raise ValueError("setup key was not passed through")
+    return {"rows": 1, "sha256": "stub"}
+"""
+
+
+class LoginHandler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = json.dumps({"token": self.server.token}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
 
 
 class CampaignWiringTests(unittest.TestCase):

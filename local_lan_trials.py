@@ -11,6 +11,7 @@ before any SUT command when a fixture verifier or runtime identity is missing.
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -190,5 +191,14 @@ def main(argv=None):
     return code
 
 
+def cli(argv=None):
+    """Exit 2 with the refusal message for a deliberate refusal, so no traceback reaches the operator."""
+    try:
+        return main(argv)
+    except ValueError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())

@@ -3,8 +3,9 @@
 
 Every call re-reads the platform as it stands, and a stored receipt never satisfies a check. Two proofs:
   1. persisted content: every table's canonical row count and SHA-256 digest against the dataset manifest,
-     read where the data lives (ruxbase and appwrite through their API, trailbase from the SUT SQLite depot,
-     supabase from its Postgres container), including the native auth association;
+     read where the data lives (ruxbase and appwrite through their API from inside the SUT, so superuser and setup
+     credentials never leave it; trailbase from the SUT SQLite depot; supabase from its Postgres container),
+     including the native auth association;
   2. ordinary-user authorization: the seeded user's own record reads back exactly, another tenant's record
      is denied, and an anonymous request is denied. Only GET requests are sent.
 The lifecycle runs the same proof before each workload (fixture) and after it (integrity).
@@ -40,27 +41,59 @@ SQLITE_SCAN_MODULES = ("dataset", "live_fixture_scan")
 
 # SUT-side scripts run as `python3 -c SCRIPT ...`, so stdin carries the manifest. Each prints one JSON
 # object (or a fixed failure message) and never prints a credential.
-ADMIN_TOKEN_SCRIPT = """\
-import json, sys, urllib.request
-env_path, port, host = sys.argv[1], sys.argv[2], sys.argv[3]
-values = {}
-for line in open(env_path, encoding="utf-8"):
-    if "=" in line and not line.lstrip().startswith("#"):
-        key, _, value = line.strip().partition("=")
-        values[key] = value.strip().strip('"').strip("'")
-email, password = values.get("BENCH_ADMIN_EMAIL"), values.get("BENCH_ADMIN_PASSWORD")
-if not email or not password:
-    sys.exit("admin credentials missing")
-body = json.dumps({"identity": email, "password": password}).encode()
-request = urllib.request.Request(
-    f"http://{host}:{port}/api/collections/_superusers/auth-with-password",
-    data=body, headers={"Content-Type": "application/json"}, method="POST")
-try:
+# Privileged persisted scans run inside the SUT, so superuser and setup credentials never leave it. Each
+# script takes its settings as argv, reads the manifest on stdin, prints one JSON object with module hashes and
+# canonical per-table counts and digests, or prints a fixed failure class and exits non-zero.
+RUXBASE_SCAN_SCRIPT = """\
+import hashlib, json, sys, urllib.request
+bench, env_path, port, host, deadline = sys.argv[1:6]
+sys.path.insert(0, bench)
+import dataset, seed_ruxbase as sr
+manifest = json.load(sys.stdin)
+def admin_token():
+    values = {}
+    for line in open(env_path, encoding="utf-8"):
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, _, value = line.strip().partition("=")
+            values[key] = value.strip().strip('"').strip("'")
+    email, password = values.get("BENCH_ADMIN_EMAIL"), values.get("BENCH_ADMIN_PASSWORD")
+    if not email or not password:
+        raise ValueError("admin credentials missing")
+    body = json.dumps({"identity": email, "password": password}).encode()
+    request = urllib.request.Request(
+        f"http://{host}:{port}/api/collections/_superusers/auth-with-password",
+        data=body, headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(request, timeout=10) as response:
-        result = json.loads(response.read())
-except Exception:
-    sys.exit("authentication failed")
-sys.stdout.write(result["token"])
+        return json.loads(response.read())["token"]
+try:
+    token = admin_token()
+    client = sr.Client(int(port), int(deadline), host=host)
+    digests = {}
+    for table in dataset.TABLES:
+        sr.verify_table(client, table, manifest, token, evidence=digests)
+except Exception as exc:
+    sys.exit("persisted scan failed: " + type(exc).__name__ + ": " + str(exc)[:200])
+modules = {m.__name__: hashlib.sha256(open(m.__file__, "rb").read()).hexdigest() for m in (dataset, sr)}
+sys.stdout.write(json.dumps({"modules": modules, "tables": digests}, sort_keys=True))
+"""
+
+APPWRITE_SCAN_SCRIPT = """\
+import hashlib, json, sys
+bench, key_path, port, host, project, deadline = sys.argv[1:7]
+sys.path.insert(0, bench)
+import competitor_fixtures as cf, dataset, seed_appwrite as sa
+manifest = json.load(sys.stdin)
+try:
+    key = json.load(open(key_path, encoding="utf-8")).get("key")
+    if not isinstance(key, str) or not key:
+        raise ValueError("appwrite setup key missing")
+    client = sa.Client(int(port), project, int(deadline), host=host)
+    mapping = {user["id"]: user["id"] for user in cf.canonical_users(manifest)}
+    digests = {table: sa.scan_table(client, table, manifest, mapping, key) for table in dataset.TABLES}
+except Exception as exc:
+    sys.exit("persisted scan failed: " + type(exc).__name__ + ": " + str(exc)[:200])
+modules = {m.__name__: hashlib.sha256(open(m.__file__, "rb").read()).hexdigest() for m in (cf, dataset, sa)}
+sys.stdout.write(json.dumps({"modules": modules, "tables": digests}, sort_keys=True))
 """
 
 TRAILBASE_SCAN_SCRIPT = """\
@@ -147,14 +180,14 @@ def verify_platform(target):
 
 # --- persisted content -------------------------------------------------------------------------------
 
+RUXBASE_SCAN_MODULES = ("dataset", "seed_ruxbase")
+APPWRITE_SCAN_MODULES = ("competitor_fixtures", "dataset", "seed_appwrite")
+
+
 def _scan_ruxbase(target):
-    env_file = _setting(target, "admin_env")
-    admin = lr.single_value(target.remote(
-        ["python3", "-c", ADMIN_TOKEN_SCRIPT, env_file, str(target.port), target.host], None))
-    client = sr.Client(target.port, SCAN_DEADLINE_SECONDS, host=target.host)
-    digests = {}  # a dict enables the per-table SHA-256 comparison inside verify_table
-    for table in dataset.TABLES:
-        sr.verify_table(client, table, target.manifest, admin, evidence=digests)
+    argv = ["python3", "-c", RUXBASE_SCAN_SCRIPT, _setting(target, "bench_dir"), _setting(target, "admin_env"),
+            str(target.port), target.host, str(SCAN_DEADLINE_SECONDS)]
+    _check_digests(target, _sut_json(target, argv, RUXBASE_SCAN_MODULES)["tables"])
 
 
 def _scan_trailbase(target):
@@ -172,13 +205,16 @@ def _scan_supabase(target):
 
 
 def _scan_appwrite(target):
-    key = json.loads(target.remote(["cat", _setting(target, "key_file")], None)).get("key")
-    _require(isinstance(key, str) and key, "appwrite setup key missing")
-    client = sa.Client(target.port, _setting(target, "project"), SCAN_DEADLINE_SECONDS, host=target.host)
-    # Appwrite's canonical identity is the user's own id: the seeding path maps each user to itself.
-    mapping = {user["id"]: user["id"] for user in cf.canonical_users(target.manifest)}
-    for table in dataset.TABLES:
-        sa.scan_table(client, table, target.manifest, mapping, key)
+    argv = ["python3", "-c", APPWRITE_SCAN_SCRIPT, _setting(target, "bench_dir"), _setting(target, "key_file"),
+            str(target.port), target.host, _setting(target, "project"), str(SCAN_DEADLINE_SECONDS)]
+    _check_digests(target, _sut_json(target, argv, APPWRITE_SCAN_MODULES)["tables"])
+
+
+def _check_digests(target, tables):
+    """The SUT already compared each digest with the manifest; the Mac repeats the comparison on what came back."""
+    _require(set(tables) == set(dataset.TABLES), f"{target.platform} scan did not cover every table")
+    for name in dataset.TABLES:
+        _require(tables[name] == target.manifest["tables"][name], f"{target.platform}: {name} digest mismatch")
 
 
 def _sut_json(target, argv, modules):
