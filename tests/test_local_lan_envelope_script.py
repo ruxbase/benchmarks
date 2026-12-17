@@ -68,8 +68,18 @@ state = json.load(open(STATE)) if os.path.exists(STATE) else {{"chains": {{"DOCK
 args = sys.argv[1:]
 if args[:1] == ["status"]:
     print("Status: " + state.get("ufw_status", "active"))
+    print("Default: " + state.get("ufw_default", "deny (incoming), allow (outgoing), disabled (routed)"))
     for number, rule in enumerate(state["ufw"], 1):
         print("[%2d] %s" % (number, rule))
+    sys.exit(0)
+if args[:1] == ["--force"]:
+    args = args[1:]
+if args[:1] == ["delete"] and len(args) == 2 and args[1].isdigit():
+    index = int(args[1]) - 1
+    if index >= len(state["ufw"]):
+        sys.exit(1)
+    del state["ufw"][index]
+    json.dump(state, open(STATE, "w"), indent=1)
     sys.exit(0)
 verb, words = args[0], args[1:]
 if verb == "allow":
@@ -252,12 +262,16 @@ class EnvelopeFirewallTests(EnvelopeScriptTests):
         self.assertIn(UNRELATED, self.docker_rules())
         self.assertFalse(any("18901" in rule for rule in self.load_state()["ufw"]))
 
-    def test_remove_deletes_only_lbm_rules_and_keeps_unrelated_ones(self):
+    def test_remove_deletes_the_lbm_accept_and_native_rules_and_keeps_the_drop_rules(self):
+        # Deliberate change: LAN DROP rules stay after remove, so the published ports remain closed.
         self.seed(unrelated=True)
         self.apply_ok()
         result = self.run_script("remove")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.docker_rules(), [UNRELATED])
+        rules = self.docker_rules()
+        self.assertIn(UNRELATED, rules)
+        self.assertEqual(len([rule for rule in rules if "lbm-drop-lan-" in rule]), 2)
+        self.assertFalse(any("lbm-accept-mac-" in rule for rule in rules))
         self.assertEqual(self.load_state()["ufw"], [])
         self.assertTrue((self.systemd / "rbbenchbudget.slice").exists())
 
@@ -335,6 +349,65 @@ class EnvelopeVerificationTests(EnvelopeScriptTests):
         self.apply_ok()
         self.ss.write_text("LISTEN 0 4096 127.0.0.1:18090 0.0.0.0:*\n")
         self.assertEqual(self.run_script("status").returncode, 0)
+
+
+class EnvelopeReviewFindingTests(EnvelopeScriptTests):
+    """Regression tests for the independent review of the owner script (stale rules, verification, refusals)."""
+
+    def test_status_refuses_when_the_containment_rules_are_missing(self):
+        self.apply_ok()
+        self.state.write_text(json.dumps({"chains": {"DOCKER-USER": []}, "ufw": [], "ufw_status": "active"}))
+        result = self.run_script("status")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing containment rule", result.stderr)
+
+    def test_apply_refuses_when_the_ufw_default_incoming_policy_is_not_deny(self):
+        self.start_slice()
+        self.state.write_text(json.dumps({
+            "chains": {"DOCKER-USER": []}, "ufw": [], "ufw_status": "active",
+            "ufw_default": "allow (incoming), allow (outgoing), disabled (routed)"}))
+        result = self.run_script("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("default incoming policy must be deny", result.stderr)
+        self.assertEqual(self.docker_rules(), [])
+
+    def test_apply_refuses_an_untagged_rule_that_admits_tcp_4000(self):
+        self.seed(ufw=[f"in on {LAN_IF} from 192.168.50.99 to {SUT} port 4000 proto tcp"])
+        self.start_slice()
+        result = self.run_script("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("untagged UFW rule admits TCP 4000", result.stderr)
+        self.assertEqual(self.docker_rules(), [])
+
+    def test_status_refuses_an_untagged_rule_that_admits_tcp_4000(self):
+        self.apply_ok()
+        state = self.load_state()
+        state["ufw"].append(f"in on {LAN_IF} from 192.168.50.99 to {SUT} port 4000 proto tcp")
+        self.state.write_text(json.dumps(state))
+        result = self.run_script("status")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("untagged UFW rule admits TCP 4000", result.stderr)
+
+    def test_apply_removes_docker_accepts_from_an_earlier_generator(self):
+        old = (f"-i {LAN_IF} -s 192.168.50.99 -p tcp -m conntrack --ctstate NEW --ctorigdst {SUT} "
+               "--ctorigdstport 18090 -m comment --comment lbm-accept-mac-18090 -j ACCEPT")
+        self.state.write_text(json.dumps({"chains": {"DOCKER-USER": [old]}, "ufw": [], "ufw_status": "active"}))
+        self.apply_ok()
+        rules = self.docker_rules()
+        self.assertNotIn(old, rules)
+        self.assertTrue(any(f"-s {MAC} " in rule and "lbm-accept-mac-18090" in rule for rule in rules))
+
+    def test_apply_removes_the_native_rule_of_an_earlier_generator(self):
+        old = f"in on {LAN_IF} from 192.168.50.99 to {SUT} port 4000 proto tcp comment lbm-trailbase-from-mac"
+        self.state.write_text(json.dumps({"chains": {"DOCKER-USER": []}, "ufw": [old], "ufw_status": "active"}))
+        self.apply_ok()
+        self.assertEqual(self.load_state()["ufw"],
+                         [f"in on {LAN_IF} from {MAC} to {SUT} port 4000 proto tcp comment lbm-trailbase-from-mac"])
+
+    def test_leading_zero_octets_are_refused(self):
+        result = self.run_script("apply", LBM_GENERATOR_IP="192.168.050.10")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private IPv4", result.stderr)
 
 
 if __name__ == "__main__":

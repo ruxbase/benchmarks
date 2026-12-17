@@ -5,7 +5,7 @@
 #     LBM_RUN_USER=<ordinary-user> LBM_TRAIL_BIN=<absolute-path> LBM_TRAIL_DEPOT=<absolute-path> \
 #     bash scripts/local-lan/sut-envelope-and-firewall.sh apply
 #   sudo env <same addresses> bash scripts/local-lan/sut-envelope-and-firewall.sh status
-#   sudo env LBM_GENERATOR_IP=<mac-lan-ip> bash scripts/local-lan/sut-envelope-and-firewall.sh remove
+#   sudo env <same addresses as status> bash scripts/local-lan/sut-envelope-and-firewall.sh remove
 #
 # apply
 #   1. Writes /etc/systemd/system/rbbenchbudget.slice (CPUQuota=500%, MemoryMax=6442450944,
@@ -16,10 +16,13 @@
 #   4. DOCKER-USER: for Docker-published 18090 and 18080, accepts the Mac and drops other LAN
 #      sources. Matching uses the conntrack original destination, because DNAT rewrites the
 #      destination before DOCKER-USER runs.
-#   5. Prints read-only verification and fails on a wildcard listener on an approved port, or on
+#   5. Refuses unless UFW's default incoming policy is deny and no untagged rule admits TCP 4000.
+#      Removes rules left by an earlier generator address. Then prints read-only verification and
+#      fails on a wildcard listener on an approved port, or on
 #      a database port listening on the LAN address or a wildcard address.
 # status   Read-only verification.
-# remove   Deletes only lbm-tagged firewall rules. The slice and unit files stay; UFW stays enabled.
+# remove   Deletes the lbm ACCEPT rules and the native UFW rule. The LAN DROP rules stay, so published
+#          ports remain closed to the LAN. The slice and unit files stay; UFW stays enabled.
 #          Stop the TrailBase unit before removing rules.
 #
 # Firewall rules do not persist across reboot; re-run apply after one. The unit files persist.
@@ -48,7 +51,7 @@ die() {
 
 valid_ipv4() {
   local a b c d octet
-  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  [[ "$1" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
   IFS=. read -r a b c d <<< "$1"
   for octet in "$a" "$b" "$c" "$d"; do
     (( octet <= 255 )) || return 1
@@ -103,10 +106,16 @@ require_docker_user() {
   iptables -S DOCKER-USER >/dev/null 2>&1 || die "DOCKER-USER chain is missing; start Docker first"
 }
 
-require_ufw_active() {
-  local text
-  text="$(ufw status)" || die "cannot read UFW status"
+require_ufw_ready() {
+  local text line
+  text="$(ufw status verbose)" || die "cannot read UFW status"
   [[ "$text" == *"Status: active"* ]] || die "UFW must be active; this script does not enable or disable it"
+  [[ "$text" == *"Default: deny (incoming)"* ]] || die "UFW default incoming policy must be deny; native containment depends on it"
+  while IFS= read -r line; do
+    if [[ "$line" == *4000* && "$line" != *"$TAG_NATIVE"* ]]; then
+      die "an untagged UFW rule admits TCP 4000; remove it, then re-run"
+    fi
+  done <<< "$text"
 }
 
 write_if_changed() {
@@ -172,6 +181,36 @@ ufw_legacy_delete() {
     comment "$TAG_LEGACY_ASSESS" 2>/dev/null || true
 }
 
+native_rule_present() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$line" == *"$TAG_NATIVE"* && " $line " == *" $MAC_IP "* ]]; then
+      return 0
+    fi
+  done < <(ufw status numbered)
+  return 1
+}
+
+# Deletes the numbered UFW rules tagged for native TrailBase. With $1 set, that generator's rule is
+# kept, so apply removes only rules left by an earlier generator address.
+remove_native_allows() {
+  local keep="${1:-}" line number
+  local -a stale=()
+  while IFS= read -r line; do
+    if [[ "$line" == *"$TAG_NATIVE"* ]] && { [ -z "$keep" ] || [[ " $line " != *" $keep "* ]]; }; then
+      if [[ "$line" =~ ^\[[[:space:]]*([0-9]+)\] ]]; then
+        stale+=("${BASH_REMATCH[1]}")
+      fi
+    fi
+  done < <(ufw status numbered)
+  if [ "${#stale[@]}" -eq 0 ]; then
+    return 0
+  fi
+  for number in $(printf '%s\n' "${stale[@]}" | sort -rn); do
+    ufw --force delete "$number" || die "could not delete UFW rule $number"
+  done
+}
+
 drop_spec() {
   DROP_ARGS=(-i "$LAN_IF" -p tcp -m conntrack --ctstate NEW \
     --ctorigdst "$SUT_IP" --ctorigdstport "$1" \
@@ -195,6 +234,33 @@ ensure_docker_rules() {
     accept_spec "$port"
     iptables -C DOCKER-USER "${ACCEPT_ARGS[@]}" 2>/dev/null || iptables -I DOCKER-USER "${ACCEPT_ARGS[@]}"
   done
+}
+
+# True when a DOCKER-USER rule carries comment $1 and, if $2 is set, names $2 as its source.
+docker_rule_present() {
+  local comment="$1" source="${2:-}" line
+  while IFS= read -r line; do
+    [[ "$line" == *"--comment $comment "* ]] || continue
+    if [ -z "$source" ] || [[ "$line" == *" -s $source "* || "$line" == *" -s $source/32 "* ]]; then
+      return 0
+    fi
+  done < <(iptables -S DOCKER-USER)
+  return 1
+}
+
+# Deletes accept rules for the approved ports whose source is not the current generator.
+remove_stale_docker_accepts() {
+  local line
+  local -a words
+  while IFS= read -r line; do
+    [[ "$line" == "-A DOCKER-USER "* ]] || continue
+    [[ "$line" == *"--comment lbm-accept-mac-"* ]] || continue
+    if [[ "$line" == *" -s $MAC_IP "* || "$line" == *" -s $MAC_IP/32 "* ]]; then
+      continue
+    fi
+    read -r -a words <<< "${line#-A DOCKER-USER }"
+    iptables -D DOCKER-USER "${words[@]}"
+  done < <(iptables -S DOCKER-USER)
 }
 
 # Deletes DOCKER-USER rules whose comment contains $1. apply removes only the legacy tag,
@@ -255,8 +321,18 @@ verify_envelope() {
   check_cgroup_value memory.swap.max "$SWAP_MAX_BYTES"
 }
 
+require_containment_rules() {
+  local port
+  native_rule_present || die "missing containment rule: native UFW rule for TCP $NATIVE_PORT from the generator"
+  for port in $DOCKER_PORTS; do
+    docker_rule_present "lbm-accept-mac-$port" "$MAC_IP" || die "missing containment rule: ACCEPT for port $port from the generator"
+    docker_rule_present "lbm-drop-lan-$port" || die "missing containment rule: LAN DROP for port $port"
+  done
+}
+
 verify_firewall() {
   local port
+  require_containment_rules
   echo "ufw rules tagged lbm-:"
   ufw status numbered | awk '/lbm-/ { found = 1; print } END { if (!found) print "  none" }'
   echo "DOCKER-USER lbm rules:"
@@ -275,12 +351,14 @@ apply() {
   validate_native_paths
   require_root
   require_docker_user
-  require_ufw_active
+  require_ufw_ready
   install_envelope
   ufw_legacy_delete
   remove_docker_rules_matching "lbm-drop-lan-published"
   ufw_native_allow
   ensure_docker_rules
+  remove_stale_docker_accepts
+  remove_native_allows "$MAC_IP"
   verify_envelope
   verify_firewall
   echo "apply complete; UFW remains active; the TrailBase unit is not started"
@@ -289,7 +367,7 @@ apply() {
 status() {
   validate_addresses
   require_root
-  require_ufw_active
+  require_ufw_ready
   verify_envelope
   verify_firewall
 }
@@ -297,11 +375,10 @@ status() {
 remove() {
   validate_addresses
   require_root
-  ufw delete allow in on "$LAN_IF" from "$MAC_IP" to "$SUT_IP" port "$NATIVE_PORT" proto tcp \
-    comment "$TAG_NATIVE" 2>/dev/null || true
+  remove_native_allows
   ufw_legacy_delete
-  remove_docker_rules_matching "lbm-"
-  echo "removed lbm firewall rules; slice and unit files kept; UFW remains active"
+  remove_docker_rules_matching "lbm-accept-mac-"
+  echo "removed lbm ACCEPT and native UFW rules; LAN DROP rules kept so published ports stay closed; slice and unit files kept; UFW remains active"
 }
 
 case "$ACTION" in
