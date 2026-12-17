@@ -8,9 +8,11 @@ is missing or failing must classify as invalid evidence, never as a pass.
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import local_lan_runner as rn
 import read_bench as rb
@@ -28,6 +30,8 @@ if mode == "write-summary":
 if mode == "fail-with-summary":
     open(summary, "w").write(os.environ["FAKE_K6_SUMMARY"])
     sys.exit(3)
+if mode == "copy-summary":
+    open(summary, "w").write(open(os.environ["FAKE_K6_SOURCE"]).read())
 if mode == "write-garbage":
     open(summary, "w").write("{not json")
 sys.exit(0)
@@ -295,6 +299,46 @@ class MutationEnforcementTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "FAIL")
         self.assertFalse(receipt["mutation"]["verified"])
 
+    def test_a_deeply_nested_summary_is_invalid_and_still_gets_a_receipt(self):
+        nesting = 200_000  # deeper than the JSON parser's recursion limit
+        source = self.root / "nested.json"
+        source.write_text("[" * nesting + "]" * nesting)
+        env = dict(self.env, FAKE_K6_MODE="copy-summary", FAKE_K6_SOURCE=str(source))
+        receipt = rn.execute_trial(workload=self.mixed, out_dir=self.root / "nested", env=env, samplers={},
+                                   seconds=10, min_samples=0, trial_label="t1")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_PARSE")
+        self.assertFalse(receipt["mutation"]["verified"])
+        self.assertTrue((self.root / "nested" / "trial-receipt.json").is_file())
+
+    def test_an_unreadable_summary_is_invalid_and_still_gets_a_receipt(self):
+        real_read_text = Path.read_text
+
+        def unreadable_summary(path, *args, **kwargs):
+            if path.name == "k6-summary.json":
+                raise PermissionError("summary denied")
+            return real_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", new=unreadable_summary):
+            receipt = self._trial(_summary(MIXED_WRITES), "unreadable")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_UNREADABLE")
+        self.assertFalse(receipt["mutation"]["verified"])
+        self.assertTrue((self.root / "unreadable" / "trial-receipt.json").is_file())
+
+    def test_a_timed_out_mixed_trial_still_records_its_write_accounting(self):
+        def timed_out(*args, **kwargs):
+            Path(kwargs["env"]["BENCH_SUMMARY_PATH"]).write_text(json.dumps(_summary(MIXED_WRITES)))
+            raise subprocess.TimeoutExpired(cmd="k6", timeout=10)
+
+        with mock.patch.object(rn.subprocess, "run", side_effect=timed_out):
+            receipt = rn.execute_trial(workload=self.mixed, out_dir=self.root / "timeout", env=self.env,
+                                       samplers={}, seconds=10, min_samples=0, trial_label="t1",
+                                       k6_path=str(self.bin / "k6"))
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "K6_TIMEOUT")
+        self.assertIn("verified", receipt["mutation"])
+
 
 class NativeProcessAggregateTests(unittest.TestCase):
     def snapshot(self, t_ms, ticks, rss_kb, process=True):
@@ -316,10 +360,6 @@ class NativeProcessAggregateTests(unittest.TestCase):
 
         samples = [self.snapshot(0, 0, 0, process=False), self.snapshot(2000, 0, 0, process=False)]
         self.assertIsNone(runner.aggregate_sut(samples)["process"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class _FakeSampler:
@@ -383,3 +423,7 @@ class ReviewFindingTests(unittest.TestCase):
         paths = {entry["path"] for entry in manifest["files"]}
         self.assertIn("trial-receipt.json", paths)
         self.assertIn("plan.json", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

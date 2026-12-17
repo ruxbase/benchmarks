@@ -268,6 +268,12 @@ class CompletedSlotTests(unittest.TestCase):
         self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
         self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
 
+    def test_a_shared_failure_from_the_check_after_a_crash_keeps_completed_slots(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): seq.SharedFailure("slice went away")})
+        rows, outcomes, _, _ = run(lifecycle, CrashingRunner())
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_SHARED)
+        self.assertEqual(statuses_for(rows, "ruxbase")["read"], camp.DIAGNOSTIC_STATUS)
+
 
 class ExitCodeTests(unittest.TestCase):
     def test_pending_harness_rows_keep_the_campaign_from_reporting_success(self):
@@ -321,10 +327,6 @@ class PrepareOrderTests(unittest.TestCase):
         self.assertLess(calls.index("wait_ready"), calls.index("verify_bindings"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TrialErrorTests(unittest.TestCase):
     def test_an_unexpected_trial_error_is_recorded_for_its_platform_and_the_campaign_continues(self):
         class RaisingRunner(FakeRunner):
@@ -338,3 +340,7 @@ class TrialErrorTests(unittest.TestCase):
         self.assertEqual(outcomes["supabase"]["phase"], "trial")
         self.assertEqual(outcomes["trailbase"]["state"], "COMPLETED")
         self.assertEqual(len(rows), len(camp.MATRIX))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -193,7 +193,9 @@ def _read_summary(out, workload, seconds):
         return None, "SUMMARY_MISSING", None
     try:
         raw = json.loads(summary.read_text())
-    except ValueError:
+    except OSError as exc:
+        return None, "SUMMARY_UNREADABLE", str(exc)
+    except (ValueError, RecursionError):  # nesting past the parser's limit is unparseable, not a crash
         return None, "SUMMARY_PARSE", None
     if not isinstance(raw, dict):
         return None, "SUMMARY_VALIDATION", "summary is not a JSON object"

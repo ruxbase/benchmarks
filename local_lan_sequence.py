@@ -141,7 +141,10 @@ def _run_trials(platform, lifecycle, runner, record, others):
         record[platform] = (_partial_rows(platform, done), {})
         raise
     except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
-        record[platform] = (_partial_rows(platform, done), _outcome_after_crash(lifecycle, platform, str(exc)))
+        # Finished slots are stored before the check, so a shared failure raised by the check keeps them too.
+        partial = _partial_rows(platform, done)
+        record[platform] = (partial, {"state": STATE_PLATFORM, "phase": "trial", "reason": str(exc)})
+        record[platform] = (partial, _outcome_after_crash(lifecycle, platform, str(exc)))
         return
     # Trial rows are stored before the check, so a campaign stop during the check cannot drop them.
     record[platform] = (rows, {"state": STATE_COMPLETED})
