@@ -8,8 +8,10 @@ on the loopback model first; the transforms then apply the local-profile needs.
 
 import copy
 import ipaddress
+import json
 
 LOOPBACK = "127.0.0.1"
+SLICE = "rbbenchbudget.slice"
 GIB = 1024 ** 3
 COMMON_CPU_CORES = 5
 COMMON_MEMORY_BYTES = 6 * GIB
@@ -62,6 +64,52 @@ def publish_on_lan(model, lan_address, approved_ports):
     if moved == 0:
         raise ValueError("no approved published port found")
     return out
+
+
+def place_in_slice(model, slice_name=SLICE):
+    """Set cgroup_parent on every service so each container joins the shared parent slice."""
+    if slice_name != SLICE:
+        raise ValueError("only the owner-created shared slice is accepted")
+    out = copy.deepcopy(model)
+    for service in out["services"].values():
+        service["cgroup_parent"] = SLICE
+    return out
+
+
+def keep_only_approved_ports(model, approved_ports):
+    """Remove every published binding whose port is not approved.
+
+    This is an explicit step, separate from publish_on_lan, so that function stays strict:
+    a binding it sees that is not approved is still refused.
+    """
+    approved = {int(port) for port in approved_ports}
+    out = copy.deepcopy(model)
+    for service in out["services"].values():
+        if "ports" in service:
+            service["ports"] = [binding for binding in service["ports"] if int(binding["published"]) in approved]
+    return out
+
+
+def lan_override_text(model, lan_address, approved_ports):
+    """Compose override: approved ports on the LAN address only, every container in the slice.
+
+    Services that had published ports get `ports: !override`, so loopback bindings are cleared
+    rather than merged. Values are JSON-quoted, which is valid YAML, so no YAML library is needed.
+    """
+    lan = private_lan_address(lan_address)
+    trimmed = publish_on_lan(keep_only_approved_ports(model, approved_ports), lan, approved_ports)
+    placed = place_in_slice(trimmed)
+    lines = ["services:"]
+    for name in sorted(placed["services"]):
+        service = placed["services"][name]
+        lines.append(f"  {json.dumps(name)}:")
+        lines.append(f"    cgroup_parent: {json.dumps(SLICE)}")
+        if "ports" in model["services"][name]:
+            bindings = service.get("ports", [])
+            lines.append("    ports: !override" + ("" if bindings else " []"))
+            for binding in bindings:
+                lines.append(f"      - {json.dumps(binding['host_ip'] + ':' + str(binding['published']) + ':' + str(binding['target']))}")
+    return "\n".join(lines) + "\n"
 
 
 def check_envelope(model):
