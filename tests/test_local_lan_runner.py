@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import local_lan_runner as rn
+import read_bench as rb
 
 SUT = "10.99.0.61"
 MANIFEST = {"profile": "small", "post_count": 200, "seed": 42}
@@ -22,6 +23,8 @@ mode = os.environ.get("FAKE_K6_MODE", "missing")
 summary = os.environ["BENCH_SUMMARY_PATH"]
 if mode == "fail":
     sys.exit(3)
+if mode == "write-summary":
+    open(summary, "w").write(os.environ["FAKE_K6_SUMMARY"])
 if mode == "write-garbage":
     open(summary, "w").write("{not json")
 sys.exit(0)
@@ -183,6 +186,69 @@ class ExecutionPathTests(unittest.TestCase):
 
     def test_untagged_workloads_default_to_lan_origin_kind(self):
         self.assertEqual(self._run("missing")["origin_kind"], "LAN")
+
+
+MIXED_MANIFEST = {"profile": "medium", "post_count": 4000, "seed": 42}
+MIXED_WRITES = {"write_attempts": 20, "valid_writes": 20, "persisted_writes": 20, "restored_writes": 20,
+                "restore_failures": 0}
+
+
+def _summary(extra):
+    """A schema-valid k6 summary for a 10 req/s, 10 s trial with 100 valid iterations."""
+    base = {"scenario_start_ms": 1700000000000, "arrival_scheduler": rb.ARRIVAL_SCHEDULER,
+            "failure_counts": {key: 0 for key in rb.FAILURE_KEYS}, "iterations": 100, "valid": 100,
+            "invalid": 0, "dropped": 0, "within_slo": 100,
+            "latency_ms": {"count": 100, "p(50)": 1.0, "p(95)": 2.0, "p(99)": 3.0}}
+    return {**base, **extra}
+
+
+class MutationEnforcementTests(unittest.TestCase):
+    """A mixed trial is a pass only when every owned write persisted and was restored with no restore failure."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.bin = _fake_k6_dir(self.root)
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "BENCH_USER_TOKEN": "x" * 16}
+        self.mixed = rn.build_workload("ruxbase", f"http://{SUT}:18090", MIXED_MANIFEST, "mixed", 10, 10, **LAN_ARGS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _trial(self, summary, name, workload=None):
+        env = dict(self.env, FAKE_K6_MODE="write-summary", FAKE_K6_SUMMARY=json.dumps(summary))
+        return rn.execute_trial(workload=workload or self.mixed, out_dir=self.root / name, env=env, samplers={},
+                                seconds=10, min_samples=0, trial_label="t1")
+
+    def test_a_verified_mixed_trial_records_its_write_accounting(self):
+        receipt = self._trial(_summary(MIXED_WRITES), "verified")
+        self.assertEqual(receipt["status"], "DIAGNOSTIC_PASS")
+        self.assertEqual(receipt["mutation"], {"attempted": 20, "valid": 20, "persisted": 20, "restored": 20,
+                                               "restore_failures": 0, "verified": True})
+
+    def test_a_failed_restore_is_never_a_pass(self):
+        receipt = self._trial(_summary(dict(MIXED_WRITES, restored_writes=19, restore_failures=1)), "restore")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "MUTATION_UNVERIFIED")
+        self.assertEqual(receipt["mutation"]["restore_failures"], 1)
+        self.assertFalse(receipt["mutation"]["verified"])
+
+    def test_writes_that_did_not_persist_are_never_a_pass(self):
+        receipt = self._trial(_summary(dict(MIXED_WRITES, persisted_writes=19)), "persisted")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "MUTATION_UNVERIFIED")
+
+    def test_missing_mutation_evidence_is_invalid_and_records_no_verdict(self):
+        receipt = self._trial(_summary({}), "missing")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "SUMMARY_VALIDATION")
+        self.assertNotIn("mutation", receipt)
+
+    def test_read_trials_carry_no_mutation_record(self):
+        read = rn.build_workload("ruxbase", f"http://{SUT}:18090", MIXED_MANIFEST, "read", 10, 10, **LAN_ARGS)
+        receipt = self._trial(_summary({}), "read", workload=read)
+        self.assertEqual(receipt["status"], "DIAGNOSTIC_PASS")
+        self.assertNotIn("mutation", receipt)
 
 
 class NativeProcessAggregateTests(unittest.TestCase):

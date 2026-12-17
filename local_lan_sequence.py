@@ -26,6 +26,7 @@ STATE_INTEGRITY = "INTEGRITY_FAILED"
 STATE_SHARED = "SHARED_FAILURE"
 STATE_NOT_RUN = "NOT_RUN"
 STATE_BLOCKED = "BLOCKED_READINESS"
+INTEGRITY_PASS = "PASS"
 # Platforms whose planned LAN cells are recorded BLOCKED: never started, verified or trialed. A stop is still
 # issued as a safety step (see _run_platform).
 BLOCKED_PLATFORMS = {
@@ -118,27 +119,53 @@ def _run_platform(platform, lifecycle, runner, record, blocked):
     for other in others:
         _stop(lifecycle, other)
     try:
-        try:
-            _prepare(platform, lifecycle)
-        except PlatformFailure as exc:
-            record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
-                                {"state": STATE_PLATFORM, "phase": exc.phase, "reason": str(exc)})
-            return
-        try:
-            rows = [row for row in camp.execute(runner, blocked_platforms=others) if row["platform"] == platform]
-        except SharedFailure:
-            raise
-        except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
-            record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
-                                {"state": STATE_PLATFORM, "phase": "trial", "reason": str(exc)})
-            return
-        record[platform] = (rows, {"state": STATE_COMPLETED})
-        try:
-            _stage("integrity", lifecycle.verify_integrity, platform)
-        except PlatformFailure as exc:
-            record[platform] = (rows, {"state": STATE_INTEGRITY, "phase": exc.phase, "reason": str(exc)})
+        _run_trials(platform, lifecycle, runner, record, others)
     finally:
         _stop(lifecycle, platform)
+
+
+def _run_trials(platform, lifecycle, runner, record, others):
+    """Prepare, run this platform's slots, then check its persisted state. Stores (rows, outcome) in record."""
+    try:
+        _prepare(platform, lifecycle)
+    except PlatformFailure as exc:
+        record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
+                            {"state": STATE_PLATFORM, "phase": exc.phase, "reason": str(exc)})
+        return
+    try:
+        rows = [row for row in camp.execute(runner, blocked_platforms=others) if row["platform"] == platform]
+    except SharedFailure:
+        raise
+    except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
+        record[platform] = (_marked(platform, NOT_RUN_PLATFORM), _outcome_after_crash(lifecycle, platform, str(exc)))
+        return
+    # Trial rows are stored before the check, so a campaign stop during the check cannot drop them.
+    record[platform] = (rows, {"state": STATE_COMPLETED})
+    record[platform] = (rows, _outcome_after_trials(lifecycle, platform))
+
+
+def _post_workload_check(lifecycle, platform):
+    """Canonical persisted-data and authorization check after the workload. Returns None on a pass, else the failure."""
+    try:
+        _stage("integrity", lifecycle.verify_integrity, platform)
+    except PlatformFailure as exc:
+        return exc
+    return None
+
+
+def _outcome_after_trials(lifecycle, platform):
+    """Completed only when the post-workload check passes; a failed check is never reported as a pass."""
+    failure = _post_workload_check(lifecycle, platform)
+    if failure is None:
+        return {"state": STATE_COMPLETED, "post_workload_integrity": INTEGRITY_PASS}
+    return {"state": STATE_INTEGRITY, "phase": failure.phase, "reason": str(failure)}
+
+
+def _outcome_after_crash(lifecycle, platform, reason):
+    """A trial that raised keeps its failure; the post-workload check still runs, so its result is recorded too."""
+    failure = _post_workload_check(lifecycle, platform)
+    integrity = INTEGRITY_PASS if failure is None else f"FAILED: {failure}"
+    return {"state": STATE_PLATFORM, "phase": "trial", "reason": reason, "post_workload_integrity": integrity}
 
 
 def run_sequence(lifecycle, runner, blocked=BLOCKED_PLATFORMS):

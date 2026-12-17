@@ -71,6 +71,29 @@ class RemoteTimeoutTests(unittest.TestCase):
         self.assertEqual(seen["timeout"], lr.COMMAND_TIMEOUT_SECONDS)
 
 
+class CanonicalFixtureTests(unittest.TestCase):
+    """The campaign binds only the canonical 200,700-record fixture; any other record count is refused."""
+
+    def _manifest(self, posts):
+        rows = {"tenants": 100, "users": 200, "categories": 400, "posts": posts, "comments": 100000}
+        return {"profile": "medium", "seed": 42, "post_count": 100000,
+                "tables": {name: {"rows": count, "sha256": "0" * 64} for name, count in rows.items()}}
+
+    def _config(self):
+        return {"lan_ip": LAN_HOST, "approved_ports": [lr.SUT_PORTS["ruxbase"]], "dataset": "/unused",
+                "platforms": {"ruxbase": {}}}
+
+    def test_a_fixture_short_of_the_canonical_record_count_is_refused(self):
+        with mock.patch.object(lv.dataset, "verify", return_value=self._manifest(posts=99999)):
+            with self.assertRaisesRegex(ValueError, "canonical set holds 200700"):
+                lv.target_for("ruxbase", self._config(), None)
+
+    def test_the_canonical_fixture_of_200700_records_is_accepted(self):
+        with mock.patch.object(lv.dataset, "verify", return_value=self._manifest(posts=100000)):
+            target = lv.target_for("ruxbase", self._config(), None)
+        self.assertEqual(target.platform, "ruxbase")
+
+
 class VerifierWiringTests(unittest.TestCase):
     def test_verifier_refuses_a_call_for_another_platform(self):
         verify = lv.verifier_for("ruxbase", {}, None)

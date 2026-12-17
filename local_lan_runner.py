@@ -24,6 +24,9 @@ LOOPBACK_PLACEHOLDER = "http://127.0.0.1:18090"
 PURPOSE = "LOCAL_LAN_DIAGNOSTIC_ONLY"
 TIMEOUT_MARGIN_SECONDS = 35
 MANIFEST_NAME = "SHA256SUMS.json"
+MUTATION_STAGE = "MUTATION_UNVERIFIED"
+MUTATION_RECEIPT_NAMES = {"write_attempts": "attempted", "valid_writes": "valid", "persisted_writes": "persisted",
+                          "restored_writes": "restored", "restore_failures": "restore_failures"}
 
 
 def _require(ok, message):
@@ -165,24 +168,56 @@ def _evidence_stage(resources, aggregation_error, native_required):
     return None
 
 
+def _validated_result(raw, workload, seconds):
+    """read_bench validation of one parsed summary; a mixed trial also has its write accounting checked."""
+    start_ms = raw.get("scenario_start_ms")
+    _require(type(start_ms) is int and start_ms > 0, "missing scenario start timestamp")
+    rb.validate_failures(raw, required=True)
+    _require(raw.get("arrival_scheduler") == rb.ARRIVAL_SCHEDULER, "missing finite scheduler evidence")
+    return rb.validate_mode(raw, rb.validate_summary(raw, workload["rate"], seconds), workload["mode"], workload)
+
+
+def _mutation_record(result):
+    """Mixed-mode write accounting for the receipt, or None for a mode that writes nothing."""
+    counts = result.get("mutation_counts")
+    if counts is None:
+        return None
+    named = {name: counts[key] for key, name in MUTATION_RECEIPT_NAMES.items()}
+    return dict(named, verified=result["mutation_verified"])
+
+
 def _read_summary(out, workload, seconds):
-    """Return (counts, stage). Stage names the first failed validation, if any."""
+    """Return (evidence, stage, reason). Evidence holds counts and the write record; stage is the first failed check."""
     summary = out / "k6-summary.json"
     if not summary.is_file():
-        return None, "SUMMARY_MISSING"
+        return None, "SUMMARY_MISSING", None
     try:
         raw = json.loads(summary.read_text())
     except ValueError:
-        return None, "SUMMARY_PARSE"
+        return None, "SUMMARY_PARSE", None
     try:
-        start_ms = raw.get("scenario_start_ms")
-        _require(type(start_ms) is int and start_ms > 0, "missing scenario start timestamp")
-        rb.validate_failures(raw, required=True)
-        _require(raw.get("arrival_scheduler") == rb.ARRIVAL_SCHEDULER, "missing finite scheduler evidence")
-        result = rb.validate_mode(raw, rb.validate_summary(raw, workload["rate"], seconds), workload["mode"], workload)
-        return result["counts"], None
-    except (ValueError, KeyError, TypeError):
-        return None, "SUMMARY_VALIDATION"
+        result = _validated_result(raw, workload, seconds)
+    except (ValueError, KeyError, TypeError) as exc:
+        return None, "SUMMARY_VALIDATION", str(exc)
+    evidence = {"counts": result["counts"], "mutation": _mutation_record(result)}
+    if evidence["mutation"] is not None and not evidence["mutation"]["verified"]:
+        return evidence, MUTATION_STAGE, "write accounting or restoration did not verify"
+    return evidence, None, None
+
+
+def _record_verdict(receipt, out, workload, seconds, *, exit_code, coverage_ok):
+    """Classify the read summary and record its counts, write accounting and any failure on the receipt."""
+    evidence, stage, reason = _read_summary(out, workload, seconds)
+    counts = evidence["counts"] if evidence else None
+    status = classify(exit_code=exit_code, counts=counts or {"invalid": 1, "dropped": 1},
+                      coverage_ok=coverage_ok, stage=stage)
+    receipt.update(status=status, counts=counts)
+    if evidence and evidence["mutation"] is not None:
+        receipt["mutation"] = evidence["mutation"]
+    if stage is not None:
+        receipt["failure_stage"] = stage
+    if reason is not None:
+        receipt["failure_reason"] = reason
 
 
 def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, trial_label, admission=None,
@@ -228,11 +263,7 @@ def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, tri
     if exit_code != 0:
         receipt["status"] = "FAIL"
         return _finish(receipt, out, resources)
-    counts, stage = _read_summary(out, workload, seconds)
-    status = classify(exit_code=exit_code, counts=counts or {"invalid": 1, "dropped": 1}, coverage_ok=coverage_ok, stage=stage)
-    receipt.update(status=status, counts=counts)
-    if stage is not None:
-        receipt["failure_stage"] = stage
+    _record_verdict(receipt, out, workload, seconds, exit_code=exit_code, coverage_ok=coverage_ok)
     return _finish(receipt, out, resources)
 
 

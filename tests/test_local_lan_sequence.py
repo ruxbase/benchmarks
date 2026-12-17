@@ -205,6 +205,46 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(outcomes["supabase"]["state"], "COMPLETED")
 
 
+class CrashingRunner(FakeRunner):
+    """Raises from one planned slot, as an unexpected driver error would."""
+
+    def __call__(self, row):
+        if (row["platform"], row["mode"]) == ("ruxbase", "query"):
+            raise RuntimeError("k6 driver crashed")
+        return super().__call__(row)
+
+
+class PostWorkloadIntegrityTests(unittest.TestCase):
+    def test_integrity_is_checked_before_each_platform_stops(self):
+        _, _, lifecycle, _ = run()
+        for platform in camp.PLATFORM_ORDER:
+            checked = lifecycle.calls.index(("integrity", platform))
+            self.assertLess(checked, lifecycle.calls.index(("stop", platform), checked))
+
+    def test_a_completed_platform_records_that_its_integrity_check_passed(self):
+        _, outcomes, _, _ = run()
+        self.assertEqual(outcomes["ruxbase"], {"state": "COMPLETED", "post_workload_integrity": "PASS"})
+
+    def test_a_crashed_trial_still_gets_its_integrity_check_before_stop(self):
+        _, outcomes, lifecycle, _ = run(runner=CrashingRunner())
+        checked = lifecycle.calls.index(("integrity", "ruxbase"))
+        self.assertLess(checked, lifecycle.calls.index(("stop", "ruxbase"), checked))
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_PLATFORM)
+        self.assertEqual(outcomes["ruxbase"]["post_workload_integrity"], "PASS")
+
+    def test_a_failed_integrity_check_after_a_crash_keeps_both_failures(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "ruxbase"): ValueError("persisted row mismatch")})
+        _, outcomes, _, _ = run(lifecycle, CrashingRunner())
+        self.assertEqual(outcomes["ruxbase"]["state"], seq.STATE_PLATFORM)
+        self.assertEqual(outcomes["ruxbase"]["post_workload_integrity"], "FAILED: persisted row mismatch")
+
+    def test_a_platform_whose_integrity_check_fails_is_never_completed(self):
+        lifecycle = FakeLifecycle(fail={("integrity", "trailbase"): ValueError("digest changed")})
+        rows, outcomes, _, _ = run(lifecycle)
+        self.assertNotEqual(outcomes["trailbase"]["state"], seq.STATE_COMPLETED)
+        self.assertNotEqual(seq.campaign_exit_code(outcomes, rows), 0)
+
+
 class ExitCodeTests(unittest.TestCase):
     def test_pending_harness_rows_keep_the_campaign_from_reporting_success(self):
         rows, outcomes, _, _ = run()

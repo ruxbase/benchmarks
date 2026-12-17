@@ -34,6 +34,8 @@ PLAN_RATE = 10
 PLAN_SECONDS = 10
 SCAN_DEADLINE_SECONDS = 900
 SCAN_TIMEOUT_SECONDS = 600
+# Every row of the medium seed-42 fixture: 100 tenants, 200 users, 400 categories, 100,000 posts, 100,000 comments.
+CANONICAL_RECORD_COUNT = 200_700
 DENIED_STATUSES = (401, 403, 404)
 SUPABASE_DB_CONTAINER = "supabase-db"
 SQL_SCAN_MODULES = ("dataset", "live_fixture_scan", "seed_supabase")
@@ -156,11 +158,19 @@ def _setting(target, key):
     return target.settings[key]
 
 
+def _require_canonical(manifest):
+    """The campaign verifies only the canonical record set, so a fixture of any other size is refused."""
+    total = sum(table["rows"] for table in manifest["tables"].values())
+    _require(total == CANONICAL_RECORD_COUNT,
+             f"fixture holds {total} records; the canonical set holds {CANONICAL_RECORD_COUNT}")
+
+
 def target_for(platform, config, remote, *, request=ap.request):
     """The endpoint is the approved LAN origin: a private address and an approved unprivileged port."""
     port = lr.SUT_PORTS[platform]
     _require(port in config["approved_ports"], f"{platform}: endpoint port is not approved")
     manifest = dataset.verify(config["dataset"])
+    _require_canonical(manifest)
     return Target(platform, lp.private_lan_address(config["lan_ip"]), port, manifest,
                   config["platforms"][platform], remote, request)
 
