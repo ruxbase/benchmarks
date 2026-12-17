@@ -374,5 +374,19 @@ class CampaignWiringTests(unittest.TestCase):
         self.assertEqual(args.host, LAN_HOST)
 
 
+class OrdinaryUserHeaderTests(unittest.TestCase):
+    def test_trailbase_sends_the_bearer_scheme_the_server_requires(self):
+        headers = lv._headers("trailbase", {"BENCH_USER_TOKEN": "tok"}, authorized=True)
+        self.assertEqual(headers["Authorization"], "Bearer tok")
+
+    def test_ruxbase_keeps_the_raw_token_it_accepts(self):
+        headers = lv._headers("ruxbase", {"BENCH_USER_TOKEN": "tok"}, authorized=True)
+        self.assertEqual(headers["Authorization"], "tok")
+
+    def test_anonymous_request_carries_no_authorization(self):
+        headers = lv._headers("trailbase", {"BENCH_USER_TOKEN": "tok"}, authorized=False)
+        self.assertNotIn("Authorization", headers)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,25 @@ class RuntimeBindingsTests(unittest.TestCase):
             lifecycle(remote).verify_bindings("trailbase")
 
 
+class ReadinessTests(unittest.TestCase):
+    def test_wait_ready_returns_once_the_endpoint_accepts_connections(self):
+        answers = iter([False, False, True])
+        slept = []
+        lifecycle(connect=lambda h, p: next(answers)).wait_ready(
+            "ruxbase", timeout=60, poll=2, sleep=slept.append, clock=lambda: 0.0)
+        self.assertEqual(slept, [2, 2])
+
+    def test_wait_ready_refuses_once_the_bound_expires(self):
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with self.assertRaisesRegex(ValueError, "did not accept connections within 6 s"):
+            lifecycle(connect=lambda h, p: False).wait_ready(
+                "ruxbase", timeout=6, poll=2, sleep=sleep, clock=lambda: now[0])
+
+
 if __name__ == "__main__":
     unittest.main()
 

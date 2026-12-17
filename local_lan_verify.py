@@ -250,7 +250,7 @@ def _headers(platform, credentials, *, authorized):
         if token:
             headers["X-Appwrite-JWT"] = token
     elif token:
-        headers["Authorization"] = token  # ruxbase and trailbase carry the raw token, as the seed and probe do
+        headers["Authorization"] = token if platform == "ruxbase" else "Bearer " + token  # ruxbase takes the raw token
     return headers
 
 

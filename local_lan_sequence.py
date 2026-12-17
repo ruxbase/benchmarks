@@ -98,6 +98,7 @@ def _prepare(platform, lifecycle):
     _stage("start", lifecycle.start, platform)
     _stage("identity", lifecycle.verify_identity, platform)
     _stage("placement", lifecycle.verify_placement, platform)
+    _stage("ready", lifecycle.wait_ready, platform)
     _stage("bindings", lifecycle.verify_bindings, platform)
     _stage("fixture", lifecycle.verify_fixture, platform)
     _containment(lifecycle, platform)

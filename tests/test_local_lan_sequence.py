@@ -42,6 +42,9 @@ class FakeLifecycle:
     def verify_bindings(self, platform):
         return None
 
+    def wait_ready(self, platform):
+        return None
+
     def verify_fixture(self, platform):
         self._call("fixture", platform)
 
@@ -237,6 +240,21 @@ class ReadinessBlockedTests(unittest.TestCase):
         _, outcomes, _, _ = run(blocked=seq.BLOCKED_PLATFORMS)
         for platform in ("ruxbase", "supabase", "trailbase"):
             self.assertEqual(outcomes[platform]["state"], seq.STATE_COMPLETED)
+
+
+class PrepareOrderTests(unittest.TestCase):
+    def test_endpoint_readiness_is_proven_before_the_fixture_is_read(self):
+        calls = []
+
+        class Recorder:
+            def __getattr__(self, name):
+                if name == "contained":
+                    return lambda platform: calls.append(name) or {"platform": [], "shared": []}
+                return lambda *args: calls.append(name)
+
+        seq._prepare("ruxbase", Recorder())
+        self.assertLess(calls.index("wait_ready"), calls.index("verify_fixture"))
+        self.assertLess(calls.index("wait_ready"), calls.index("verify_bindings"))
 
 
 if __name__ == "__main__":

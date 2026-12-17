@@ -12,6 +12,7 @@ expected runtime identity, so the campaign cannot start with an unverified fixtu
 
 import json
 import socket
+import time
 
 import local_lan_campaign as camp
 import local_lan_profile as lp
@@ -23,6 +24,8 @@ SLICE_FILES = (("cpu.max", "500000 100000"), ("memory.max", "6442450944"), ("mem
 FORBIDDEN_PORTS = (5432, 6379, 8123, 9000, 9009)
 KINDS = ("compose", "unit")
 CONNECT_TIMEOUT_SECONDS = 2
+READY_TIMEOUT_SECONDS = 180
+READY_POLL_SECONDS = 2
 STOPPED_UNIT_STATES = ("inactive", "failed")
 # The only privileged command: the owner's sudoers drop-in allows exactly start and stop of the TrailBase unit.
 OWNER_CONTROL = ["sudo", "-n", "/usr/bin/systemctl"]
@@ -90,6 +93,15 @@ class LanLifecycle:
         ls.check_effective(summary, lan_address=self.lan_ip, endpoint_port=spec["port"],
                            expected_services=spec["service_count"])
         self.remote(ls.start_argv(spec, spec["lan_override"]["path"]))
+
+    def wait_ready(self, platform, *, timeout=READY_TIMEOUT_SECONDS, poll=READY_POLL_SECONDS,
+                   sleep=time.sleep, clock=time.monotonic):
+        """Bounded wait for the approved endpoint to accept connections, so no fixture read races the start."""
+        port = self.specs[platform]["port"]
+        deadline = clock() + timeout
+        while not self.connect(self.lan_ip, port):
+            _require(clock() < deadline, f"{platform} endpoint did not accept connections within {timeout} s")
+            sleep(poll)
 
     def verify_bindings(self, platform):
         """Runtime proof of the endpoint: running containers, or the native listener, sit on the LAN address only."""
