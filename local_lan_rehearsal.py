@@ -83,13 +83,23 @@ def build_rehearsal_workload(platform, origin, manifest, mode, rate, seconds, *,
     return workload
 
 
+def _single_value(output):
+    value = output.strip()
+    if not value or len(value) > TOKEN_MAX_LENGTH or not set(value) <= TOKEN_CHARS:
+        raise ValueError("remote output is not a single value")
+    return value
+
+
 def fetch_user_token(run, *, users_file, user_email, port):
     """Log in one seeded ordinary user on the SUT and return its token. Output must be one token."""
-    output = run(["python3", "-", users_file, user_email, str(port)], TOKEN_SCRIPT)
-    token = output.strip()
-    if not token or len(token) > TOKEN_MAX_LENGTH or not set(token) <= TOKEN_CHARS:
-        raise ValueError("token output is not a single token")
-    return token
+    return _single_value(run(["python3", "-", users_file, user_email, str(port)], TOKEN_SCRIPT))
+
+
+def fetch_supabase_env(run, *, users_file, user_email, env_file, port):
+    """Supabase: GoTrue password login for one seeded user, plus the public anon key from the SUT env file."""
+    token = _single_value(run(["python3", "-", users_file, user_email, str(port), env_file], SUPABASE_TOKEN_SCRIPT))
+    anon = _single_value(run(["sed", "-n", "s/^ANON_KEY=//p", env_file], None))
+    return {"BENCH_USER_TOKEN": token, "BENCH_SUPABASE_ANON_KEY": anon}
 
 
 def rehearsal_samplers(run_mac, run_sut, project):
@@ -100,9 +110,35 @@ def rehearsal_samplers(run_mac, run_sut, project):
     }
 
 
-def forward_spec(tunnel_port):
-    """Loopback on both ends: the Mac tunnel port forwards to the SUT's app loopback port."""
-    return f"127.0.0.1:{tunnel_port}:127.0.0.1:{SUT_APP_PORT}"
+SUPABASE_GATEWAY_PORT = 18080
+SUT_PORTS = {"ruxbase": SUT_APP_PORT, "supabase": SUPABASE_GATEWAY_PORT}
+SUPABASE_TOKEN_SCRIPT = """\
+import json, sys, urllib.request
+users_path, email, port, env_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+with open(users_path, encoding="utf-8") as fp:
+    users = json.load(fp)
+matches = [entry for entry in users.values() if entry["email"] == email]
+if len(matches) != 1:
+    sys.exit("user not found")
+anon = [line.split("=", 1)[1].strip() for line in open(env_path, encoding="utf-8") if line.startswith("ANON_KEY=")]
+if len(anon) != 1:
+    sys.exit("anon key not found")
+body = json.dumps({"email": email, "password": matches[0]["password"]}).encode()
+request = urllib.request.Request(
+    f"http://127.0.0.1:{port}/auth/v1/token?grant_type=password",
+    data=body, headers={"apikey": anon[0], "Content-Type": "application/json"}, method="POST")
+try:
+    with urllib.request.urlopen(request, timeout=10) as response:
+        result = json.loads(response.read())
+except Exception:
+    sys.exit("authentication failed")
+sys.stdout.write(result["access_token"])
+"""
+
+
+def forward_spec(tunnel_port, sut_port=SUT_APP_PORT):
+    """Loopback on both ends: the Mac tunnel port forwards to the SUT's loopback service port."""
+    return f"127.0.0.1:{tunnel_port}:127.0.0.1:{sut_port}"
 
 
 def ssh_command(control_path, target, remote):
@@ -135,8 +171,8 @@ def remote_shell_runner(control_path, target):
     return lambda command: _checked(ssh_command(control_path, target, command))
 
 
-def _forward(control_path, target, operation, tunnel_port):
-    argv = ["ssh", "-O", operation, "-L", forward_spec(tunnel_port),
+def _forward(control_path, target, operation, tunnel_port, sut_port):
+    argv = ["ssh", "-O", operation, "-L", forward_spec(tunnel_port, sut_port),
             "-o", f"ControlPath={control_path}", target]
     _checked(argv)
 
@@ -152,6 +188,8 @@ def _bounded_int(low, high):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="TUNNEL_REHEARSAL trial (not LAN evidence)")
+    parser.add_argument("--platform", choices=tuple(SUT_PORTS), default="ruxbase")
+    parser.add_argument("--env-file", help="SUT path to the Supabase .env (supabase only)")
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument("--rate", type=_bounded_int(1, MAX_RATE), required=True)
     parser.add_argument("--seconds", type=_bounded_int(MIN_SECONDS, MAX_SECONDS), default=10)
@@ -167,26 +205,40 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def platform_env(args, remote):
+    """Credentials for the platform, returned as environment values only."""
+    if args.platform == "supabase":
+        return fetch_supabase_env(remote, users_file=args.users_file, user_email=args.user_email,
+                                  env_file=args.env_file, port=SUPABASE_GATEWAY_PORT)
+    return {"BENCH_USER_TOKEN": fetch_user_token(remote, users_file=args.users_file, user_email=args.user_email,
+                                                 port=SUT_APP_PORT)}
+
+
 def run_rehearsal(args, *, stamp):
-    """Fetch the token, build the tunnel workload, and run one trial with both samplers."""
+    """Fetch credentials, build the tunnel workload, and run one trial with both samplers."""
     remote = remote_argv_runner(args.control_path, args.ssh_target)
-    token = fetch_user_token(remote, users_file=args.users_file, user_email=args.user_email, port=SUT_APP_PORT)
+    credentials = platform_env(args, remote)
     manifest = dataset.verify(args.dataset)
     origin = f"http://127.0.0.1:{args.tunnel_port}"
-    workload = build_rehearsal_workload("ruxbase", origin, manifest, args.mode, args.rate, args.seconds,
+    workload = build_rehearsal_workload(args.platform, origin, manifest, args.mode, args.rate, args.seconds,
                                         tunnel_port=args.tunnel_port)
     samplers = rehearsal_samplers(run_local, remote_shell_runner(args.control_path, args.ssh_target), args.project)
-    out = Path(args.out_root) / f"rehearsal-{args.mode}-{args.rate}-{stamp}"
-    return execute_trial(workload=workload, out_dir=out, env=dict(os.environ, BENCH_USER_TOKEN=token),
-                         samplers=samplers, seconds=args.seconds, min_samples=MIN_SAMPLES,
-                         trial_label=f"rehearsal-{args.mode}", k6_path=args.k6), out
+    out = Path(args.out_root) / f"rehearsal-{args.platform}-{args.mode}-{args.rate}-{stamp}"
+    receipt = execute_trial(workload=workload, out_dir=out, env=dict(os.environ, **credentials),
+                            samplers=samplers, seconds=args.seconds, min_samples=MIN_SAMPLES,
+                            trial_label=f"rehearsal-{args.platform}-{args.mode}", k6_path=args.k6)
+    return receipt, out
 
 
 def main(argv=None):
     args = parse_args(argv if argv is not None else sys.argv[1:])
+    if args.platform == "supabase" and not args.env_file:
+        print("rehearsal refused: --env-file is required for supabase", file=sys.stderr)
+        return 2
+    sut_port = SUT_PORTS[args.platform]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     try:
-        _forward(args.control_path, args.ssh_target, "forward", args.tunnel_port)
+        _forward(args.control_path, args.ssh_target, "forward", args.tunnel_port, sut_port)
     except OSError:
         print("rehearsal blocked: SSH forward could not be opened", file=sys.stderr)
         return 2
@@ -196,7 +248,7 @@ def main(argv=None):
         print(f"rehearsal blocked: {type(exc).__name__}", file=sys.stderr)
         return 2
     finally:
-        _forward(args.control_path, args.ssh_target, "cancel", args.tunnel_port)
+        _forward(args.control_path, args.ssh_target, "cancel", args.tunnel_port, sut_port)
     print(f"{receipt['status']} {out}")
     return 0 if receipt["status"] == "DIAGNOSTIC_PASS" else 1
 

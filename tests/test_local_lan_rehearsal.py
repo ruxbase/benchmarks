@@ -4,6 +4,7 @@ The rehearsal exercises the real runner, k6 and samplers. Its receipts are label
 origin_kind=TUNNEL_REHEARSAL and are not LAN measurements.
 """
 
+import pathlib
 import unittest
 
 import local_lan_rehearsal as rh
@@ -117,6 +118,77 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             rh.parse_args(["--mode", "read", "--rate", "0", *base])
         self.assertEqual(rh.parse_args(["--mode", "read", "--rate", "100", *base]).seconds, 10)
+
+
+class SupabaseRehearsalTests(unittest.TestCase):
+    def test_supabase_forward_targets_the_gateway_port_on_loopback(self):
+        self.assertEqual(rh.forward_spec(TUNNEL, 18080), "127.0.0.1:28090:127.0.0.1:18080")
+
+    def test_supabase_workload_is_labelled_as_tunnel_rehearsal(self):
+        workload = rh.build_rehearsal_workload("supabase", ORIGIN, MANIFEST, "read", 100, 10, tunnel_port=TUNNEL)
+        self.assertEqual(workload["platform"], "supabase")
+        self.assertEqual(workload["origin_kind"], rh.REHEARSAL_KIND)
+
+    def test_supabase_credentials_are_returned_as_env_values_never_as_arguments(self):
+        seen = []
+
+        def run(argv, stdin=None):
+            seen.append(" ".join(argv))
+            if argv[0] == "sed":
+                return "anon.key.value\n"
+            return "user.access.token\n"
+
+        env = rh.fetch_supabase_env(run, users_file="/u.json", user_email=USER_EMAIL, env_file="/e", port=18080)
+        self.assertEqual(env, {"BENCH_USER_TOKEN": "user.access.token",
+                               "BENCH_SUPABASE_ANON_KEY": "anon.key.value"})
+        self.assertFalse(any("user.access.token" in arg or "anon.key.value" in arg for arg in seen))
+
+
+class SupabaseTokenScriptTests(unittest.TestCase):
+    """Runs the real remote token script against a loopback stub of the GoTrue token endpoint."""
+
+    def test_token_script_strips_env_newlines_and_returns_only_the_access_token(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = {}
+
+        class Stub(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen["apikey"] = self.headers.get("apikey")
+                seen["path"] = self.path
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = json.dumps({"access_token": "stub.access.token"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                users = pathlib.Path(root, "users.json")
+                users.write_text(json.dumps({"u1": {"email": USER_EMAIL, "password": "pw"}}))
+                env = pathlib.Path(root, ".env")
+                env.write_text("ANON_KEY=anon.key.value\n")
+                result = subprocess.run(
+                    [sys.executable, "-", str(users), USER_EMAIL, str(server.server_port), str(env)],
+                    input=rh.SUPABASE_TOKEN_SCRIPT, capture_output=True, text=True, timeout=30)
+        finally:
+            server.shutdown()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "stub.access.token")
+        self.assertEqual(seen["apikey"], "anon.key.value")
+        self.assertEqual(seen["path"], "/auth/v1/token?grant_type=password")
 
 
 if __name__ == "__main__":
