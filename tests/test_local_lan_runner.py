@@ -209,3 +209,66 @@ class NativeProcessAggregateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeSampler:
+    """Stands in for a real sampler: returns fixed rows and always has a full window."""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def start(self):
+        pass
+
+    def stop(self):
+        return self._rows
+
+    def require_window(self, minimum):
+        pass
+
+
+class ReviewFindingTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.bin = _fake_k6_dir(self.root)
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "BENCH_USER_TOKEN": "x" * 16}
+        self.workload = rn.build_workload("ruxbase", f"http://{SUT}:18090", MANIFEST, "read", 100, 10, **LAN_ARGS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run(self, mode):
+        out = self.root / f"out-{mode}"
+        env = dict(self.env, FAKE_K6_MODE=mode)
+        return rn.execute_trial(workload=self.workload, out_dir=out, env=env, samplers={},
+                                seconds=10, min_samples=0, trial_label="t1")
+
+    def test_resource_aggregation_error_is_invalid_evidence_not_a_crash(self):
+        from unittest import mock
+        with mock.patch.object(rn, "aggregate_sut", side_effect=ValueError("container CPU counter reset")):
+            receipt = rn.execute_trial(workload=self.workload, out_dir=self.root / "out-reset",
+                                       env=dict(self.env, FAKE_K6_MODE="ok"),
+                                       samplers={"sut": _FakeSampler([{"x": 1}])}, seconds=10,
+                                       min_samples=0, trial_label="t1")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+        self.assertEqual(receipt["failure_stage"], "RESOURCE_AGGREGATION")
+        self.assertTrue((self.root / "out-reset" / "trial-receipt.json").is_file())
+
+    def test_native_trial_without_process_rows_is_invalid_evidence(self):
+        from unittest import mock
+        empty = {"samples": 3, "containers": {}, "process": None}
+        with mock.patch.object(rn, "aggregate_sut", return_value=empty):
+            receipt = rn.execute_trial(workload=self.workload, out_dir=self.root / "out-native",
+                                       env=dict(self.env, FAKE_K6_MODE="ok"),
+                                       samplers={"sut": _FakeSampler([{"x": 1}])}, seconds=10,
+                                       min_samples=0, trial_label="t1", native_required=True)
+        self.assertEqual(receipt["failure_stage"], "NATIVE_PROCESS_MISSING")
+        self.assertEqual(receipt["status"], "INVALID_EVIDENCE")
+
+    def test_every_trial_directory_is_sealed_with_a_sha256_manifest(self):
+        self._run("missing")
+        manifest = json.loads((self.root / "out-missing" / rn.MANIFEST_NAME).read_text())
+        paths = {entry["path"] for entry in manifest["files"]}
+        self.assertIn("trial-receipt.json", paths)
+        self.assertIn("plan.json", paths)

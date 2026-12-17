@@ -50,7 +50,15 @@ def build_lan_workload(platform, lan_ip, port, manifest, mode, rate, seconds, *,
     workload["origin"] = origin
     workload["origin_kind"] = ORIGIN_KIND
     workload["local_lan_profile"] = True
+    workload["private_remote"] = True  # same flag read_bench.run sets for remote origins
     return workload
+
+
+def phase_directory(root, stamp, platform, mode, phase):
+    """Private run folder for this stamp (created once), then the phase's own trial directory (not created)."""
+    run_dir = Path(root) / f"lan-{stamp}"
+    run_dir.mkdir(mode=0o700, exist_ok=True)
+    return run_dir / f"{platform}-{mode}-{phase}"
 
 
 def _platform_args(platform, settings):
@@ -59,22 +67,26 @@ def _platform_args(platform, settings):
                               env_file=settings.get("env_file"), project=settings.get("project"))
 
 
-def _run_phase(row, *, config, phase, seconds, manifest, credentials, stamp):
-    """One k6 trial with both samplers. The phase name keeps warm-up and measured evidence apart."""
+def _run_phase(row, *, config, lifecycle, phase, seconds, manifest, credentials, stamp):
+    """One k6 trial with both samplers. The phase name keeps warm-up and measured evidence apart.
+    A native platform's process is resolved now, and its trial must carry process evidence."""
     platform, mode = row["platform"], row["mode"]
     settings = config["platforms"][platform]
+    native = lifecycle is not None and lifecycle.specs[platform]["kind"] == "unit"
     workload = build_lan_workload(platform, config["lan_ip"], lr.SUT_PORTS[platform], manifest, mode,
                                   row["rate"], seconds, approved_ports=config["approved_ports"])
     samplers = lr.rehearsal_samplers(lr.run_local, lr.remote_shell_runner(config["control_path"], config["ssh_target"]),
-                                     project=settings.get("project"), native_pid=settings.get("pid"))
-    out = Path(config["out_root"]) / f"lan-{stamp}" / f"{platform}-{mode}-{phase}"
+                                     project=settings.get("project"),
+                                     native_pid=lifecycle.native_pid(platform) if native else None)
+    out = phase_directory(config["out_root"], stamp, platform, mode, phase)
     receipt = rn.execute_trial(
         workload=workload, out_dir=out, env=dict(os.environ, **credentials), samplers=samplers, seconds=seconds,
-        min_samples=lr.MIN_SAMPLES, trial_label=f"lan-{platform}-{mode}-{phase}", k6_path=config.get("k6"))
+        min_samples=lr.MIN_SAMPLES, trial_label=f"lan-{platform}-{mode}-{phase}", k6_path=config.get("k6"),
+        native_required=native)
     return receipt["status"]
 
 
-def _run_trial(row, *, config, stamp):
+def _run_trial(row, *, config, stamp, lifecycle=None):
     """Warm-up, then the measured trial, for one planned row. Stops at the first failed phase."""
     settings = config["platforms"][row["platform"]]
     manifest = dataset.verify(config["dataset"])
@@ -82,21 +94,21 @@ def _run_trial(row, *, config, stamp):
     credentials = lr.platform_env(_platform_args(row["platform"], settings), remote)
     status = None
     for phase, seconds in (("warmup", row["warm_up_seconds"]), ("measured", row["seconds"])):
-        status = _run_phase(row, config=config, phase=phase, seconds=seconds, manifest=manifest,
-                            credentials=credentials, stamp=stamp)
+        status = _run_phase(row, config=config, lifecycle=lifecycle, phase=phase, seconds=seconds,
+                            manifest=manifest, credentials=credentials, stamp=stamp)
         if status != camp.DIAGNOSTIC_STATUS:
             break
     return status
 
 
-def make_trial_runner(config, *, stamp, run_trial=None):
+def make_trial_runner(config, *, stamp, run_trial=None, lifecycle=None):
     """Return runner(row) for campaign.execute. Harness rows return without touching the SUT."""
     trial = run_trial or _run_trial
 
     def runner(row):
         if row["mode"] in HARNESS_MODES:
             return camp.HARNESS_PENDING
-        return trial(row, config=config, stamp=stamp)
+        return trial(row, config=config, stamp=stamp, lifecycle=lifecycle)
 
     return runner
 
@@ -104,7 +116,7 @@ def make_trial_runner(config, *, stamp, run_trial=None):
 def run_campaign(config, *, stamp, confirm_lan_publish, lifecycle, runner=None):
     """Run the matrix one platform at a time. Refuses without owner confirmation before any SUT command."""
     _require(confirm_lan_publish is True, "LAN publish requires explicit owner confirmation")
-    rows, outcomes = seq.run_sequence(lifecycle, runner or make_trial_runner(config, stamp=stamp))
+    rows, outcomes = seq.run_sequence(lifecycle, runner or make_trial_runner(config, stamp=stamp, lifecycle=lifecycle))
     return rows, outcomes, seq.campaign_exit_code(outcomes, rows)
 
 
@@ -155,7 +167,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = load_config(args.config)
     specs = lifecycle_specs(config)
-    lc.preflight(specs)  # refuses before any SUT command when a fixture verifier or identity is missing
+    lc.preflight(specs)  # refuses before any SUT command (the SSH runner below is built only after this passes)
     adapter = lc.LanLifecycle(specs, lan_ip=config["lan_ip"],
                               remote=lr.remote_argv_runner(config["control_path"], config["ssh_target"]))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

@@ -103,7 +103,14 @@ def _run_platform(platform, lifecycle, runner, record):
             record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
                                 {"state": STATE_PLATFORM, "phase": exc.phase, "reason": str(exc)})
             return
-        rows = [row for row in camp.execute(runner, blocked_platforms=others) if row["platform"] == platform]
+        try:
+            rows = [row for row in camp.execute(runner, blocked_platforms=others) if row["platform"] == platform]
+        except SharedFailure:
+            raise
+        except Exception as exc:  # an unexpected trial error is recorded for this platform, never a crash
+            record[platform] = (_marked(platform, NOT_RUN_PLATFORM),
+                                {"state": STATE_PLATFORM, "phase": "trial", "reason": str(exc)})
+            return
         record[platform] = (rows, {"state": STATE_COMPLETED})
         try:
             _stage("integrity", lifecycle.verify_integrity, platform)

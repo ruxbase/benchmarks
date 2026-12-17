@@ -60,7 +60,8 @@ class StartStopTests(unittest.TestCase):
             self.assertNotIn("-v", argv)
             self.assertNotIn("rm", argv)
         self.assertEqual(remote.calls[0][-1], "stop")
-        self.assertEqual(remote.calls[1][-2:], ["up", "-d"])
+        up_calls = [argv for argv in remote.calls if argv[-2:] == ["up", "-d"]]
+        self.assertEqual(len(up_calls), 1)
 
     def test_unit_control_is_exactly_the_configured_prefix_and_adds_no_sudo(self):
         remote = FakeRemote()
@@ -163,3 +164,48 @@ class PreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFindingLifecycleTests(unittest.TestCase):
+    def test_a_platform_sharing_its_port_with_the_active_one_is_not_flagged(self):
+        result = lifecycle(connect=lambda h, p: p == 18080).contained("supabase")
+        self.assertEqual(result["platform"], [])
+        self.assertFalse(any("answers on 18080" in item for item in result["shared"]))
+
+    def test_another_platform_on_a_distinct_port_still_answering_is_shared(self):
+        result = lifecycle(connect=lambda h, p: p == 18080).contained("ruxbase")
+        self.assertTrue(any("answers on 18080" in item for item in result["shared"]))
+
+    def test_compose_placement_checks_the_runtime_cgroup_not_the_configured_parent(self):
+        answers = {("docker", "ps"): "c1\n", ("docker", "inspect", "-f", "{{.State.Pid}}"): "4242\n",
+                   ("cat", "/proc/4242/cgroup"): "0::/system.slice/docker-c1.scope\n"}
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote(answers)).verify_placement("appwrite")
+        inside = dict(answers)
+        inside[("cat", "/proc/4242/cgroup")] = "0::/rbbenchbudget.slice/docker-c1.scope\n"
+        lifecycle(FakeRemote(inside)).verify_placement("appwrite")
+
+    def test_stopped_check_refuses_a_running_compose_project(self):
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote({("docker", "ps"): "c1\n"})).verify_stopped("appwrite")
+        lifecycle(FakeRemote({("docker", "ps"): ""})).verify_stopped("appwrite")
+
+    def test_stopped_check_refuses_an_active_native_unit(self):
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote({("systemctl", "show"): "active\n"})).verify_stopped("trailbase")
+        lifecycle(FakeRemote({("systemctl", "show"): "inactive\n"})).verify_stopped("trailbase")
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote({("systemctl", "show"): "deactivating\n"})).verify_stopped("trailbase")
+
+    def test_native_pid_is_resolved_at_runtime_and_refused_when_absent(self):
+        self.assertEqual(lifecycle(FakeRemote({("systemctl", "show"): "4242\n"})).native_pid("trailbase"), 4242)
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote({("systemctl", "show"): "0\n"})).native_pid("trailbase")
+        with self.assertRaises(ValueError):
+            lifecycle(FakeRemote()).native_pid("appwrite")  # compose platforms have no native process
+
+    def test_constructing_the_adapter_refuses_an_unverified_platform(self):
+        broken = specs()
+        broken["supabase"]["verify"] = None
+        with self.assertRaises(ValueError):
+            lc.LanLifecycle(broken, lan_ip=LAN, remote=FakeRemote())

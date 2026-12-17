@@ -20,6 +20,7 @@ SLICE_FILES = (("cpu.max", "500000 100000"), ("memory.max", "6442450944"), ("mem
 FORBIDDEN_PORTS = (5432, 6379, 8123, 9000, 9009)
 KINDS = ("compose", "unit")
 CONNECT_TIMEOUT_SECONDS = 2
+STOPPED_UNIT_STATES = ("inactive", "failed")
 
 
 def _require(ok, message):
@@ -43,6 +44,7 @@ class LanLifecycle:
     """
 
     def __init__(self, specs, *, lan_ip, remote, connect=None):
+        preflight(specs)  # an unverified platform refuses before any SUT command is possible
         self.specs = specs
         self.lan_ip = lp.private_lan_address(lan_ip)
         self.remote = remote
@@ -55,6 +57,18 @@ class LanLifecycle:
             self.remote(spec["compose"] + ["stop"])
         else:
             self.remote(spec["control"] + ["stop", spec["unit"]])
+        self.verify_stopped(platform)
+
+    def verify_stopped(self, platform):
+        """Proof the platform is down: no running container for its project, or an inactive unit."""
+        spec = self.specs[platform]
+        if spec["kind"] == "compose":
+            running = self.remote(["docker", "ps", "-q", "--filter",
+                                   f"label=com.docker.compose.project={spec['project']}"]).split()
+            _require(not running, f"{len(running)} containers still running for {platform}")
+        else:
+            state = self.remote(["systemctl", "show", spec["unit"], "--property=ActiveState", "--value"]).strip()
+            _require(state in STOPPED_UNIT_STATES, f"{platform} unit is '{state}', not stopped")
 
     def start(self, platform):
         spec = self.specs[platform]
@@ -81,27 +95,40 @@ class LanLifecycle:
             digest = self.remote(["sha256sum", spec["binary"]]).split()[0]
             _require(digest == spec["binary_sha256"], "native binary digest does not match the pinned identity")
 
+    def native_pid(self, platform):
+        """The running MainPID of a native unit, read now, never from configuration."""
+        spec = self.specs[platform]
+        _require(spec["kind"] == "unit", f"{platform} is not a native unit")
+        pid = self.remote(["systemctl", "show", spec["unit"], "--property=MainPID", "--value"]).strip()
+        _require(pid.isdigit() and int(pid) > 1, f"{platform} unit has no running process")
+        return int(pid)
+
     def verify_placement(self, platform):
+        """Membership is read from the running process's cgroup, not from the configured parent."""
         spec = self.specs[platform]
         if spec["kind"] == "compose":
             for container in self._container_ids(spec):
-                parent = self.remote(["docker", "inspect", "-f", "{{.HostConfig.CgroupParent}}", container]).strip()
-                _require(parent == SLICE, "a container is outside the shared slice")
+                pid = self.remote(["docker", "inspect", "-f", "{{.State.Pid}}", container]).strip()
+                _require(pid.isdigit() and int(pid) > 1, "a container has no running process")
+                _require(f"{SLICE}/" in self.remote(["cat", f"/proc/{pid}/cgroup"]),
+                         "a container is outside the shared slice")
         else:
-            pid = self.remote(["systemctl", "show", spec["unit"], "--property=MainPID", "--value"]).strip()
-            _require(pid.isdigit() and int(pid) > 1, "native unit has no running process")
-            cgroup = self.remote(["cat", f"/proc/{pid}/cgroup"])
-            _require(f"{SLICE}/{spec['unit']}" in cgroup, "native process is outside the shared slice")
+            pid = self.native_pid(platform)
+            _require(f"{SLICE}/{spec['unit']}" in self.remote(["cat", f"/proc/{pid}/cgroup"]),
+                     "native process is outside the shared slice")
 
     def contained(self, platform):
-        """Per-platform containment from the Generator: this endpoint answers; others and databases do not."""
+        """Per-platform containment from the Generator: this endpoint answers; others and databases do not.
+        A platform that shares this endpoint's port (supabase and appwrite both use 18080) is not foreign."""
         spec = self.specs[platform]
         platform_problems = []
         shared = []
         if not self.connect(self.lan_ip, spec["port"]):
             platform_problems.append(f"approved port {spec['port']} not reachable")
         for other, other_spec in self.specs.items():
-            if other != platform and self.connect(self.lan_ip, other_spec["port"]):
+            if other == platform or other_spec["port"] == spec["port"]:
+                continue
+            if self.connect(self.lan_ip, other_spec["port"]):
                 shared.append(f"{other} answers on {other_spec['port']} while {platform} is active")
         for port in FORBIDDEN_PORTS:
             if self.connect(self.lan_ip, port):

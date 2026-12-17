@@ -205,3 +205,18 @@ class ExitCodeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrialErrorTests(unittest.TestCase):
+    def test_an_unexpected_trial_error_is_recorded_for_its_platform_and_the_campaign_continues(self):
+        class RaisingRunner(FakeRunner):
+            def __call__(self, row):
+                if row["platform"] == "supabase" and row["mode"] == "read":
+                    raise RuntimeError("driver bug")
+                return super().__call__(row)
+
+        rows, outcomes, _, _ = run(runner=RaisingRunner())
+        self.assertEqual(outcomes["supabase"]["state"], "PLATFORM_FAILED")
+        self.assertEqual(outcomes["supabase"]["phase"], "trial")
+        self.assertEqual(outcomes["trailbase"]["state"], "COMPLETED")
+        self.assertEqual(len(rows), len(camp.MATRIX))

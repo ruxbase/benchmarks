@@ -144,7 +144,25 @@ def _resource_summary(name, rows):
 def _finish(receipt, out, resources):
     receipt["resources"] = resources
     (out / "trial-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    write_manifest(out)
     return receipt
+
+
+def _summarize_resources(rows):
+    """Per-sampler summaries, or the reason the raw samples could not be aggregated."""
+    try:
+        return {name: _resource_summary(name, data) for name, data in rows.items() if data}, None
+    except ValueError as exc:
+        return {}, str(exc)
+
+
+def _evidence_stage(resources, aggregation_error, native_required):
+    """First resource-evidence failure, or None when the trial's resource evidence is complete."""
+    if aggregation_error is not None:
+        return "RESOURCE_AGGREGATION"
+    if native_required and (resources.get("sut") or {}).get("process") is None:
+        return "NATIVE_PROCESS_MISSING"
+    return None
 
 
 def _read_summary(out, workload, seconds):
@@ -168,7 +186,7 @@ def _read_summary(out, workload, seconds):
 
 
 def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, trial_label, admission=None,
-                  k6_path=None):
+                  k6_path=None, native_required=False):
     """Run one trial with samplers around k6. Writes receipt and resource files to a new private directory."""
     out = Path(out_dir)
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -199,7 +217,10 @@ def execute_trial(*, workload, out_dir, env, samplers, seconds, min_samples, tri
     finally:
         rows = {name: sampler.stop() for name, sampler in samplers.items()}
     coverage_ok = _coverage_ok(samplers, min_samples)
-    resources = {name: _resource_summary(name, data) for name, data in rows.items() if data}
+    resources, aggregation_error = _summarize_resources(rows)
+    stage = stage or _evidence_stage(resources, aggregation_error, native_required)
+    if aggregation_error is not None:
+        receipt["failure_reason"] = aggregation_error
     if stage is not None:
         receipt.update(status="INVALID_EVIDENCE", failure_stage=stage, exit_code=exit_code)
         return _finish(receipt, out, resources)

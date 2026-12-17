@@ -159,3 +159,21 @@ class ConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFindingTrialTests(unittest.TestCase):
+    def test_lan_workload_is_marked_private_remote_like_the_remote_read_bench_path(self):
+        with mock.patch.object(lt.rb, "plan", return_value={"platform": "ruxbase", "origin": "x"}), \
+                mock.patch.object(lt.rb, "extend_plan", side_effect=lambda w, mode, *a: {**w, "mode": mode}):
+            workload = lt.build_lan_workload("ruxbase", LAN_IP, 18090, {"tenants": 100}, "read", 100, 10,
+                                             approved_ports=[18090])
+        self.assertIs(workload["private_remote"], True)
+
+    def test_phase_directory_creates_its_run_folder_privately_and_names_the_phase(self):
+        import tempfile
+        from pathlib import Path as _P
+        root = _P(tempfile.mkdtemp(prefix="lbm-phase-"))
+        out = lt.phase_directory(root, "20261217T000000Z", "ruxbase", "read", "warmup")
+        self.assertTrue((root / "lan-20261217T000000Z").is_dir())
+        self.assertEqual(out.name, "ruxbase-read-warmup")
+        self.assertFalse(out.exists())
