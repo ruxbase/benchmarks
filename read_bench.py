@@ -14,15 +14,20 @@ import tempfile
 from urllib.parse import urlsplit, urlencode
 
 import dataset
+import lan_diagnostic_authorization
 from bench import RANKED, ROOT
 
-RATES = (10, 100, 500, 1000, 2500, 5000)
+RATES = (10, 100, 250, 500, 1000, 2500, 5000)
 ARRIVAL_SCHEDULER = "finite_flat_v1"
 MIXED_RESPONSE = {"ruxbase":"full_record", "supabase":"full_record", "trailbase":"empty_ack_then_readback"}
 FIELDS = ("id", "tenant_id", "author_id", "category_id", "title", "body", "n", "published")
 
 
 def target_origin(origin):
+    # Explicit local-LAN diagnostic mode: only the pinned LAN bind is accepted, never loopback.
+    if lan_diagnostic_authorization.ENV_FLAG in os.environ:
+        return lan_diagnostic_authorization.check_lan_origin(
+            origin, lan_diagnostic_authorization.load_identity())
     u = urlsplit(origin)
     if u.scheme != "http" or not u.hostname or u.username is not None or u.password is not None or u.path or u.query or u.fragment:
         raise ValueError("local literal HTTP origin required")

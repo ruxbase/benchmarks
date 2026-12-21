@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import time
 
+import compose_normalize
 import native_runtime
 import resource_envelope as e
 import resources
@@ -86,6 +87,13 @@ def canonical(model):
 
 def verify_model(original,actual,platform):
     require(canonical(transform(original,platform))==canonical(actual),"unexpected resolved Compose resource delta")
+
+
+def verify_model_normalized(original,actual,platform,image_defaults=None):
+    """Compose-normalized comparison for the explicit verify-live path only; canonical callers use verify_model."""
+    expected=compose_normalize.long_form_expected(transform(original,platform))
+    observed=compose_normalize.normalize_effective(original,actual,image_defaults)
+    require(canonical(expected)==canonical(observed),"unexpected resolved Compose resource delta")
 
 
 def overlay(model,platform):

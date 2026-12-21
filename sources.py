@@ -10,8 +10,12 @@ import sys
 from bench import RANKED, ROOT
 
 
-def load_lock():
-    lock = json.loads((ROOT / "configs/sources.lock.json").read_text())
+CANONICAL_LOCK = ROOT / "configs/sources.lock.json"
+
+
+def load_lock(path=None):
+    """Load a source lock; the canonical lock unless an explicit selected lock is given."""
+    lock = json.loads(Path(path or CANONICAL_LOCK).read_text())
     if lock["schema"] != 1 or set(lock["platforms"]) != set(RANKED):
         raise ValueError("unexpected source lock")
     for entry in lock["platforms"].values():
@@ -28,8 +32,8 @@ def git(checkout, *args):
                           text=True, check=True, timeout=15).stdout.strip()
 
 
-def verify_source(platform, checkout):
-    entry = load_lock()["platforms"][platform]
+def verify_source(platform, checkout, lock_path=None):
+    entry = load_lock(lock_path)["platforms"][platform]
     checkout = Path(checkout).resolve(strict=True)
     if Path(git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
         raise ValueError("checkout must be repository root")
@@ -50,9 +54,10 @@ def main():
     check = commands.add_parser("verify")
     check.add_argument("--platform", choices=RANKED, required=True)
     check.add_argument("--checkout", required=True)
+    check.add_argument("--lock", help="selected source lock; default is the canonical lock")
     args = parser.parse_args()
     try:
-        result = load_lock() if args.command == "list" else verify_source(args.platform, args.checkout)
+        result = load_lock() if args.command == "list" else verify_source(args.platform, args.checkout, args.lock)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:

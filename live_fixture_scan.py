@@ -6,15 +6,30 @@ from pathlib import Path
 import sqlite3
 
 import dataset
+import lan_diagnostic_authorization
+import vps_medium_authorization
 
 
 def need(ok,msg):
     if not ok: raise ValueError(msg)
 
 
-def guard_medium(shared):
-    need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-         and not shared,"medium seed-only requires fresh hosted runner without shared timing envelope")
+def guard_medium(shared, project=None, vps_facts=None, environ=None):
+    """Allow medium seed-only on a fresh GitHub-hosted runner, on the pinned VPS SUT, or on the
+    pinned local LAN SUT, each with its own explicit owner authorization marker. The LAN flag is
+    selected only when set, and never falls back to the VPS checks. GITHUB_* variables are never
+    substituted for the VPS or LAN checks."""
+    environ=os.environ if environ is None else environ
+    if environ.get("GITHUB_ACTIONS")=="true" and environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and not shared:
+        return
+    if lan_diagnostic_authorization.ENV_FLAG in environ:
+        identity=lan_diagnostic_authorization.load_identity()
+        containers=(lambda: lan_diagnostic_authorization.inspect_containers(project)) if project else []
+        lan_diagnostic_authorization.check(environ,shared,lan_diagnostic_authorization.read_machine_id(),
+                                           containers,identity,project)
+        return
+    identity=vps_medium_authorization.load_identity()
+    vps_medium_authorization.check(environ,shared,vps_facts or vps_medium_authorization.read_host_facts,identity,project=project)
 
 
 def verify_rows(table,manifest,observed):

@@ -301,13 +301,13 @@ def realtime(port,client,a,b,manifest,*,remote_admission=None):
 
 
 
-def provision_native_memberships(deployment):
+def provision_native_memberships(deployment,lock_path=None):
     """Provision only the two synthetic IAM memberships on the receipt-bound CI DB.
 
     Schema mirrors pinned core/principal.go EnsureIAMSystemTables. No change
     to serving rules, role grants, RLS, or engine source.
     """
-    seed.deployment_origin(deployment)
+    seed.deployment_origin(deployment,lock_path)
     project=json.loads((Path(deployment)/"receipt.json").read_text())["project"]
     ids=subprocess.run(["docker","--host","unix:///var/run/docker.sock","ps","--filter",
                         "label=com.docker.compose.project="+project,"--filter",
@@ -356,9 +356,9 @@ COMMIT;
     return {"tenants":2,"ordinary_memberships":2,"mode":"disposable_sql_fixture"}
 
 
-def run(deployment,seed_dir,out,confirmed):
+def run(deployment,seed_dir,out,confirmed,lock_path=None):
     require(confirmed,"disposable confirmation required")
-    port=seed.deployment_origin(deployment)
+    port=seed.deployment_origin(deployment,lock_path)
     folder=Path(seed_dir)
     previous=json.loads((folder/"receipt.json").read_text())
     require(previous.get("status")=="DIAGNOSTIC_PASS" and previous.get("platform")=="ruxbase" and previous.get("ranked_ready") is False,"successful diagnostic seed required")
@@ -421,7 +421,7 @@ def run(deployment,seed_dir,out,confirmed):
             result["crud_storage"]=result["repeated_storage"]["rounds"][0]["receipt"]
         else:
             result["crud_storage"]=crud_storage(port,client,admin,*tokens)
-        result["native_iam"]=provision_native_memberships(deployment)
+        result["native_iam"]=provision_native_memberships(deployment,lock_path)
         if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted":
             import realtime_repeat
             result["repeated_realtime"]={}
@@ -471,9 +471,10 @@ def main():
     p.add_argument("--seed",required=True)
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
+    p.add_argument("--source-lock",help="selected source lock; default is the canonical lock")
     a=p.parse_args()
     try:
-        result=run(a.deployment,a.seed,a.out,a.confirm_disposable)
+        result=run(a.deployment,a.seed,a.out,a.confirm_disposable,a.source_lock)
         print(json.dumps({k:v for k,v in result.items() if k!="fixture"},indent=2))
         return 0
     except (seed.SeedError,ValueError,OSError,KeyError,TypeError,AttributeError,EOFError,http.client.HTTPException,subprocess.SubprocessError):

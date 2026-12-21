@@ -7,7 +7,7 @@
 // The tail is not part of the nominal measurement denominator.
 export const ARRIVAL_SCHEDULER = 'finite_flat_v1';
 export function finiteArrival(rate, seconds, preAllocatedVUs, maxVUs) {
-  if (![10,100,500,1000,2500,5000].includes(rate) ||
+  if (![10,100,250,500,1000,2500,5000].includes(rate) ||
       !Number.isInteger(seconds) || seconds<10 || seconds>45) {
     throw new Error('invalid finite arrival contract');
   }

@@ -47,12 +47,12 @@ def compose_model(checkout, revision, project, port):
     }
 
 
-def prepare_ruxbase(checkout, out, port=18090):
+def prepare_ruxbase(checkout, out, port=18090, lock_path=None):
     checkout = Path(checkout).resolve(strict=True)
     out = Path(out).resolve()
     if out == checkout or checkout in out.parents:
         raise ValueError("deployment output must be outside source checkout")
-    verified = verify_source("ruxbase", checkout)
+    verified = verify_source("ruxbase", checkout, lock_path)
     # A fresh source tree is required: ignored files can affect the Docker build.
     if git(checkout, "ls-files", "--others", "--ignored", "--exclude-standard"):
         raise ValueError("use a fresh checkout without ignored build-context files")
@@ -172,6 +172,7 @@ def main():
     prep.add_argument("--out", required=True)
     prep.add_argument("--port", type=int, default=18090)
     prep.add_argument("--confirm-disposable", action="store_true")
+    prep.add_argument("--source-lock", help="selected source lock; default is the canonical lock")
     audit = sub.add_parser("inventory")
     audit.add_argument("--compose-json", required=True)
     audit.add_argument("--cpu-budget", default="5")
@@ -181,7 +182,7 @@ def main():
         if args.cmd == "prepare-ruxbase":
             if not args.confirm_disposable:
                 raise ValueError("disposable confirmation required")
-            result = prepare_ruxbase(args.checkout, args.out, args.port)
+            result = prepare_ruxbase(args.checkout, args.out, args.port, args.source_lock)
         else:
             model = json.loads(Path(args.compose_json).read_text())
             result = inventory(model, args.cpu_budget, args.memory_budget)

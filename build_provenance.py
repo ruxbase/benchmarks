@@ -28,9 +28,12 @@ def require(ok,msg):
         raise ValueError(msg)
 
 
+def is_hosted():
+    return os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+
+
 def hosted():
-    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
-            "fresh hosted runner required")
+    require(is_hosted(), "fresh hosted runner required")
 
 
 def cmd(args,timeout=20,cwd=None):
@@ -72,14 +75,14 @@ def write(out,value):
     print(json.dumps(value,indent=2,allow_nan=False))
 
 
-def checked_source(checkout):
-    verified=sources.verify_source("ruxbase",checkout)
+def checked_source(checkout, lock_path=None):
+    verified=sources.verify_source("ruxbase",checkout,lock_path)
     require(not sources.git(checkout,"ls-files","--others","--ignored","--exclude-standard"),
             "ignored build inputs present")
     return verified
 
 
-def build(checkout,deployment):
+def build(checkout,deployment,lock_path=None):
     hosted()
     checkout=Path(checkout).resolve(strict=True)
     deployment=Path(deployment).resolve(strict=True)
@@ -87,7 +90,7 @@ def build(checkout,deployment):
             "reproducible_build":"NOT_ESTABLISHED","signed_attestation":"NOT_ESTABLISHED",
             "mutable_package_resolution":"PRESENT"}
     try:
-        source=checked_source(checkout)
+        source=checked_source(checkout,lock_path)
         model=json.loads((deployment/"compose.json").read_text())
         prep=json.loads((deployment/"receipt.json").read_text())
         app=model["services"]["app"]
@@ -103,7 +106,7 @@ def build(checkout,deployment):
                       base_images=base_images((checkout/"Dockerfile").read_text()),
                       compose_sha256=prep["compose_sha256"],image_ref=image)
         cmd(["docker","compose","--env-file",".env","-f","compose.json","build","app"],300,deployment)
-        require(checked_source(checkout)==source and hashes=={name:sha(checkout/name) for name in hashes}
+        require(checked_source(checkout,lock_path)==source and hashes=={name:sha(checkout/name) for name in hashes}
                 and sha(deployment/"compose.json")==prep["compose_sha256"],"build inputs changed")
         identity=cmd(["docker","image","inspect","--format","{{.Id}}",image])
         revision=cmd(["docker","image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
@@ -115,6 +118,24 @@ def build(checkout,deployment):
     finally:
         write(deployment/"build-provenance.json",result)
     return result
+
+
+def local_observation(deployment,lock_path=None):
+    """Generation record for an authorized local diagnostic stack. It needs no GitHub-hosted build
+    artifact: the running container is bound to the pinned source revision by image label, binary
+    digest and start time. Two observations, before and after a workload, must match."""
+    require(not is_hosted(),"local observation is for authorized local diagnostics only")
+    deployment=Path(deployment).resolve(strict=True)
+    cid=cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
+    require(re.fullmatch(r"[a-f0-9]{64}",cid),"expected one running app")
+    image=cmd(["docker","inspect","--format","{{.Image}}",cid])
+    started=cmd(["docker","inspect","--format","{{.State.StartedAt}}",cid])
+    require(re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9:.]+Z",started),"invalid container generation")
+    revision=cmd(["docker","image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
+    pin=sources.load_lock(lock_path)["platforms"]["ruxbase"]
+    require(revision==pin["commit"],"image revision does not match the pinned source")
+    binary=binary_hash(cmd(["docker","exec",cid,"sha256sum","/usr/local/bin/ruxbase"]))
+    return {"container_id":cid,"image_id":image,"binary_sha256":binary,"source_commit":revision,"started_at":started}
 
 
 def check_generation(before,after):
@@ -243,6 +264,7 @@ def main():
     b=subs.add_parser("build")
     b.add_argument("--checkout",required=True)
     b.add_argument("--deployment",required=True)
+    b.add_argument("--source-lock",help="selected source lock; default is the canonical lock")
     pre=subs.add_parser("pre-workload")
     pre.add_argument("--deployment",required=True)
     t=subs.add_parser("release")
@@ -250,7 +272,7 @@ def main():
     a=parser.parse_args()
     hosted()
     if a.mode=="build":
-        build(a.checkout,a.deployment)
+        build(a.checkout,a.deployment,a.source_lock)
     elif a.mode=="pre-workload":
         pre_workload(a.deployment)
     else:

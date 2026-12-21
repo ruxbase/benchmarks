@@ -8,3 +8,5 @@ results/
 /datasets/generated*/
 
 /deployments/
+configs/vps-diagnostic/host-identity.json
+configs/lan-diagnostic/host-identity.json
