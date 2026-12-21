@@ -15,7 +15,7 @@
       "commit": "8039d91a541a6ab12f137faba121420e360b11b1",
       "image_digests": null,
       "ref": "8039d91a541a6ab12f137faba121420e360b11b1",
-      "repository": "AbdullahZaher/ruxbase",
+      "repository": "ruxbase/ruxbase",
       "tree": "25031b047706e6cb19bbd5167429d55dcd8f2ba4"
     },
     "supabase": {
