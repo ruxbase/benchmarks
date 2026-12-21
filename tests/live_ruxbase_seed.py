@@ -22,15 +22,20 @@ def main():
     p.add_argument("--medium-seed-only",action="store_true")
     p.add_argument("--source-lock",help="selected source lock; default is the canonical lock")
     p.add_argument("--auth-associations",action="store_true",help="opt-in persisted auth association check")
+    p.add_argument("--medium-setup-seconds",type=int,default=None,help="bounded medium setup budget (2700..10800); extended only for authorized local diagnostics")
     a=p.parse_args()
     seed.require(a.confirm_disposable,"disposable confirmation required")
     port=seed.deployment_origin(a.deployment,a.source_lock)
     project=None
+    import build_provenance as b
+    hosted=b.is_hosted()
+    seed.require(a.medium_setup_seconds is None or a.medium_seed_only,"medium setup budget applies to medium seed only")
+    budget=seed.medium_setup_budget(a.medium_setup_seconds,hosted) if a.medium_seed_only else seed.MEDIUM_SETUP_SECONDS
     if a.medium_seed_only:
         import live_fixture_scan,platform_envelope
         project=json.loads((Path(a.deployment)/'compose.json').read_text())['name']
         live_fixture_scan.guard_medium(platform_envelope.enabled(),project=project)
-    client=seed.Client(port,2700 if a.medium_seed_only else 300)
+    client=seed.Client(port,budget if a.medium_seed_only else 300)
     email=os.environ["BENCH_ADMIN_EMAIL"]
     password=os.environ["BENCH_ADMIN_PASSWORD"]
     admin=seed.auth(client,"_superusers",email,password)
@@ -38,19 +43,25 @@ def main():
     seed.ok(client,"PATCH","/api/settings",admin,{"batch":{"enabled":True,"maxRequests":25,"timeout":30,"maxBodySize":2097152}})
     out=Path(a.out)
     out.mkdir(mode=0o700,exist_ok=False)
+    local_before=b.local_observation(a.deployment,a.source_lock) if a.medium_seed_only and not hosted else None
     # Shared CI-only 4000-post dataset for distinct ordinary mixed updates.
     with (nullcontext() if a.medium_seed_only else patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}})):
         dataset.generate(out/"fixture","medium" if a.medium_seed_only else "small",42)
         manifest=dataset.verify(out/"fixture")
-        result=seed.seed(client,manifest,email,password,out/"seed",medium_seed_only=a.medium_seed_only,project=project if a.medium_seed_only else None,auth_check=a.auth_associations)
+        result=seed.seed(client,manifest,email,password,out/"seed",medium_seed_only=a.medium_seed_only,project=project if a.medium_seed_only else None,auth_check=a.auth_associations,setup_budget_seconds=budget)
     seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==manifest["total_rows"],"live seed validation failed")
     if a.medium_seed_only:
-        import build_provenance as b
         deployment=Path(a.deployment)
-        before=json.loads((deployment/"running-build-before.json").read_text())
-        cid=b.cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
-        image=b.cmd(["docker","inspect","--format","{{.Image}}",cid])
-        after=b.running(deployment,{"inventory":{"services":{"app":{"container_id":cid,"image_id":image}}}})
+        if hosted:
+            before=json.loads((deployment/"running-build-before.json").read_text())
+            cid=b.cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
+            image=b.cmd(["docker","inspect","--format","{{.Image}}",cid])
+            after=b.running(deployment,{"inventory":{"services":{"app":{"container_id":cid,"image_id":image}}}})
+            result["runtime_generation_basis"]="HOSTED_BUILD_PROVENANCE"
+        else:
+            after=b.local_observation(deployment,a.source_lock)
+            before=local_before
+            result["runtime_generation_basis"]="AUTHORIZED_LOCAL_PRE_POST_SEED"
         b.check_generation(before,after)
         result["runtime_generation_verified"]=True
         (out/"seed/receipt.json").write_text(json.dumps(result,indent=2)+"\n")

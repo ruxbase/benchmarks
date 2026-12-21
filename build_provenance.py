@@ -28,9 +28,12 @@ def require(ok,msg):
         raise ValueError(msg)
 
 
+def is_hosted():
+    return os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+
+
 def hosted():
-    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
-            "fresh hosted runner required")
+    require(is_hosted(), "fresh hosted runner required")
 
 
 def cmd(args,timeout=20,cwd=None):
@@ -115,6 +118,24 @@ def build(checkout,deployment,lock_path=None):
     finally:
         write(deployment/"build-provenance.json",result)
     return result
+
+
+def local_observation(deployment,lock_path=None):
+    """Generation record for an authorized local diagnostic stack. It needs no GitHub-hosted build
+    artifact: the running container is bound to the pinned source revision by image label, binary
+    digest and start time. Two observations, before and after a workload, must match."""
+    require(not is_hosted(),"local observation is for authorized local diagnostics only")
+    deployment=Path(deployment).resolve(strict=True)
+    cid=cmd(["docker","compose","--env-file",".env","-f","compose.json","ps","-q","app"],cwd=deployment)
+    require(re.fullmatch(r"[a-f0-9]{64}",cid),"expected one running app")
+    image=cmd(["docker","inspect","--format","{{.Image}}",cid])
+    started=cmd(["docker","inspect","--format","{{.State.StartedAt}}",cid])
+    require(re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9:.]+Z",started),"invalid container generation")
+    revision=cmd(["docker","image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
+    pin=sources.load_lock(lock_path)["platforms"]["ruxbase"]
+    require(revision==pin["commit"],"image revision does not match the pinned source")
+    binary=binary_hash(cmd(["docker","exec",cid,"sha256sum","/usr/local/bin/ruxbase"]))
+    return {"container_id":cid,"image_id":image,"binary_sha256":binary,"source_commit":revision,"started_at":started}
 
 
 def check_generation(before,after):

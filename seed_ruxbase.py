@@ -229,6 +229,21 @@ def _login_record(client, email, password):
     return result.get("record") if status == 200 else None
 
 
+# Canonical medium setup budget (receipt-recorded). Longer budgets are an explicit, bounded option
+# for authorized local diagnostics only.
+MEDIUM_SETUP_SECONDS = 2700
+MEDIUM_SETUP_MAX_SECONDS = 10800
+
+
+def medium_setup_budget(requested, hosted):
+    if requested is None:
+        return MEDIUM_SETUP_SECONDS
+    require(MEDIUM_SETUP_SECONDS <= requested <= MEDIUM_SETUP_MAX_SECONDS,"medium setup budget out of bounds")
+    require(requested == MEDIUM_SETUP_SECONDS or not hosted,
+            "extended medium setup budget is for authorized local diagnostics only")
+    return requested
+
+
 def probe(client, manifest, passwords, admin):
     u0 = dataset.record_id("u", 0)
     u1 = dataset.record_id("u", 2)
@@ -268,7 +283,8 @@ def probe(client, manifest, passwords, admin):
             "own_update_persisted_and_restored": 1}
 
 
-def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only=False, project=None, auth_check=False):
+def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only=False, project=None, auth_check=False,
+         setup_budget_seconds=MEDIUM_SETUP_SECONDS):
     if medium_seed_only:
         import live_fixture_scan,fixture_admission,auth_associations
         live_fixture_scan.guard_medium(os.environ.get('BENCH_SHARED_ENVELOPE')=='true', project=project)
@@ -293,7 +309,7 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
                "verified_rows": {}, "probes": {}, "fixture": manifest}
     if medium_seed_only:
         receipt.update(kind="RUXBASE_MEDIUM_NATIVE_SEED",timed_workloads="NOT_RUN",persisted_before={},persisted_after={},
-                       acknowledged_rows={},setup_budget_seconds=2700)
+                       acknowledged_rows={},setup_budget_seconds=setup_budget_seconds)
     def save():
         (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     save()
