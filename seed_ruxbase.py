@@ -36,12 +36,12 @@ def require(condition, message):
         raise SeedError(message)
 
 
-def deployment_origin(directory):
+def deployment_origin(directory, lock_path=None):
     """Bind the target to the prepared project on the local Linux Docker daemon."""
     directory = Path(directory).resolve(strict=True)
     receipt = json.loads((directory / "receipt.json").read_text())
     compose = directory / "compose.json"
-    pin = load_lock()["platforms"]["ruxbase"]
+    pin = load_lock(lock_path)["platforms"]["ruxbase"]
     require(receipt.get("status") == "PREPARED_NOT_STARTED"
             and receipt.get("purpose") == "LOCAL_DIAGNOSTIC_ONLY"
             and receipt.get("platform") == "ruxbase"
@@ -222,6 +222,13 @@ def denied(client, method, path, token=None, body=None):
     require(status in (401, 403, 404), f"expected authorization denial, got HTTP {status}")
 
 
+def _login_record(client, email, password):
+    """Record for a successful bench_users login, or None when the server refuses the credential."""
+    status, result = client.request("POST", "/api/collections/bench_users/auth-with-password", None,
+                                    {"identity": email, "password": password})
+    return result.get("record") if status == 200 else None
+
+
 def probe(client, manifest, passwords, admin):
     u0 = dataset.record_id("u", 0)
     u1 = dataset.record_id("u", 2)
@@ -261,10 +268,10 @@ def probe(client, manifest, passwords, admin):
             "own_update_persisted_and_restored": 1}
 
 
-def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only=False):
+def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only=False, project=None, auth_check=False):
     if medium_seed_only:
-        import live_fixture_scan,fixture_admission
-        live_fixture_scan.guard_medium(os.environ.get('BENCH_SHARED_ENVELOPE')=='true')
+        import live_fixture_scan,fixture_admission,auth_associations
+        live_fixture_scan.guard_medium(os.environ.get('BENCH_SHARED_ENVELOPE')=='true', project=project)
         fixture_admission.scope(manifest)
     admin = auth(client, "_superusers", admin_email, admin_password)
     # Never delete or replace existing collections, or modify server settings.
@@ -333,6 +340,11 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
                 verify_table(client,table,manifest,admin,evidence=receipt["persisted_after"])
             require(receipt["persisted_before"]==receipt["persisted_after"]==manifest["tables"],"medium fixture digest mismatch")
             receipt["native_fixture_content_verified"]=True
+            if auth_check:
+                receipt["stage"]="persisted authentication associations"
+                receipt["auth_associations"]=auth_associations.verify(
+                    list(expected_rows("users",manifest)),credentials,
+                    lambda email,password: _login_record(client,email,password))
         receipt["status"] = "DIAGNOSTIC_PASS"
         if medium_seed_only: receipt["stage"]="complete"
     except (SeedError,OSError,ValueError,KeyError,TypeError,http.client.HTTPException) as exc:
@@ -347,6 +359,7 @@ def seed(client, manifest, admin_email, admin_password, out, *, medium_seed_only
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deployment", required=True)
+    parser.add_argument("--source-lock", help="selected source lock; default is the canonical lock")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--out", required=True, help="new private directory outside source and benchmark checkouts")
     parser.add_argument("--setup-seconds", type=int, default=300, choices=range(30, 601), metavar="30..600")
@@ -354,7 +367,7 @@ def main():
     args = parser.parse_args()
     try:
         require(args.confirm_disposable, "disposable confirmation required")
-        port = deployment_origin(args.deployment)
+        port = deployment_origin(args.deployment, args.source_lock)
         manifest = dataset.verify(args.dataset)
         require(manifest["profile"] in ("small", "medium"), "only small/medium diagnostic seeding supported")
         email, password = os.environ.get("BENCH_ADMIN_EMAIL"), os.environ.get("BENCH_ADMIN_PASSWORD")

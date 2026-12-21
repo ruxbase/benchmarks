@@ -15,6 +15,7 @@ import link_admission as link
 import native_envelope as n
 import native_runtime
 import platform_envelope as p
+import compose_normalize
 import resource_envelope as e
 
 PLATFORMS=(*p.PLATFORMS,"trailbase")
@@ -76,6 +77,42 @@ def prepare(out,platform,model_path):
     if overlay is not None: private_write(out/"resource.override.yml",overlay)
     private_write(out/"plan.json",json.dumps(result,indent=2,allow_nan=False)+"\n")
     return result
+
+
+def compose_config_in_memory(project_dir,files):
+    """Resolved Compose model held in memory only: never written to disk or printed."""
+    args=["docker","compose"]+[x for f in files for x in ("-f",f)]+["config","--format","json"]
+    proc=subprocess.run(args,cwd=project_dir,capture_output=True,text=True,check=True,timeout=120)
+    return json.loads(proc.stdout)
+
+
+def image_defaults(model):
+    """Entrypoint/Cmd of each service's image, read from the local image config (no pulls)."""
+    result={}
+    for name,svc in model["services"].items():
+        image=svc.get("image")
+        require(isinstance(image,str) and image,"service image required")
+        proc=subprocess.run(["docker","image","inspect","--format","{{json .Config}}",image],
+                            capture_output=True,text=True,check=True,timeout=60)
+        cfg=json.loads(proc.stdout)
+        result[name]={"Entrypoint":cfg.get("Entrypoint"),"Cmd":cfg.get("Cmd")}
+    return result
+
+
+def verify_live(platform,original,project_dir,override):
+    """Verify the live resolved model against the envelope. Output carries digests only."""
+    require(platform in p.PLATFORMS,"Docker platform required")
+    a,ash=model_read(original)
+    require(re.fullmatch(r"rbbench-[a-z0-9][a-z0-9_-]{1,54}",a.get("name","")),"disposable project required")
+    effective=compose_config_in_memory(project_dir,[original,override])
+    defaults=image_defaults(a)
+    p.verify_model_normalized(a,effective,platform,image_defaults=defaults)
+    redacted=compose_normalize.normalize_effective(a,effective,defaults)
+    digest=hashlib.sha256(json.dumps(redacted,sort_keys=True).encode()).hexdigest()
+    return {"kind":"VPS_RESOURCE_MODEL_DELTA","status":"RESOURCE_DELTA_REVIEW_REQUIRED",
+            "ranked_ready":False,"platform":platform,"project":a["name"],
+            "original_model_sha256":ash,"normalized_effective_sha256":digest,
+            "service_count":len(redacted["services"]),"profile":budget()}
 
 
 def verify_model(platform,original,effective):
@@ -206,6 +243,9 @@ def main():
     a=sub.add_parser("verify-model")
     a.add_argument("--platform",choices=p.PLATFORMS,required=True)
     for name in ("original","effective","out"): a.add_argument("--"+name,required=True)
+    a=sub.add_parser("verify-live")
+    a.add_argument("--platform",choices=p.PLATFORMS,required=True)
+    for name in ("original","project-dir","override","out"): a.add_argument("--"+name,required=True)
     a=sub.add_parser("capture")
     a.add_argument("--platform",choices=PLATFORMS,required=True)
     a.add_argument("--phase",choices=("before","after"),required=True)
@@ -223,7 +263,9 @@ def main():
             print(json.dumps(prepare(args.out,args.platform,args.model),indent=2))
             return 0
         require(not Path(args.out).resolve().is_relative_to(ROOT),"output must be outside checkout")
-        if args.mode=="verify-model":
+        if args.mode=="verify-live":
+            result=verify_live(args.platform,args.original,args.project_dir,args.override)
+        elif args.mode=="verify-model":
             result=verify_model(args.platform,args.original,args.effective)
         elif args.mode=="capture":
             result=capture(args)

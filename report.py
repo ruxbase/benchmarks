@@ -37,7 +37,7 @@ def extract(path):
     if r.get("mode",mode)!=mode:
         raise ValueError("mode mismatch")
     rate,seconds,repeat=r["rate"],r["seconds"],r["repeat"]
-    if type(rate) is not int or rate not in (10,100,500,1000,2500,5000) or type(seconds) is not int or not 10<=seconds<=45 or type(repeat) is not int or not 1<=repeat<=3:
+    if type(rate) is not int or rate not in (10,100,250,500,1000,2500,5000) or type(seconds) is not int or not 10<=seconds<=45 or type(repeat) is not int or not 1<=repeat<=3:
         raise ValueError("invalid trial bounds")
     if not isinstance(r.get("fixture"),dict) or not isinstance(r.get("trials"),list):
         raise ValueError("missing fixture or trials")

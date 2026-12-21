@@ -21,7 +21,7 @@ class EnvelopeTests(unittest.TestCase):
 
     def test_complete_shared_envelope(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
+            root=Path(tmp).resolve()
             group=self.fixture(root)
             paths={"api":(101,group/"a"),"db":(102,group/"b")}
             result=e.verify_tree(root,paths,2,1073741824)

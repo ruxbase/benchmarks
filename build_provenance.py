@@ -72,14 +72,14 @@ def write(out,value):
     print(json.dumps(value,indent=2,allow_nan=False))
 
 
-def checked_source(checkout):
-    verified=sources.verify_source("ruxbase",checkout)
+def checked_source(checkout, lock_path=None):
+    verified=sources.verify_source("ruxbase",checkout,lock_path)
     require(not sources.git(checkout,"ls-files","--others","--ignored","--exclude-standard"),
             "ignored build inputs present")
     return verified
 
 
-def build(checkout,deployment):
+def build(checkout,deployment,lock_path=None):
     hosted()
     checkout=Path(checkout).resolve(strict=True)
     deployment=Path(deployment).resolve(strict=True)
@@ -87,7 +87,7 @@ def build(checkout,deployment):
             "reproducible_build":"NOT_ESTABLISHED","signed_attestation":"NOT_ESTABLISHED",
             "mutable_package_resolution":"PRESENT"}
     try:
-        source=checked_source(checkout)
+        source=checked_source(checkout,lock_path)
         model=json.loads((deployment/"compose.json").read_text())
         prep=json.loads((deployment/"receipt.json").read_text())
         app=model["services"]["app"]
@@ -103,7 +103,7 @@ def build(checkout,deployment):
                       base_images=base_images((checkout/"Dockerfile").read_text()),
                       compose_sha256=prep["compose_sha256"],image_ref=image)
         cmd(["docker","compose","--env-file",".env","-f","compose.json","build","app"],300,deployment)
-        require(checked_source(checkout)==source and hashes=={name:sha(checkout/name) for name in hashes}
+        require(checked_source(checkout,lock_path)==source and hashes=={name:sha(checkout/name) for name in hashes}
                 and sha(deployment/"compose.json")==prep["compose_sha256"],"build inputs changed")
         identity=cmd(["docker","image","inspect","--format","{{.Id}}",image])
         revision=cmd(["docker","image","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',image])
@@ -243,6 +243,7 @@ def main():
     b=subs.add_parser("build")
     b.add_argument("--checkout",required=True)
     b.add_argument("--deployment",required=True)
+    b.add_argument("--source-lock",help="selected source lock; default is the canonical lock")
     pre=subs.add_parser("pre-workload")
     pre.add_argument("--deployment",required=True)
     t=subs.add_parser("release")
@@ -250,7 +251,7 @@ def main():
     a=parser.parse_args()
     hosted()
     if a.mode=="build":
-        build(a.checkout,a.deployment)
+        build(a.checkout,a.deployment,a.source_lock)
     elif a.mode=="pre-workload":
         pre_workload(a.deployment)
     else:

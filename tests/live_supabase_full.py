@@ -68,6 +68,7 @@ def override_text():
 
 
 def validate_isolation(model,stack):
+    stack=Path(stack).resolve()
     services=model["services"]
     require(set(services)==topology.EXPECTED,"full service inventory required")
     for name,svc in services.items():

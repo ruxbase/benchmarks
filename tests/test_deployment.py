@@ -74,6 +74,36 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(r["status"], "REVIEW_REQUIRED")
         self.assertEqual(len(r["issues"]), 2)
 
+    def test_prepare_forwards_selected_lock_to_source_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            checkout = root / "source"
+            checkout.mkdir()
+            seen = {}
+
+            def capture(platform, path, lock_path=None):
+                seen["lock_path"] = lock_path
+                raise ValueError("stop after source verification")
+
+            with patch.object(d, "verify_source", side_effect=capture):
+                with self.assertRaises(ValueError):
+                    d.prepare_ruxbase(checkout, root / "out", lock_path="selected.lock.json")
+            self.assertEqual(seen["lock_path"], "selected.lock.json")
+
+    def test_cli_prepare_forwards_source_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = {}
+
+            def capture(checkout, out, port, lock_path=None):
+                seen["lock_path"] = lock_path
+                return {"status": "PREPARED_NOT_STARTED"}
+
+            argv = ["deployment.py", "prepare-ruxbase", "--checkout", tmp, "--out", tmp + "/o",
+                    "--confirm-disposable", "--source-lock", "selected.lock.json"]
+            with patch.object(d.sys, "argv", argv), patch.object(d, "prepare_ruxbase", side_effect=capture):
+                self.assertEqual(d.main(), 0)
+            self.assertEqual(seen["lock_path"], "selected.lock.json")
+
 
 if __name__ == "__main__":
     unittest.main()

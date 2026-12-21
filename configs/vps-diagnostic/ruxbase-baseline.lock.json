@@ -1,0 +1,44 @@
+{
+  "campaign": {
+    "canonical_lock_unchanged": "configs/sources.lock.json",
+    "role": "baseline before EXTREME merge"
+  },
+  "platforms": {
+    "appwrite": {
+      "commit": "24e14b4b584fcd0c765b469f4d6b605fe260b316",
+      "image_digests": null,
+      "ref": "2.8.0",
+      "repository": "appwrite/appwrite",
+      "tree": "023f2a609fb12c21bd376965873b69679da3b890"
+    },
+    "ruxbase": {
+      "commit": "8039d91a541a6ab12f137faba121420e360b11b1",
+      "image_digests": null,
+      "ref": "8039d91a541a6ab12f137faba121420e360b11b1",
+      "repository": "AbdullahZaher/ruxbase",
+      "tree": "25031b047706e6cb19bbd5167429d55dcd8f2ba4"
+    },
+    "supabase": {
+      "commit": "d65dacdb74d173f73839c98c09d74ddcc88a6502",
+      "image_digests": null,
+      "ref": "self-hosted/v0.8.6",
+      "repository": "supabase/supabase",
+      "tree": "f8f5558ca9064552e59540fcaf98d3a441784a33"
+    },
+    "trailbase": {
+      "commit": "5dcb802305af8a62e930613d14489ce4f83a463d",
+      "image_digests": null,
+      "ref": "v0.37.5",
+      "repository": "trailbaseio/trailbase",
+      "tree": "0d292818431b289ef73c3f3e3178ca7dcac427c8"
+    }
+  },
+  "reference": {
+    "postgresql": {
+      "image_digests": null,
+      "major": 18
+    }
+  },
+  "schema": 1,
+  "status": "VPS_DIAGNOSTIC_SELECTED_REVISION_NOT_RANKED"
+}

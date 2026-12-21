@@ -25,7 +25,7 @@ class NativeRuntimeTests(unittest.TestCase):
 
     def test_inherited_limits_and_mount_visibility(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)/"cg"
+            root=Path(tmp).resolve()/"cg"
             child=root/"parent"/"child"
             child.mkdir(parents=True)
             proc=Path(tmp)/"123"
@@ -36,7 +36,7 @@ class NativeRuntimeTests(unittest.TestCase):
             (child/"cpu.max").write_text("200000 100000\n")
             (child/"memory.max").write_text("max\n")
             mount=f"1 0 0:1 / {root} rw - cgroup2 cgroup rw"
-            with patch.object(n.os,"sched_getaffinity",return_value={0,1,2,3}):
+            with patch.object(n.os,"sched_getaffinity",return_value={0,1,2,3},create=True):
                 result=n.cgroup_limits(proc,root,mount)
                 self.assertEqual(result["ancestor_cpu_quota_min"],"1")
                 self.assertEqual(result["observed_cpu_upper_bound"],"1")

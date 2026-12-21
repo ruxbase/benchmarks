@@ -1,0 +1,8 @@
+{
+  "host": "example@192.0.2.61",
+  "origin": "http://192.0.2.61:18090",
+  "lan_address": "192.0.2.61",
+  "remote_root": "/home/example/ruxbase-benchmark-root",
+  "projects": {"baseline": "rbbench-000000000001", "candidate": "rbbench-000000000002"},
+  "app_containers": {"baseline": "c0ffee000001", "candidate": "c0ffee000002"}
+}

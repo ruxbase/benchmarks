@@ -20,12 +20,16 @@ def main():
     p.add_argument("--out",required=True)
     p.add_argument("--confirm-disposable",action="store_true")
     p.add_argument("--medium-seed-only",action="store_true")
+    p.add_argument("--source-lock",help="selected source lock; default is the canonical lock")
+    p.add_argument("--auth-associations",action="store_true",help="opt-in persisted auth association check")
     a=p.parse_args()
     seed.require(a.confirm_disposable,"disposable confirmation required")
-    port=seed.deployment_origin(a.deployment)
+    port=seed.deployment_origin(a.deployment,a.source_lock)
+    project=None
     if a.medium_seed_only:
         import live_fixture_scan,platform_envelope
-        live_fixture_scan.guard_medium(platform_envelope.enabled())
+        project=json.loads((Path(a.deployment)/'compose.json').read_text())['name']
+        live_fixture_scan.guard_medium(platform_envelope.enabled(),project=project)
     client=seed.Client(port,2700 if a.medium_seed_only else 300)
     email=os.environ["BENCH_ADMIN_EMAIL"]
     password=os.environ["BENCH_ADMIN_PASSWORD"]
@@ -38,7 +42,7 @@ def main():
     with (nullcontext() if a.medium_seed_only else patch.object(dataset,"load_profiles",return_value={"dataset_rows":{"small":live_mixed.POSTS}})):
         dataset.generate(out/"fixture","medium" if a.medium_seed_only else "small",42)
         manifest=dataset.verify(out/"fixture")
-        result=seed.seed(client,manifest,email,password,out/"seed",medium_seed_only=a.medium_seed_only)
+        result=seed.seed(client,manifest,email,password,out/"seed",medium_seed_only=a.medium_seed_only,project=project if a.medium_seed_only else None,auth_check=a.auth_associations)
     seed.require(result["status"]=="DIAGNOSTIC_PASS" and sum(result["verified_rows"].values())==manifest["total_rows"],"live seed validation failed")
     if a.medium_seed_only:
         import build_provenance as b
