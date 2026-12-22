@@ -112,6 +112,9 @@ scalability charts.
   improvements.
 - Storage results apply only to the disk actually used.
 
+A trial's generator opens its connections inside the timed window, so each worker's first request
+includes a TCP connect. With few operations at high concurrency this can affect p99.
+
 ### Resource figures
 
 The warm-up finishes first. One synchronous sample is then taken right before the generator starts and

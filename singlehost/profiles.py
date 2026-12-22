@@ -207,7 +207,8 @@ def compile_plan(profile: str, *, revision: str | None = None, source_lock: str 
         require(measured <= budget,
                 f"measured time {measured}s exceeds the budget of {budget}s"
                 + (" for both arms together" if arms else ""))
-    warmup = cfg["profiles"][profile]["warmup_seconds"]
+    # The open-loop path has no warm-up; do not report one.
+    warmup = 0 if model["model"] == "rate" else cfg["profiles"][profile]["warmup_seconds"]
     resources = cfg["resource_profiles"][resource_profile]
     return {
         "profile": profile, "workload_contract": cfg["workload_contract"],

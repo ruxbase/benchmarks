@@ -158,9 +158,10 @@ def execute_trial(stack: Any, plan: dict, trial: dict, manifest: dict, prepared:
                   remaining: float, clock: Any = time) -> tuple[dict[str, Any], float]:
     """Return the measurement row (window always present) and the seconds charged to the budget.
 
-    A duration or rate trial is charged its planned seconds: operations in flight at the end make
-    it slightly longer, and that must not make an accepted plan unfinishable. The hard timeout
-    bounds the overrun. A count trial has no planned time and is charged what it used.
+    A duration or rate trial that returns a result is charged its planned seconds: operations in
+    flight at the end make it slightly longer, and that must not make an accepted plan unfinishable.
+    A trial that times out or fails is charged what it used, so a hanging stack cannot run past the
+    cap. A count trial has no planned time and is always charged what it used.
     """
     started, wall = clock.monotonic(), round(clock.time() * 1000)
     is_count = plan["model"] == "count"
@@ -168,8 +169,7 @@ def execute_trial(stack: Any, plan: dict, trial: dict, manifest: dict, prepared:
     def failed(status: str, reason: str) -> tuple[dict[str, Any], float]:
         spent = clock.monotonic() - started
         window = {"started_unix_ms": wall, "ended_unix_ms": wall + max(1, round(spent * 1000))}
-        return ({**unmeasured(plan, trial, status, [reason]), **window},
-                spent if is_count else plan["duration_seconds"])
+        return {**unmeasured(plan, trial, status, [reason]), **window}, spent
 
     try:
         result = _generate(stack, plan, trial, manifest, prepared, remaining)

@@ -126,6 +126,23 @@ class ExecuteTrial(unittest.TestCase):
         self.assertGreater(row["ended_unix_ms"], row["started_unix_ms"])
         self.assertEqual(self.stack.restarted, ["loadgen"])
 
+    def test_a_hung_trial_is_charged_the_time_it_really_used(self):
+        class Clock:
+            now = 0.0
+
+            def monotonic(self):
+                self.now += 39.0
+                return self.now
+
+            def time(self):
+                return 1_000.0
+
+        stack = FakeStack(CommandTimeout("trial timed out"))
+        plan = {"model": "duration", "duration_seconds": 8, "requests": 0, "warmup_seconds": 2}
+        with patch.object(trials, "_generate", side_effect=CommandTimeout("trial timed out")):
+            row, charged = trials.execute_trial(stack, plan, TRIAL, {}, None, 300, clock=Clock())
+        self.assertEqual((row["status"], charged), ("TIMEOUT", 39.0))
+
     def test_crash_and_unusable_results_are_failures(self):
         for answer in (CommandError("load generator", 2, "secret"), [], result(trial_id="other"),
                        result(valid_ops=8, successful=8), result(elapsed_ns=0),

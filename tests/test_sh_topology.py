@@ -396,3 +396,18 @@ class PinnedBuildImages(unittest.TestCase):
         for command in calls:
             self.assertIn(f"GO_BUILDER_IMAGE={pins['go_builder']}", command)
             self.assertIn(f"RUNTIME_IMAGE={pins['runtime']}", command)
+
+
+class LockFilePermissions(unittest.TestCase):
+    def test_other_users_can_open_the_lock_under_a_strict_umask(self):
+        import os, stat, tempfile
+        from pathlib import Path
+        from singlehost import proc
+        previous = os.umask(0o077)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                fd = proc._open_lock(Path(tmp) / "lock")
+                os.close(fd)
+                self.assertEqual(stat.S_IMODE((Path(tmp) / "lock").stat().st_mode), 0o644)
+        finally:
+            os.umask(previous)

@@ -85,9 +85,11 @@ def host_lock() -> Iterator[None]:
 def _open_lock(path: Path) -> int:
     """Read-only access is enough to lock a file that another user created."""
     try:
-        return os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     except FileExistsError:
         return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    os.fchmod(fd, 0o644)  # The umask must not lock other users out.
+    return fd
 
 
 def cache_home() -> Path:

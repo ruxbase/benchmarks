@@ -139,6 +139,10 @@ class RateLimitsOfTheOpenLoopPath(unittest.TestCase):
         with self.assertRaisesRegex(profiles.ConfigError, "rate"):
             profiles.compile_plan("extended", scenarios=["mixed_80_20"], rate=100, duration=10)
 
+    def test_rate_plan_reports_no_warmup(self):
+        plan = profiles.compile_plan("extended", scenarios=["read_one"], rate=100, duration=10)
+        self.assertEqual((plan["warmup_seconds"], plan["total_warmup_seconds"]), (0, 0))
+
     def test_supported_rate_plan(self):
         plan = profiles.compile_plan("extended", scenarios=["read_one"], rate=100, duration=10)
         self.assertEqual(plan["model"], "rate")
