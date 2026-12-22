@@ -15,8 +15,6 @@ PROJECT = "rbsh-0123456789ab"
 OTHER = "rbsh-ba9876543210"
 DEV = profiles.load_config()["resource_profiles"]["dev"]
 MIB = 1024 ** 2
-from singlehost import topology
-from singlehost.proc import StackError
 
 
 class FakeDocker:
@@ -397,7 +395,9 @@ class PinnedBuildImages(unittest.TestCase):
 
 class LockFilePermissions(unittest.TestCase):
     def test_other_users_can_open_the_lock_under_a_strict_umask(self):
-        import os, stat, tempfile
+        import os
+        import stat
+        import tempfile
         from pathlib import Path
         from singlehost import proc
         previous = os.umask(0o077)

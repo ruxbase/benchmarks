@@ -227,9 +227,6 @@ class Choosing(SnapshotCase):
         return preparation.choose_mode(self.home, arms, ["list"], preparation.Seeding(**seeding),
                                        posts)
 
-    def keep(self, bound):
-        snapshot.create(self.stack, self.home, bound, CREDENTIALS, "a" * 40)
-
     PROVEN = ("c" * 64,)
 
     def keep(self, bound, **more):

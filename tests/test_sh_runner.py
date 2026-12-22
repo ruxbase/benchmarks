@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from singlehost import fixtures, proc, profiles, rate, rundir, runner, snapshot, topology, trials
+from singlehost import fixtures, proc, profiles, rate, rundir, runner, snapshot, trials
 from singlehost.proc import CommandError, CommandTimeout, StackError
 
 TRIAL = {"trial_id": "t001-list-c10-r1", "scenario": "list", "concurrency": 10, "repetition": 1,
