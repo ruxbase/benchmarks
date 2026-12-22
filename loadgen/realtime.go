@@ -14,6 +14,7 @@ const (
 	reconnectGap       = 250 * time.Millisecond
 	reconnectAttempts  = 5
 	maxDrain           = 10 * time.Second
+	duplicateGrace     = time.Second // how long clients listen for duplicates after the window
 	backlogInterval    = 50 * time.Millisecond
 	notDelivered       = int64(-1)
 )
@@ -45,6 +46,7 @@ type fanout struct {
 	ackCount  atomic.Int64
 	delivered atomic.Int64
 	corrupt   atomic.Int64
+	closed    atomic.Bool // the window has ended: a late event is missing, a repeated one a duplicate
 	reconnect bool
 }
 
@@ -134,6 +136,9 @@ func (s *subscriber) record(event frame) {
 		s.duplicates++
 		return
 	}
+	if s.f.closed.Load() {
+		return
+	}
 	sent := s.f.sent[*seq].Load()
 	s.latency[*seq] = received - sent
 	s.f.delivered.Add(1)
@@ -160,9 +165,16 @@ func (s *subscriber) reopen(ctx context.Context) bool {
 	return false
 }
 
+func (e *env) realtimeClients() int { return orDefault(e.spec.Options.Clients, defaultClients) }
+
+// realtimeAccounts are the subscriber accounts of the trial; clients share them in turn.
+func (e *env) realtimeAccounts() []user {
+	return e.subscribers()[:min(e.realtimeClients(), userCount)]
+}
+
 func (e *env) runRealtime(ctx context.Context, reconnect bool, tokenCache string) (*result, error) {
 	rate := orDefault(e.spec.Options.Rate, defaultRate)
-	clients := orDefault(e.spec.Options.Clients, defaultClients)
+	clients := e.realtimeClients()
 	// The timed window bounds the publications, whatever options.events asks for.
 	events := max(int(int64(rate)*e.spec.DurationMS/1000), 1)
 	if e.spec.Options.Events > 0 {
@@ -172,8 +184,8 @@ func (e *env) runRealtime(ctx context.Context, reconnect bool, tokenCache string
 		return nil, errors.New("options.clients × events is too large")
 	}
 	f := &fanout{e: e, errs: &errorLog{}, start: time.Now(), sent: make([]atomic.Int64, events), acked: make([]atomic.Bool, events), reconnect: reconnect}
-	accounts := e.subscribers()[:min(clients, userCount)]
-	if err := e.api.signIn(ctx, subscribersCollection, accounts, tokenCache); err != nil {
+	accounts := e.realtimeAccounts()
+	if err := e.api.useTokens(ctx, subscribersCollection, accounts, tokenCache); err != nil {
 		return nil, err
 	}
 	subscribers := f.connectAll(ctx, accounts, clients, events)
@@ -196,6 +208,11 @@ func (e *env) runRealtime(ctx context.Context, reconnect bool, tokenCache string
 	f.drain(ctx, len(subscribers))
 	window.ended = time.Now()
 	window.cpuMicros = processCPU() - cpu
+	f.closed.Store(true)
+	select {
+	case <-ctx.Done():
+	case <-time.After(duplicateGrace):
+	}
 	stopListening()
 	listeners.Wait()
 
@@ -358,6 +375,6 @@ func (f *fanout) result(subscribers []*subscriber, clients int, publications *ta
 	total.kinds[outcomeTimeout] += max(rt.Missing-corrupt, 0)
 	total.kinds[outcomeTransport] += int64(clients - rt.Connected)
 	r := buildResult(f.e.spec, total, window, f.errs.list())
-	r.Dropped, r.Realtime = dropped, rt
+	r.Dropped, r.Realtime, r.ThroughputKind = dropped, rt, offeredBound
 	return &r
 }

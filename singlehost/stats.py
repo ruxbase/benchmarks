@@ -16,6 +16,7 @@ NOT_MEASURED = "NOT_MEASURED"
 SCHEME = "loghist-v1"
 SUB_BITS = 6
 SUB_BUCKETS = 1 << SUB_BITS
+CLOSED_LOOP, OFFERED_BOUND = "closed_loop", "offered_bound"
 
 
 def is_number(value):
@@ -100,6 +101,18 @@ def throughput(row):
     return round(row["valid_ops"] / (elapsed / 1e9), 3)
 
 
+def throughput_kind(row):
+    """OFFERED_BOUND when the load was offered at a fixed rate, so throughput cannot show capacity."""
+    if row.get("throughput_kind") == OFFERED_BOUND or row.get("model") == "rate" or "realtime" in row:
+        return OFFERED_BOUND
+    return NOT_MEASURED if throughput(row) == NOT_MEASURED else CLOSED_LOOP
+
+
+def cell_throughput_kind(rows):
+    kinds = {throughput_kind(row) for row in rows}
+    return next((kind for kind in (OFFERED_BOUND, CLOSED_LOOP) if kind in kinds), NOT_MEASURED)
+
+
 def _leaf(value, *path):
     for name in path:
         value = value.get(name) if isinstance(value, dict) else None
@@ -111,11 +124,25 @@ def _per_operation(row, resource, service):
     return round(used / operations, 3) if is_number(used) and is_number(operations) and operations else NOT_MEASURED
 
 
+SLOW_OPERATION_US = 1_500_000
+
+
+def _slow_operations(row):
+    """Operations of 1.5 s or more, such as the engine's 2 s realtime release wait."""
+    histogram = row.get("histogram")
+    if not histogram:
+        return NOT_MEASURED
+    first = loghist_index(SLOW_OPERATION_US)
+    return sum(count for index, count in histogram["buckets"] if index >= first)
+
+
 def trial_metrics(row, resource):
     """Every reported number of one trial, read from its raw measurement and resource rows."""
     return {
         "throughput": throughput(row),
         **{name: _leaf(row, "latency", name) for name in ("p50_us", "p90_us", "p95_us", "p99_us", "p999_us")},
+        "latency_count": _leaf(row, "latency", "count"),
+        "slow_ops_1500ms": _slow_operations(row),
         "cpu_us_per_valid_op": _leaf(resource, "cpu_us_per_valid_op"),
         "app_cpu_us_per_valid_op": _per_operation(row, resource, "app"),
         "postgres_cpu_us_per_valid_op": _per_operation(row, resource, "postgres"),
@@ -165,7 +192,8 @@ def summarize_cells(measurements, resources, default_dataset):
         metrics = [trial_metrics(row, by_trial.get(row["trial_id"], {})) for row in valid]
         statuses = {s: sum(r["status"] == s for r in rows) for s in sorted({r["status"] for r in rows})}
         cells.append({**dict(zip(CELL_KEYS, key)), "trials": len(rows), "valid_trials": len(valid),
-                      "statuses": statuses,
+                      "statuses": statuses, "restored_trials": sum(row.get("restored") is True for row in valid),
+                      "throughput_kind": cell_throughput_kind(rows),
                       "metrics": {name: summarize(m[name] for m in metrics) for name in trial_metrics({}, {})},
                       "pooled_latency": _pooled_latency(valid), "realtime": _realtime(valid)})
     return cells

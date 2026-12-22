@@ -30,8 +30,44 @@ func TestRealtimeCountsOnlyDeliveredEvents(t *testing.T) {
 	if number(t, output, "valid_ops") != 150 || output["latency"].(map[string]any)["count"].(float64) != 150 {
 		t.Fatalf("%v", output)
 	}
+	if output["throughput_kind"] != "offered_bound" {
+		t.Fatal("realtime throughput is not marked as bound by the offered rate")
+	}
 	if rt["subscribe_latency"].(map[string]any)["count"].(float64) != 5 {
 		t.Fatal("subscription latency is not reported for each client")
+	}
+}
+
+func TestLateDuplicatesAreDetected(t *testing.T) {
+	f, server := newFakeServer(t)
+	f.echo = 1
+	output, stderr, _ := runCommand(t, "run", realtimeSpec(t, server, "realtime"))
+	if stderr != "" {
+		t.Fatal(stderr)
+	}
+	rt := output["realtime"].(map[string]any)
+	if number(t, rt, "duplicates") != 150 || number(t, rt, "delivered") != 150 {
+		t.Fatalf("%v", rt)
+	}
+	if elapsed := number(t, output, "elapsed_ns"); elapsed > int(duplicateGrace)+800e6 {
+		t.Fatalf("the grace period is part of the window: %d ns", elapsed)
+	}
+}
+
+func TestWarmupSignsInTheSubscribers(t *testing.T) {
+	f, server := newFakeServer(t)
+	s := realtimeSpec(t, server, "realtime")
+	s.WarmupMS = 20
+	if _, stderr, code := runCommand(t, "warmup", s); code != 0 {
+		t.Fatal(stderr)
+	}
+	want := userCount + s.Options.Clients
+	s.WarmupMS = 0
+	if _, stderr, code := runCommand(t, "run", s); code != 0 {
+		t.Fatal(stderr)
+	}
+	if f.logins != want {
+		t.Fatalf("%d logins, want %d", f.logins, want)
 	}
 }
 

@@ -7,6 +7,7 @@ model "rate" and are never merged with the closed-loop models.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 from typing import Any
 
@@ -23,6 +24,9 @@ TENANT, OWNER, WRITE_PERCENT = 0, 0, 20
 PLAN_FILE = "k6-plan.json"
 SETUP_AND_TEARDOWN_SECONDS = 90
 LOGIN_SECONDS = 30
+WORKLOAD_NOTE = ("single-user, single-tenant workload: every request is signed in as one user of one "
+                 "tenant; concurrency is the number of preallocated virtual users, not a controlled "
+                 "level")
 K6_THRESHOLD_EXIT = 99  # Dropped or invalid iterations; the summary is still complete.
 
 
@@ -72,6 +76,7 @@ def to_result(summary: dict, workload: dict, trial: dict) -> dict[str, Any]:
     return {
         "schema": 1, "trial_id": trial["trial_id"], "scenario": trial["scenario"],
         "model": "rate", "concurrency": trial["concurrency"], "offered_rate": workload["rate"],
+        "workload_note": WORKLOAD_NOTE,
         "arrival_scheduler": summary["arrival_scheduler"],
         "started_unix_ms": round(started),
         "ended_unix_ms": round(started) + workload["seconds"] * 1000,
@@ -93,21 +98,34 @@ def to_result(summary: dict, workload: dict, trial: dict) -> dict[str, Any]:
     }
 
 
-def run_trial(stack: Any, trial: dict, manifest: dict, users: dict, *, rate: int,
-              seconds: int) -> dict[str, Any]:
+@dataclass(frozen=True)
+class OpenLoop:
+    """A prepared open-loop trial: its plan is in place and its user is signed in."""
+    workload: dict[str, Any]
+    token: str = field(repr=False)
+
+
+def prepare_trial(stack: Any, trial: dict, manifest: dict, users: dict, *, rate: int,
+                  seconds: int) -> OpenLoop:
+    """Everything that would otherwise reach the server between the first resource sample and
+    the measured window."""
     workload = build_plan(trial["scenario"], manifest, rate, seconds)
     write_private_json(stack.secrets_dir / PLAN_FILE, workload)
+    return OpenLoop(workload, user_token(stack, users))
+
+
+def run_trial(stack: Any, trial: dict, prepared: OpenLoop) -> dict[str, Any]:
     env = {"BENCH_READ_PLAN": f"/secrets/{PLAN_FILE}", "BENCH_SUMMARY_PATH": "stdout",
-           "BENCH_USER_TOKEN": user_token(stack, users)}
+           "BENCH_USER_TOKEN": prepared.token}
     try:
         output = stack.exec("k6", "k6", "run", "--quiet", "--no-usage-report",
                             "/workloads/point-read.js", label="open-loop trial", env=env,
-                            timeout=seconds + SETUP_AND_TEARDOWN_SECONDS)
+                            timeout=prepared.workload["seconds"] + SETUP_AND_TEARDOWN_SECONDS)
     except CommandError as exc:
         if exc.returncode != K6_THRESHOLD_EXIT:
             raise
         output = exc.stdout
     try:
-        return to_result(json.loads(output), workload, trial)
+        return to_result(json.loads(output), prepared.workload, trial)
     except (ValueError, KeyError, TypeError) as exc:
         raise RateError("the open-loop generator returned no usable summary") from exc

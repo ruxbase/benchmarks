@@ -125,7 +125,38 @@ type result struct {
 	Generator         generatorUsage   `json:"generator"`
 	CapacityExhausted bool             `json:"capacity_exhausted"`
 	ErrorSamples      []string         `json:"error_samples"`
+	PostWindowChecks  int              `json:"post_window_checks,omitempty"` // read-backs sent after the timed window
+	ThroughputKind    string           `json:"throughput_kind,omitempty"`    // offeredBound, or absent for a closed loop
 	Realtime          *realtimeResult  `json:"realtime,omitempty"`
+}
+
+// offeredBound marks a throughput that the offered event rate limits: it is not a
+// capacity of the server.
+const offeredBound = "offered_bound"
+
+// warmupResult reports the untimed warm-up; its operations are never results.
+type warmupResult struct {
+	Schema          int      `json:"schema"`
+	TrialID         string   `json:"trial_id"`
+	ElapsedNS       int64    `json:"elapsed_ns"`
+	Attempted       int64    `json:"attempted"`
+	ValidOps        int64    `json:"valid_ops"`
+	HTTPErrors      int64    `json:"http_errors"`
+	Timeouts        int64    `json:"timeouts"`
+	TransportErrors int64    `json:"transport_errors"`
+	IncorrectBodies int64    `json:"incorrect_bodies"`
+	UnexpectedAuthz int64    `json:"unexpected_authz"`
+	ErrorSamples    []string `json:"error_samples"`
+}
+
+func buildWarmup(s spec, total *tally, window timing, samples []string) *warmupResult {
+	return &warmupResult{
+		Schema: contractSchema, TrialID: s.TrialID, ElapsedNS: window.ended.Sub(window.started).Nanoseconds(),
+		Attempted: total.attempted(), ValidOps: total.kinds[outcomeValid], HTTPErrors: total.kinds[outcomeHTTPError],
+		Timeouts: total.kinds[outcomeTimeout], TransportErrors: total.kinds[outcomeTransport],
+		IncorrectBodies: total.kinds[outcomeIncorrectBody], UnexpectedAuthz: total.kinds[outcomeUnexpectedAuthz],
+		ErrorSamples: samples,
+	}
 }
 
 // timing is the measured window of a trial.

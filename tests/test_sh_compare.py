@@ -134,6 +134,19 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("load generator saturation not measured", cell["confounders"])
         self.assertIn("app CPU throttled", cell["confounders"])
 
+    def test_offered_bound_throughput_is_labelled(self):
+        rows = [{**r, "throughput_kind": "offered_bound"} for r in paired([1000] * 3, [1000] * 3)]
+        cell = single(rows)
+        self.assertEqual(cell["throughput_kind"], "offered_bound")
+        self.assertIn("throughput bounded by the offered rate", cell["confounders"])
+        self.assertEqual(single(paired([1000] * 3, [1000] * 3))["throughput_kind"], "closed_loop")
+
+    def test_cell_carries_its_smallest_latency_sample_count(self):
+        rows = paired([1000] * 3, [1000] * 3)
+        self.assertEqual(single(rows)["latency_samples"], NOT_MEASURED)
+        counted = [{**r, "latency": {**r["latency"], "count": 100 + i}} for i, r in enumerate(rows)]
+        self.assertEqual(single(counted)["latency_samples"], 100)
+
     def test_mismatched_identity_invalidates_the_cell(self):
         rows = paired([1000] * 3, [1100] * 3, dataset="other")
         for r in rows[:3]:

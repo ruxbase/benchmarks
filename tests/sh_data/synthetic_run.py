@@ -45,6 +45,7 @@ def measurement(rng, order, scenario, concurrency, repetition, arm=None, speed=1
            "capacity_exhausted": False, "error_samples": [], "repetition": repetition, "order": order,
            "status": "VALID", "reasons": [], "warmup": "read_only", "restored": True}
     if scenario == "realtime":
+        row["throughput_kind"] = "offered_bound"
         row["realtime"] = {"clients": concurrency, "connected": concurrency, "subscribe_latency": summary,
                            "events": 200, "expected": operations + 6, "delivered": operations, "missing": 6,
                            "duplicates": 0, "unexpected": 0, "reconnects": 0, "recovered": 0, "backlog_max": 3}
@@ -65,6 +66,7 @@ def resource(rng, row):
     server = services["app"]["cpu_us"] + services["postgres"]["cpu_us"]
     return {"trial_id": row["trial_id"],
             "window": {"start_unix_ms": row["started_unix_ms"], "end_unix_ms": row["ended_unix_ms"]},
+            "interval": {"start_unix_ms": row["started_unix_ms"] - 150, "end_unix_ms": row["ended_unix_ms"] + 350},
             "services": services,
             "postgres": {"wal_bytes": operations * 210, "checkpoints": 0, "database_bytes": 96 * MIB,
                          "active_connections_max": 8, "replication_lag_bytes_max": NOT_MEASURED},
@@ -72,15 +74,17 @@ def resource(rng, row):
             "generator_saturated": False, "samples": 5, "notes": []}
 
 
-def _manifest(arms):
+def _manifest(arms, rows):
     source = {"revision": "c" * 40, "tree": "d" * 40}
     if arms:
         source = {"baseline": {"revision": "b" * 40, "tree": "a" * 40}, "candidate": source}
+    trials = [{key: row[key] for key in ("trial_id", "scenario", "concurrency", "repetition", "order")} for row in rows]
+    plan = {"trials": trials, "trial_count": len(trials)}
     return {"schema": 1, "run_id": "synthetic-example", "profile": "synthetic", "status": "COMPLETE",
             "ranked_ready": False, "production_certified": False, "workload_contract": "single-host-v1",
             "source": source,
             "dataset": {"posts": 10000, "seed": 42, "fixture_digest": "e" * 64, "snapshot_digest": "f" * 64},
-            "resource_profile": {"app": {"cpus": 2, "memory_mib": 2048}}, "plan": {},
+            "resource_profile": {"app": {"cpus": 2, "memory_mib": 2048}}, "plan": plan,
             "timings": {"build_seconds": 90, "provision_seconds": 30, "measured_seconds": 180,
                         "total_seconds": 420, "snapshot_reused": False}}
 
@@ -108,7 +112,7 @@ def write_run(directory, arms=False, repetitions=3, realtime=True, concurrency=(
             order += 1
             rows.append(measurement(rng, order, "realtime", 10, repetition))
     resources = [resource(rng, row) for row in rows]
-    documents = {"manifest.json": _manifest(arms), "environment.json": _environment(),
+    documents = {"manifest.json": _manifest(arms, rows), "environment.json": _environment(),
                  "validation.json": {"status": "PASS", "checks": {"rules_owner": {"status": "PASS", "detail": ""}}}}
     for name, value in documents.items():
         (directory / name).write_text(json.dumps(value, indent=2), encoding="utf-8")

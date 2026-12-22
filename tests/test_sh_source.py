@@ -86,6 +86,9 @@ class Resolve(SourceCase):
         (path / "ignored.go").write_text("package evil\n")
         self.assertFalse((self.resolve(self.commit)["path"] / "ignored.go").exists())
 
+    def test_checkout_revision_is_its_clean_head(self):
+        self.assertEqual(source.checkout_revision(str(self.repo)), self.resolve()["revision"])
+
     def test_unknown_revision_fails_and_leaves_no_partial_checkout(self):
         with self.assertRaisesRegex(source.SourceError, "cannot fetch"):
             self.resolve("no-such-branch")

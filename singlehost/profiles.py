@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -14,6 +15,9 @@ REVISION = re.compile(r"[0-9a-f]{40}")
 SEED = 42
 FIXED_PROFILES = ("quick", "standard")
 ARMS = ("baseline", "candidate")
+MINIMUM_PAIRS = 3  # compare.py gives no verdict below this many repetitions.
+REALTIME_EVENTS_PER_SECOND = 20
+MAX_REALTIME_DELIVERIES = 5_000_000  # The load generator refuses more.
 # Rough, unmeasured setup guidance shown by `plan`; never used as a result.
 SETUP_ESTIMATE = {
     "status": "ESTIMATE_UNVERIFIED",
@@ -58,21 +62,53 @@ def _selection(cfg: dict, profile: str, overrides: dict) -> dict:
                  and not (k == "repetitions" and overrides.get("arms"))]
         require(not fixed, f"the {profile} profile is fixed; use `run` to override: {', '.join(fixed)}")
     limits = cfg["extended_limits"]
-    scenarios = overrides.get("scenarios") or base["scenarios"]
+
+    def chosen(name: str) -> Any:
+        """An explicit 0 or empty list is an error to report, never a request for the default."""
+        value = overrides.get(name)
+        return base[name] if value is None else value
+
+    scenarios = chosen("scenarios")
     require(scenarios, "select at least one scenario")
     unknown = [s for s in scenarios if s not in cfg["scenarios"]]
     require(not unknown, f"unknown scenario: {', '.join(unknown)}")
     require(len(set(scenarios)) == len(scenarios), "duplicate scenario")
-    dataset = overrides.get("dataset") or base["dataset"]
+    dataset = chosen("dataset")
     require(dataset in limits["datasets"], f"dataset must be one of {limits['datasets']}")
-    concurrency = overrides.get("concurrency") or base["concurrency"]
+    concurrency = chosen("concurrency")
+    require(concurrency, "select at least one concurrency")
     require(all(c in limits["concurrency"] for c in concurrency),
             f"concurrency must be chosen from {limits['concurrency']}")
     require(len(set(concurrency)) == len(concurrency), "duplicate concurrency")
-    repetitions = positive_int(overrides.get("repetitions") or base["repetitions"], "runs")
+    repetitions = positive_int(chosen("repetitions"), "runs")
     require(repetitions <= limits["max_repetitions"], "too many runs")
     return {"scenarios": list(scenarios), "dataset": dataset,
             "concurrency": list(concurrency), "repetitions": repetitions}
+
+
+def _open_loop_concurrency(rate: int, explicit: list | None) -> list[int]:
+    """Arrivals decide the concurrency of an open loop, so the only honest label is the number
+    of virtual users that k6 preallocates (more join, up to its maximum, when requests are slow)."""
+    users = preallocated_users(rate)
+    require(explicit is None or len(explicit) == 1,
+            "the rate model ignores concurrency; give at most one value with --rate")
+    require(explicit in (None, [users]),
+            f"the rate model does not control concurrency: rate {rate} preallocates {users} "
+            "virtual users; leave --concurrency out")
+    return [users]
+
+
+def preallocated_users(rate: int) -> int:
+    """The same expression as `options` in workloads/point-read.js."""
+    return min(1000, max(10, math.ceil(rate / 10)))
+
+
+def _check_realtime(scenarios: list, concurrency: list, seconds: int) -> None:
+    if any(name.startswith("realtime") for name in scenarios):
+        deliveries = max(concurrency) * seconds * REALTIME_EVENTS_PER_SECOND
+        require(deliveries <= MAX_REALTIME_DELIVERIES,
+                f"a realtime trial may plan at most {MAX_REALTIME_DELIVERIES} deliveries "
+                "(concurrency x seconds x events per second)")
 
 
 def _check_open_loop(scenarios: list, rate: int, seconds: int, dataset: int) -> None:
@@ -107,16 +143,18 @@ def _model(cfg: dict, profile: str, scenarios: list, overrides: dict, dataset: i
 
 
 def _trials(cfg: dict, selected: dict, arms: dict | None) -> list[dict]:
-    cells = [(s, c, r) for r in range(1, selected["repetitions"] + 1)
-             for s in selected["scenarios"] for c in selected["concurrency"]]
+    levels = list(enumerate(selected["concurrency"]))
     ordered = []
-    per_repetition = len(cells) // selected["repetitions"]
-    for index, cell in enumerate(cells):
-        # ABBA: the first arm alternates between neighbouring cells and between repetitions
-        # of the same cell, so run order is never confounded with the revision.
-        parity = (index % per_repetition + cell[2] - 1) % 2
-        names = (None,) if not arms else (ARMS if parity == 0 else ARMS[::-1])
-        ordered.extend((cell, arm) for arm in names)
+    for repetition in range(1, selected["repetitions"] + 1):
+        # Even repetitions go down the concurrency levels, so drift is not confounded with them.
+        sequence = levels if repetition % 2 else levels[::-1]
+        for position, scenario in enumerate(selected["scenarios"]):
+            for level, concurrency in sequence:
+                # ABBA: the first arm alternates between neighbouring cells and between
+                # repetitions of the same cell, so run order is never confounded with the revision.
+                parity = (position * len(levels) + level + repetition - 1) % 2
+                names = (None,) if not arms else (ARMS if parity == 0 else ARMS[::-1])
+                ordered.extend(((scenario, concurrency, repetition), arm) for arm in names)
     trials = []
     for order, ((scenario, concurrency, repetition), arm) in enumerate(ordered, 1):
         spec = cfg["scenarios"][scenario]
@@ -129,12 +167,11 @@ def _trials(cfg: dict, selected: dict, arms: dict | None) -> list[dict]:
     return trials
 
 
-def _budget(cfg: dict, profile: str, requested: int | None, arms: dict | None) -> int:
+def _budget(cfg: dict, profile: str, requested: int | None) -> int:
+    """The cap covers the whole run; a comparison shares it between both arms."""
     cap = (cfg["profiles"][profile]["max_measured_seconds"] if profile in FIXED_PROFILES
            else cfg["extended_limits"]["max_measured_seconds"])
     default = cfg["profiles"][profile]["max_measured_seconds"]
-    if arms:
-        cap, default = cap * len(ARMS), default * len(ARMS)
     if requested is None:
         return default
     positive_int(requested, "max-measured-seconds")
@@ -155,16 +192,21 @@ def compile_plan(profile: str, *, revision: str | None = None, source_lock: str 
             check_revision(arms[name], name)
     selected = _selection(cfg, profile, {**overrides, "arms": arms})
     model = _model(cfg, profile, selected["scenarios"], overrides, selected["dataset"])
+    if model["model"] == "rate":
+        selected = {**selected, "concurrency": _open_loop_concurrency(
+            model["rate"], overrides.get("concurrency"))}
+    _check_realtime(selected["scenarios"], selected["concurrency"], model["duration_seconds"])
     pin = load_lock(source_lock)["platforms"]["ruxbase"]
     source = {"revision": check_revision(revision) if revision else pin["commit"],
               "locked_revision": pin["commit"]}
     trials = _trials(cfg, selected, arms)
-    budget = _budget(cfg, profile, max_measured_seconds, arms)
+    budget = _budget(cfg, profile, max_measured_seconds)
     measured: int | str = "NOT_MEASURED"
     if model["model"] != "count":
         measured = model["duration_seconds"] * len(trials)
         require(measured <= budget,
-                f"measured time {measured}s exceeds the budget of {budget}s")
+                f"measured time {measured}s exceeds the budget of {budget}s"
+                + (" for both arms together" if arms else ""))
     warmup = cfg["profiles"][profile]["warmup_seconds"]
     resources = cfg["resource_profiles"][resource_profile]
     return {

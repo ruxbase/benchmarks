@@ -6,11 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from singlehost import fixtures, profiles, rate, rundir, runner, snapshot, topology, trials
+from singlehost import fixtures, proc, profiles, rate, rundir, runner, snapshot, topology, trials
 from singlehost.proc import CommandError, CommandTimeout, StackError
 
 TRIAL = {"trial_id": "t001-list-c10-r1", "scenario": "list", "concurrency": 10, "repetition": 1,
          "order": 1, "mutating": False, "app": "stock"}
+WARMUP = {"schema": 1, "trial_id": TRIAL["trial_id"], "valid_ops": 9, "timeouts": 1,
+          "error_samples": ["GET post: timeout"]}
 PLAN = {"model": "duration", "duration_seconds": 5, "warmup_seconds": 2, "requests": 0,
         "dataset": 10000, "seed": 42}
 MANIFEST = {"seed": 42}
@@ -45,7 +47,8 @@ class FakeStack:
 class ExecuteTrial(unittest.TestCase):
     def execute(self, answer, remaining=300, **plan):
         self.stack = FakeStack(answer)
-        return trials.execute_trial(self.stack, {**PLAN, **plan}, TRIAL, MANIFEST, {}, remaining)
+        return trials.execute_trial(self.stack, {**PLAN, **plan}, TRIAL, MANIFEST,
+                                    trials.Prepared(), remaining)
 
     def test_valid_trial_charges_its_measured_seconds(self):
         row, seconds = self.execute(result())
@@ -55,7 +58,53 @@ class ExecuteTrial(unittest.TestCase):
         self.execute(result())
         spec = json.loads(self.stack.specs[0])
         self.assertEqual(spec["options"], {})
-        self.assertEqual((spec["duration_ms"], spec["warmup_ms"], spec["requests"]), (5000, 2000, 0))
+        self.assertEqual((spec["duration_ms"], spec["warmup_ms"], spec["requests"]), (5000, 0, 0))
+
+    def test_in_flight_operations_do_not_use_up_the_budget(self):
+        row, charged = self.execute(result(elapsed_ns=5_400_000_000), remaining=5)
+        self.assertEqual((row["status"], charged), ("VALID", 5))
+        self.assertEqual(self.stack.timeouts, [5 + trials.GRACE_SECONDS])
+
+    def prepare(self, answer):
+        self.stack = FakeStack(answer)
+        return trials.prepare_trial(self.stack, PLAN, TRIAL, MANIFEST, {})
+
+    def test_warmup_is_a_separate_command_whose_errors_are_kept(self):
+        self.assertEqual(self.prepare(WARMUP).warmup, WARMUP)
+        self.assertEqual(json.loads(self.stack.specs[0])["warmup_ms"], 2000)
+
+    def test_failed_warmup_is_an_error(self):
+        for answer in (CommandError("warm-up", 2), [], {**WARMUP, "trial_id": "x"}, CommandTimeout("t")):
+            with self.assertRaises(StackError):
+                self.prepare(answer)
+        self.assertEqual(self.stack.restarted, ["loadgen"])
+
+    def test_realtime_clients_follow_the_concurrency_label(self):
+        trial = {**TRIAL, "scenario": "realtime", "concurrency": 50}
+        self.assertEqual(trials.build_spec(PLAN, trial, 42)["options"],
+                         {"clients": 50, "rate": 20, "events": 100})
+
+    def test_reconnect_scenario_without_reconnects_is_invalid(self):
+        counts = {"missing": 0, "duplicates": 0, "unexpected": 0}
+        for reconnects, expected in ((0, ("INVALID", ["realtime_no_reconnects"])), (3, ("VALID", []))):
+            row = result(scenario="realtime_reconnect", realtime={**counts, "reconnects": reconnects})
+            self.assertEqual(trials.classify(row), expected)
+
+    def resources(self, saturated=False, steal=0):
+        return {"window": {"start_unix_ms": 0, "end_unix_ms": 5000}, "generator_saturated": saturated,
+                "interval": {"start_unix_ms": 0, "end_unix_ms": 10000}, "host": {"steal_us": steal}}
+
+    def test_saturated_generator_or_host_steal_invalidates_the_trial(self):
+        row = {**result(), "status": "VALID", "reasons": []}
+        for resources, reason in ((self.resources(True), "generator_saturated"),
+                                  (self.resources(steal=200_001), "host_steal=2.0%")):
+            judged = trials.apply_resources(row, resources)
+            self.assertEqual(judged["status"], "INVALID")
+            self.assertIn(reason, judged["reasons"][0])
+        for resources in (self.resources(steal=200_000), self.resources("NOT_MEASURED", "NOT_MEASURED")):
+            self.assertEqual(trials.apply_resources(row, resources)["status"], "VALID")
+        failed = {**row, "status": "FAILED"}
+        self.assertEqual(trials.apply_resources(failed, self.resources(True)), failed)
 
     def test_any_error_or_wrong_body_is_invalid(self):
         for name in trials.MUST_BE_ZERO:
@@ -88,7 +137,7 @@ class ExecuteTrial(unittest.TestCase):
     def test_count_model_is_bounded_by_the_remaining_budget(self):
         row, _ = self.execute(result(model="count", seconds=30), remaining=20, model="count",
                               duration_seconds=0, requests=7)
-        self.assertEqual(self.stack.timeouts, [2 + 20 + trials.COUNT_GRACE_SECONDS])
+        self.assertEqual(self.stack.timeouts, [20 + trials.COUNT_GRACE_SECONDS])
         self.assertEqual((row["status"], row["reasons"]), ("INVALID", ["measured_budget_exceeded"]))
         self.assertEqual(json.loads(self.stack.specs[0])["requests"], 7)
 
@@ -131,6 +180,20 @@ class OpenLoop(unittest.TestCase):
         self.assertIsNone(row["latency"]["p90_us"])
         self.assertIsNone(row["histogram"])
         self.assertEqual(trials.classify(row)[0], "VALID")
+        self.assertIn("single-user, single-tenant", row["workload_note"])
+
+    def test_sign_in_happens_before_the_run(self):
+        stack = FakeStack(self.summary())
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(rate, "user_token", return_value="tok") as sign_in:
+            stack.secrets_dir = Path(tmp)
+            trial = {**TRIAL, "scenario": "read_one"}
+            plan = {**PLAN, "model": "rate", "rate": 100, "duration_seconds": 10}
+            prepared = trials.prepare_trial(stack, plan, trial, self.manifest, {})
+            self.assertEqual((sign_in.call_count, stack.specs), (1, []))
+            row, charged = trials.execute_trial(stack, plan, trial, self.manifest, prepared, 10)
+        self.assertEqual((sign_in.call_count, row["status"], charged), (1, "VALID", 10))
+        self.assertNotIn("tok", repr(prepared.open_loop).replace("token", ""))
 
     def test_dropped_arrivals_make_the_trial_invalid(self):
         row = self.convert(self.summary(valid=990, iterations=990, dropped=10, within_slo=990,
@@ -162,16 +225,20 @@ class RecordingStack:
 
 
 class FakeSampler:
+    log, saturated = [], False
+
     def __init__(self, containers, postgres_exec, **kwargs):
         pass
 
     def start(self):
-        pass
+        self.log.append(("sample", "start"))
 
-    stop = start
+    def stop(self):
+        self.log.append(("sample", "stop"))
 
     def record(self, trial_id, start, end, valid_ops):
-        return {"trial_id": trial_id, "window": {"start_unix_ms": start, "end_unix_ms": end}}
+        return {"trial_id": trial_id, "window": {"start_unix_ms": start, "end_unix_ms": end},
+                "generator_saturated": self.saturated}
 
 
 class Orchestration(unittest.TestCase):
@@ -182,6 +249,12 @@ class Orchestration(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)
         self.log, self.removed, self.check = [], [], {"status": "PASS", "detail": "", "checks": {}}
+        self.warmup = lambda trial: trials.Prepared(warmup=WARMUP)
+        for target, name, value in ((proc, "HOST_LOCK", self.out / "host.lock"),
+                                    (FakeSampler, "log", self.log), (FakeSampler, "saturated", False)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.outcome = lambda plan, trial: ({**result(trial), "status": "VALID", "reasons": []}, 5.0)
 
     def execute(self, plan, **options):
@@ -190,9 +263,15 @@ class Orchestration(unittest.TestCase):
                  "root_dir": "/x", "desktop": True}
 
         def prepare_arm(stack, arm, **kwargs):
-            snap = snapshot.Snapshot(self.out, {"manifest_sha256": "d" * 64, "state": {}}, {},
+            snap = snapshot.Snapshot(self.out, {
+                "manifest_sha256": "d" * 64, "bindings": {"fixture_digest": "f" * 64},
+                "state": {"tables": {"public.bench_posts": {"rows": 10000}}}}, {},
                                      {"email": "a", "password": "b"})
             return runner.preparation.replace(arm, snapshot=snap, reused=True)
+
+        def prepare_trial(stack, plan, trial, *args):
+            self.log.append(("warmup", trial["trial_id"]))
+            return self.warmup(trial)
 
         def trial(stack, plan, trial, *args):
             self.log.append(("trial", trial["trial_id"]))
@@ -213,6 +292,7 @@ class Orchestration(unittest.TestCase):
             (runner.preparation, "fresh_database"): lambda s, arm: self.log.append(("reset", arm.name)),
             (runner.fixtures, "check"): lambda stack, spec: self.check,
             (runner.trials, "execute_trial"): trial,
+            (runner.trials, "prepare_trial"): prepare_trial,
             (runner.cleanup, "remove_project"): lambda name, **k: self.removed.append(name),
             ("singlehost.sampler", "Sampler"): FakeSampler,
             ("singlehost.report", "write_reports"): lambda path: None,
@@ -238,19 +318,56 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(self.read(path, "validation.json")["status"], "PASS")
         self.assertEqual(self.removed, ["rbsh-0123456789ab"])
 
-    def test_every_mutating_trial_starts_from_a_reset_and_reads_share_one(self):
+    def test_every_trial_is_reset_restarted_and_warmed_before_the_first_sample(self):
+        path = self.execute(profiles.compile_plan("quick"))
+        self.assertTrue(all(r["restored"] for r in self.read(path, "measurements.jsonl")))
+        first = self.log.index(("sample", "start")) - 3
+        steps = [e[0] if e[0] != "sample" else e[1] for e in self.log[first:]]
+        self.assertEqual(steps, ["reset", "start", "warmup", "start", "trial", "stop"] * 12)
+
+    def test_warmup_errors_are_on_the_measurement_row(self):
+        path = self.execute(profiles.compile_plan("quick"))
+        self.assertEqual(self.read(path, "measurements.jsonl")[0]["warmup_result"], WARMUP)
+
+    def test_failed_warmup_is_recorded_and_nothing_is_measured(self):
+        def fail(trial):
+            raise StackError("warm-up failed (exit 2)")
+        self.warmup = fail
         path = self.execute(profiles.compile_plan("quick"))
         rows = self.read(path, "measurements.jsonl")
-        self.assertEqual([r["restored"] for r in rows], [True] + [False] * 5 + [True] * 6)
+        self.assertEqual((rows[0]["status"], rows[0]["reasons"]),
+                         ("FAILED", ["warmup_failed: warm-up failed (exit 2)"]))
+        self.assertFalse([e for e in self.log if e[0] in ("trial", "sample")])
 
-    def test_read_after_a_mutation_is_reset(self):
-        plan = profiles.compile_plan("extended", scenarios=["create", "list", "sort"])
-        rows = self.read(self.execute(plan), "measurements.jsonl")
-        self.assertEqual([r["restored"] for r in rows], [True, True, False])
+    def test_saturated_generator_is_recorded_as_invalid(self):
+        with patch.object(FakeSampler, "saturated", True):
+            path = self.execute(profiles.compile_plan("quick"))
+        row = self.read(path, "measurements.jsonl")[0]
+        self.assertEqual((row["status"], row["reasons"]), ("INVALID", ["generator_saturated"]))
+        self.assertEqual(self.read(path, "validation.json")["status"], "FAIL")
+
+    def test_rows_carry_the_identity_that_compare_checks(self):
+        row = self.read(self.execute(profiles.compile_plan("quick")), "measurements.jsonl")[0]
+        self.assertEqual({k: row[k] for k in ("dataset", "fixture_digest", "duration_ms",
+                                              "warmup_ms", "resource_profile")},
+                         {"dataset": 10000, "fixture_digest": "f" * 64, "duration_ms": 5000,
+                          "warmup_ms": 2000, "resource_profile": "standard"})
+
+    def test_manifest_and_plan_name_the_same_explicit_revision(self):
+        locked = profiles.compile_plan("quick")["source"]["locked_revision"]
+        plan = profiles.compile_plan("quick", revision=locked)
+        manifest = self.read(self.execute(plan, checkout="/x"), "manifest.json")
+        self.assertEqual(manifest["source"]["revision"], locked)
+        self.assertEqual(manifest["plan"]["source"]["revision"], locked)
+
+    def test_second_run_on_the_host_is_refused_before_it_starts(self):
+        with proc.host_lock(), self.assertRaisesRegex(StackError, "active"):
+            self.execute(profiles.compile_plan("quick"))
+        self.assertEqual(self.log, [])
 
     def test_unusable_trials_use_budget_but_are_not_measured_time(self):
         self.outcome = lambda plan, trial: (trials.unmeasured(plan, trial, "TIMEOUT", ["x"])
-                                            | {"started_unix_ms": 1, "ended_unix_ms": 2}, 50.0)
+                                            | {"started_unix_ms": 0, "ended_unix_ms": 50000}, 50.0)
         manifest = self.read(self.execute(profiles.compile_plan("quick")), "manifest.json")
         self.assertEqual((manifest["timings"]["measured_seconds"],
                           manifest["timings"]["unusable_seconds"]), (0.0, 300.0))

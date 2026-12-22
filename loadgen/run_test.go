@@ -211,6 +211,45 @@ func TestTokensAreReusedByTheNextTrial(t *testing.T) {
 	}
 }
 
+// A run after its warm-up sends nothing but its own operations: no sign-in and no
+// token probe can reach the resource counters of the measured window.
+func TestWarmupFillsTheTokenCacheSoThatRunSendsOnlyItsOperations(t *testing.T) {
+	f, server := newFakeServer(t)
+	s := testSpec(t, server, "patch")
+	s.WarmupMS = 30
+	output, stderr, code := runCommand(t, "warmup", s)
+	if code != 0 || number(t, output, "valid_ops") == 0 || len(output["error_samples"].([]any)) != 0 || output["trial_id"] != s.TrialID {
+		t.Fatalf("%v %s", output, stderr)
+	}
+	if f.logins != userCount || len(f.patched) != 0 {
+		t.Fatalf("%d logins, %d patched records", f.logins, len(f.patched))
+	}
+	s.WarmupMS = 0
+	f.requests = 0
+	if output, stderr, code = runCommand(t, "run", s); code != 0 {
+		t.Fatal(stderr)
+	}
+	const metaRead = 1
+	if want := number(t, output, "attempted") + number(t, output, "post_window_checks") + metaRead; f.requests != want || f.logins != userCount {
+		t.Fatalf("%d requests, want %d; %d logins", f.requests, want, f.logins)
+	}
+}
+
+func TestWarmupReportsItsErrors(t *testing.T) {
+	f, server := newFakeServer(t)
+	f.corrupt = func(path string, v map[string]any) {
+		if strings.Contains(path, "/bench_posts/") {
+			v["title"] = "wrong"
+		}
+	}
+	s := testSpec(t, server, "read_one")
+	s.WarmupMS = 20
+	output, stderr, code := runCommand(t, "warmup", s)
+	if code != 0 || number(t, output, "incorrect_bodies") == 0 || len(output["error_samples"].([]any)) == 0 {
+		t.Fatalf("%v %s", output, stderr)
+	}
+}
+
 func TestInvalidSpecsAreRejected(t *testing.T) {
 	_, server := newFakeServer(t)
 	for name, change := range map[string]func(s *spec){
@@ -230,6 +269,7 @@ func TestInvalidSpecsAreRejected(t *testing.T) {
 		"fixture seed":      func(s *spec) { s.FixtureSeed = 1 << 32 },
 		"schema":            func(s *spec) { s.Schema = 2 },
 		"warm-up":           func(s *spec) { s.WarmupMS = -1 },
+		"warm-up in run":    func(s *spec) { s.WarmupMS = 100 },
 		"no trial id":       func(s *spec) { s.TrialID = "" },
 		"no users":          func(s *spec) { s.UsersFile = "" },
 		"realtime by count": func(s *spec) { s.Scenario = "realtime" },

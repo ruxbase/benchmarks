@@ -72,6 +72,11 @@ def _local_origin(runner: Runner, checkout: str, needs_clean_head: bool) -> str:
     return str(path)
 
 
+def checkout_revision(checkout: str, runner: Runner = execute) -> str:
+    """The commit that a --checkout without a --revision selects: its clean HEAD."""
+    return _identity(runner, Path(_local_origin(runner, checkout, True)))[0]
+
+
 def _fetch(runner: Runner, origin: str, wanted: str, base: Path) -> Path:
     """Fetch one commit into a new directory; it is renamed into place only when complete."""
     work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=base))

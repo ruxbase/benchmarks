@@ -7,10 +7,11 @@ from html import escape
 import math
 import statistics
 
-from singlehost.stats import NOT_MEASURED, is_number
+from singlehost.stats import NOT_MEASURED, OFFERED_BOUND, is_number
 
 MIB = 1024 ** 2
 MAX_RAMP_STEPS = 5
+NOT_CAPACITY = "Workloads that run at an offered rate are left out: their throughput is not capacity."
 RAMPS = {1: (3,), 2: (1, 5), 3: (1, 3, 5), 4: (1, 2, 4, 5), 5: (1, 2, 3, 4, 5)}
 PERCENTILES = ("p50_us", "p95_us", "p99_us")
 WIDTH = 860
@@ -66,8 +67,13 @@ def _model(name, title, description, kind, unit, series, marks):
             "series": series, "marks": marks}
 
 
+def _closed_loop(cells):
+    return [cell for cell in cells if cell["throughput_kind"] != OFFERED_BOUND]
+
+
 def _throughput(cells):
-    description = "Median valid operations per second. The thin line spans the repetitions."
+    cells = _closed_loop(cells)
+    description = f"Median valid operations per second. The thin line spans the repetitions. {NOT_CAPACITY}"
     levels = sorted({c["concurrency"] for c in cells})
     if any(c.get("arm") for c in cells):
         series = _arm_series()
@@ -82,12 +88,27 @@ def _throughput(cells):
     return _model("throughput", "Throughput", description, "bars", "ops/s", series, marks)
 
 
+def fewest_samples(cell):
+    """The smallest latency sample count of any valid trial in the cell."""
+    counts = cell["metrics"]["latency_count"]
+    return NOT_MEASURED if counts == NOT_MEASURED else counts["min"]
+
+
+def _p99_samples(cell, key):
+    samples = fewest_samples(cell)
+    if key != "p99_us" or samples == NOT_MEASURED:
+        return {}
+    return {"samples": samples, "note": f"p99 of at least {samples:,} samples per trial"}
+
+
 def _latency(cells):
     series = [{"key": key, "label": key[:3], "color": f"o{step}"} for key, step in zip(PERCENTILES, RAMPS[3])]
-    marks = [m for c in cells for key in PERCENTILES for m in _mark(c, key, _label(c), key, 1000)]
+    marks = [{**m, **_p99_samples(c, key)} for c in cells for key in PERCENTILES
+             for m in _mark(c, key, _label(c), key, 1000)]
     marks = [m for m in marks if m["value"] > 0]
     return _model("latency", "Latency", "Median across repetitions of each trial's p50, p95 and p99, in "
-                  "milliseconds on a logarithmic scale. Valid operations only.", "dots", "ms", series, marks)
+                  "milliseconds on a logarithmic scale. Valid operations only. n is the smallest number of "
+                  "samples behind any trial's p99.", "dots", "ms", series, marks)
 
 
 def _by_service(cells, name, title, description, unit, suffix, scale=1):
@@ -98,6 +119,7 @@ def _by_service(cells, name, title, description, unit, suffix, scale=1):
 
 
 def _scalability(cells):
+    cells = _closed_loop(cells)
     levels = {}
     for cell in cells:
         if cell["metrics"]["throughput"] != NOT_MEASURED:
@@ -107,7 +129,7 @@ def _scalability(cells):
     marks = [{**m, "x": c["concurrency"]} for c in cells if len(levels.get(c["scenario"], ())) > 1
              for m in _mark(c, "throughput", c["scenario"], c.get("arm") or "all")]
     return _model("scalability", "Scalability", "Median throughput as concurrency grows. Each panel has its own "
-                  "vertical scale.", "lines", "ops/s", series, marks)
+                  f"vertical scale. {NOT_CAPACITY}", "lines", "ops/s", series, marks)
 
 
 def _realtime(cells):
@@ -124,6 +146,8 @@ def _comparison(comparison, dataset):
     marks = []
     for cell in (comparison or {"cells": []})["cells"]:
         for key, label in (("throughput", "throughput"), ("p95_us", "p95 latency")):
+            if key == "throughput" and cell["throughput_kind"] == OFFERED_BOUND:
+                continue
             points = [p for p in cell["metrics"][key]["paired_differences_pct"] if is_number(p)]
             if points:
                 marks.append({"group": f"{_label(cell)} · {label}", "series": "all", "points": points,
@@ -131,7 +155,8 @@ def _comparison(comparison, dataset):
                               "n": len(points), "note": cell["metrics"][key]["verdict"],
                               "tags": {**_tags(cell), "dataset": dataset}})
     return _model("comparison", "Candidate against baseline", "Percent difference of each paired repetition. Higher "
-                  "throughput and lower latency are better. Threshold rules, not statistical proof.", "diff", "%",
+                  "throughput and lower latency are better. Threshold rules, not statistical proof. "
+                  "Throughput at an offered rate is left out: it is not capacity.", "diff", "%",
                   [{"key": "all", "label": "Paired repetition", "color": "s1"}], marks)
 
 
@@ -139,10 +164,11 @@ def build_models(summary):
     cells = summary["cells"]
     return [
         _throughput(cells), _latency(cells),
-        _by_service(cells, "cpu", "CPU per valid operation", "Median container CPU time divided by valid operations.",
+        _by_service(cells, "cpu", "CPU per valid operation", "Median container CPU time between "
+                    "the samples taken before and after the trial, divided by valid operations.",
                     "µs/op", "cpu_us_per_valid_op"),
-        _by_service(cells, "memory", "Memory", "Highest container memory sampled inside the measured window, "
-                    "including page cache.", "MiB", "memory_bytes", MIB),
+        _by_service(cells, "memory", "Memory", "Highest container memory in any sample from just before to just "
+                    "after the trial, including page cache.", "MiB", "memory_bytes", MIB),
         _scalability(cells), _realtime(cells),
         _comparison(summary.get("comparison"), summary["dataset"].get("posts")),
     ]
@@ -234,13 +260,14 @@ def _draw_dots(model):
     high = max(high, low + 1)
 
     def position(value):
-        return left + 8 + (math.log10(value) - low) / (high - low) * (WIDTH - left - 40)
+        return left + 8 + (math.log10(value) - low) / (high - low) * (WIDTH - left - 8 - VALUE_GUTTER)
     body, y = [], TOP + 12
     for group, marks in groups.items():
         ends = [position(m["value"]) for m in marks]
         body += [_text(left - 10, y + 4, _short(group), "ink", "end"), _line(min(ends), y, max(ends), y, "axis")]
         body += [f'<circle cx="{position(m["value"]):.1f}" cy="{y}" r="5" class="ring {colors[m["series"]]}"/>'
                  for m in reversed(marks)]
+        body += [_text(WIDTH - VALUE_GUTTER + 12, y + 4, f"n ≥ {m['samples']:,}") for m in marks if "samples" in m]
         y += 24
     bottom = y - 6
     return _axis([10.0 ** e for e in range(low, high + 1)], position, bottom, "ms") + body, bottom + AXIS_BAND

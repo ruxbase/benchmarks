@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from singlehost import cleanup, doctor, images, limits, profiles, topology
+from singlehost import cleanup, doctor, images, limits, proc, profiles, topology
 from singlehost.proc import HOME_ENV, StackError
 
 PROJECT = "rbsh-0123456789ab"
@@ -39,6 +39,9 @@ class TempHome(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
+        lock = patch.object(proc, "HOST_LOCK", self.home / "host.lock")
+        lock.start()
+        self.addCleanup(lock.stop)
 
 
 def model(resources=DEV, **kwargs):
@@ -74,8 +77,41 @@ class ComposeModel(unittest.TestCase):
         for setting in ("fsync", "synchronous_commit", "full_page_writes"):
             self.assertNotIn(setting, command)
 
-    def test_password_is_only_a_reference(self):
-        self.assertIn("${BENCH_DB_PASSWORD:?required}", json.dumps(model()))
+    def test_no_service_configuration_holds_the_password(self):
+        services = model()["services"]
+        self.assertEqual(services["postgres"]["environment"]["POSTGRES_PASSWORD_FILE"],
+                         topology.PASSWORD_PATH)
+        self.assertNotIn("POSTGRES_PASSWORD", services["postgres"]["environment"])
+        self.assertNotIn("environment", services["app"])
+        for name in ("postgres", "app"):
+            mount = services[name]["volumes"][-1]
+            self.assertEqual((mount["source"], mount["target"], mount["read_only"]),
+                             ("/cache/db_password", topology.PASSWORD_PATH, True))
+        self.assertNotIn("db_password", json.dumps(services["loadgen"]))
+
+    def test_application_script_passes_its_arguments_and_the_url_to_the_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake, secret = Path(tmp, "ruxbase"), Path(tmp, "db_password")
+            fake.write_text('#!/bin/sh\necho "$DATABASE_URL" "$@"\n')
+            fake.chmod(0o755)
+            secret.write_text("s3cret")
+            env = {"PATH": f"{tmp}:{os.environ['PATH']}"}
+
+            def run(script, *args, stdin=""):
+                script = script.replace(topology.PASSWORD_PATH, str(secret))
+                return subprocess.run(["/bin/sh", "-c", script, "ruxbase", *args], env=env,
+                                      input=stdin, capture_output=True, text=True)
+            url = "postgres://bench_owner:s3cret@postgres:5432/ruxbase?sslmode=disable"
+            self.assertEqual(run(topology.APP_SCRIPT, "serve", "--a=b c").stdout,
+                             f"{url} serve --a=b c\n")
+            self.assertEqual(run(topology.SUPERUSER_SCRIPT, "a@b", stdin="pw $x\n").stdout,
+                             f"{url} superuser upsert a@b pw $x --dir={topology.DATA_DIR}\n")
+            secret.unlink()
+            self.assertNotEqual(run(topology.APP_SCRIPT, "serve").returncode, 0)
+
+    def test_entrypoint_is_escaped_for_compose(self):
+        script = model()["services"]["app"]["entrypoint"][2]
+        self.assertEqual(script.replace("$$", ""), script.replace("$", ""))
 
     def test_js_hooks_are_mounted_only_for_the_js_variant(self):
         self.assertNotIn("/hooks", json.dumps(model()["services"]["app"]))
@@ -103,9 +139,12 @@ class StackCommands(TempHome):
         docker = FakeDocker()
         stack = self.stack(docker)
         self.assertEqual([e["project"] for e in cleanup.recorded(self.home)], [PROJECT])
-        env = stack.directory / ".env"
-        self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
-        self.assertRegex(env.read_text(), r"^BENCH_DB_PASSWORD=[0-9a-f]{64}\n$")
+        self.assertEqual((stack.directory / ".env").read_text(), "")
+        password = stack.directory / topology.PASSWORD_FILE
+        self.assertRegex(password.read_text(), r"^[0-9a-f]{64}$")
+        self.assertEqual(stat.S_IMODE(password.stat().st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE(stack.directory.stat().st_mode), 0o700)
+        self.assertNotEqual(password.parent, stack.secrets_dir)
         self.assertEqual(docker.calls, [])
 
     def test_exec_passes_secret_environment_by_name(self):
@@ -117,6 +156,16 @@ class StackCommands(TempHome):
         self.stack(docker).exec("k6", "k6", "run", label="x", env={"BENCH_USER_TOKEN": "s3cret"})
         self.assertNotIn("s3cret", " ".join(seen["args"]))
         self.assertEqual(seen["env"]["BENCH_USER_TOKEN"], "s3cret")
+
+    def test_superuser_password_is_not_a_host_argument(self):
+        seen = {}
+
+        def docker(args, **kwargs):
+            seen.update(args=args, **kwargs)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        self.stack(docker).upsert_superuser("a@b", "s3cret")
+        self.assertNotIn("s3cret", " ".join(seen["args"]))
+        self.assertEqual(seen["stdin"], "s3cret\n")
 
     def test_port_must_be_loopback(self):
         stack = self.stack(lambda args, **k: subprocess.CompletedProcess(args, 0, self.port, ""))
@@ -216,6 +265,25 @@ class Cleanup(TempHome):
         result = cleanup.cleanup(home=self.home, dry_run=True, runner=docker)
         self.assertEqual(result["projects"][0]["containers"], ["c1", "c2"])
         self.assertTrue(all("--filter" in c for c in docker.calls))
+        self.assertEqual(len(cleanup.recorded(self.home)), 1)
+
+    def test_cleanup_is_refused_while_a_run_holds_the_host_lock(self):
+        cleanup.record_project(self.home, PROJECT)
+        docker = self.docker()
+        with proc.host_lock():
+            with self.assertRaisesRegex(StackError, "active"):
+                cleanup.cleanup(home=self.home, runner=docker)
+            self.assertEqual(docker.calls, [])
+            cleanup.cleanup(home=self.home, dry_run=True, runner=docker)
+        self.assertTrue(cleanup.cleanup(home=self.home, runner=docker)["projects"][0]["removed"])
+
+    def test_failed_file_removal_is_reported_and_keeps_the_project_recorded(self):
+        cleanup.record_project(self.home, PROJECT)
+        cleanup.stack_dir(self.home, PROJECT).mkdir(parents=True)
+        with patch.object(cleanup.shutil, "rmtree", side_effect=PermissionError("/private/x")), \
+                self.assertRaisesRegex(StackError, "PermissionError") as caught:
+            cleanup.cleanup(home=self.home, runner=self.docker())
+        self.assertNotIn("/private", str(caught.exception))
         self.assertEqual(len(cleanup.recorded(self.home)), 1)
 
     def test_foreign_and_unrecorded_projects_are_refused(self):

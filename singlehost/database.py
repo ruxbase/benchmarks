@@ -56,11 +56,15 @@ FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.
 WHERE r.rolname NOT LIKE 'pg\\_%' ORDER BY r.rolname, m.rolname
 """
 # The engine keeps only temporary data in UNLOGGED tables and leaves it out of its own backups.
-# It also holds transaction ids, which are meaningless in another cluster.
+# It also holds transaction ids, which are meaningless in another cluster. So does the realtime
+# journal (recent events for reconnecting subscribers): after a restore, the engine makes the first
+# patch of a record that seeding had patched wait 2 s for a row whose id lies in the future.
+JOURNAL_TABLES = ("_realtime_events", "_realtime_replay_gaps")
 CLEAR_TEMPORARY_SQL = f"""
 SELECT format('TRUNCATE %I.%I', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE c.relkind = 'r' AND c.relpersistence = 'u' AND {USER_SCHEMA} \\gexec
+WHERE c.relkind = 'r' AND {USER_SCHEMA} AND (c.relpersistence = 'u'
+  OR (n.nspname = 'public' AND c.relname IN {JOURNAL_TABLES})) \\gexec
 """
 KINDS = ("tables", "indexes", "sequences", "roles", "members")
 

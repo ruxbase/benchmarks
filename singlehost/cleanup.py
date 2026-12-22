@@ -12,7 +12,7 @@ import time
 from typing import Any, Iterator
 
 from singlehost.proc import (PRIVATE_FILE, Runner, StackError, cache_home, checked, execute,
-                             private_dir, write_private_json)
+                             host_lock, private_dir, write_private_json)
 
 PROJECT = re.compile(r"rbsh-[0-9a-f]{12}")
 COMPOSE_LABEL = "com.docker.compose.project"
@@ -81,6 +81,19 @@ def _owned(runner: Runner, project: str) -> dict[str, list[str]]:
     return found
 
 
+def _remove_files(directory: Path) -> None:
+    """The directory holds credentials, so a failed removal keeps the project recorded."""
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        if directory.exists():
+            raise StackError("a private stack directory changed while it was removed; run "
+                             "cleanup again") from None
+    except OSError as exc:
+        raise StackError(f"a private stack directory could not be removed ({type(exc).__name__}); "
+                         "the project stays recorded, run cleanup again") from exc
+
+
 def remove_project(project: str, *, home: Path, dry_run: bool = False,
                    runner: Runner = execute) -> dict[str, Any]:
     check_project(project)
@@ -92,7 +105,7 @@ def remove_project(project: str, *, home: Path, dry_run: bool = False,
     for kind, (_, _, remove) in KINDS.items():
         if owned[kind]:
             checked(runner, ["docker", *remove, *owned[kind]], f"removing {kind}", timeout=300)
-    shutil.rmtree(stack_dir(home, project), ignore_errors=True)
+    _remove_files(stack_dir(home, project))
     with _ledger(home) as projects:
         projects[:] = [entry for entry in projects if entry["project"] != project]
     return {"project": project, "removed": True, **owned}
@@ -100,7 +113,17 @@ def remove_project(project: str, *, home: Path, dry_run: bool = False,
 
 def cleanup(*, dry_run: bool = False, project: str | None = None, home: Path | None = None,
             runner: Runner = execute) -> dict[str, Any]:
-    """Remove recorded projects only. Cached checkouts and snapshots are kept."""
+    """Remove recorded projects only. Cached checkouts and snapshots are kept.
+
+    Refused while a run holds the host lock: its stack is recorded too."""
+    if dry_run:
+        return _cleanup(True, project, home, runner)
+    with host_lock():
+        return _cleanup(False, project, home, runner)
+
+
+def _cleanup(dry_run: bool, project: str | None, home: Path | None,
+             runner: Runner) -> dict[str, Any]:
     home = private_dir(home) if home else cache_home()
     names = [check_project(project)] if project else [e["project"] for e in recorded(home)]
     return {"dry_run": dry_run,

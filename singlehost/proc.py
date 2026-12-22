@@ -1,17 +1,21 @@
 """Subprocess, private-file and cache-directory helpers shared by the stack modules."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 HOME_ENV = "RUXBENCH_HOME"
 DEFAULT_TIMEOUT = 120
 PRIVATE_DIR = 0o700
 PRIVATE_FILE = 0o600
+# Not in the cache directory: two caches on one host still share its CPUs and disk.
+HOST_LOCK = Path("/tmp/ruxbench.lock")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -57,6 +61,33 @@ def private_dir(path: Path) -> Path:
         raise StackError("the cache directory must be a real directory owned by the current user")
     path.chmod(PRIVATE_DIR)
     return path
+
+
+@contextmanager
+def host_lock() -> Iterator[None]:
+    """Hold the one benchmark lock of this host, or fail at once. The kernel releases it when
+    the process ends, however it ends; the empty file stays."""
+    try:
+        fd = _open_lock(HOST_LOCK)
+    except OSError:
+        raise StackError("the host-wide benchmark lock cannot be opened") from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise StackError("another ruxbench run, seed, compare or cleanup is active "
+                             "on this host") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _open_lock(path: Path) -> int:
+    """Read-only access is enough to lock a file that another user created."""
+    try:
+        return os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
 def cache_home() -> Path:

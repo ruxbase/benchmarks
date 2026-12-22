@@ -18,7 +18,7 @@ import dataset
 import seed_ruxbase
 from singlehost.proc import CommandError, StackError, write_private_json
 
-FIXTURE_VERSION = "sh-fixture-v1"
+FIXTURE_VERSION = "sh-fixture-v2"  # v2: snapshots hold no realtime journal rows
 FIXTURE_SEED = 42
 DATASETS = (10000, 25000, 50000, 100000, 1000000)
 USERS_FILE = "users.json"
@@ -87,6 +87,25 @@ def new_superuser() -> dict[str, str]:
     return {"email": ADMIN_EMAIL, "password": secrets.token_urlsafe(24)}
 
 
+def replace_password(client: seed_ruxbase.Client, bootstrap: dict) -> dict[str, str]:
+    """Swap the superuser password that the engine's command line exposed for one that only ever
+    travels in request bodies. The exposed one stops working here."""
+    superuser = new_superuser()
+    records = "/api/collections/_superusers/records"
+    token = seed_ruxbase.auth(client, "_superusers", bootstrap["email"], bootstrap["password"])
+    found = [r for r in seed_ruxbase.ok(client, "GET", f"{records}?perPage=30", token)["items"]
+             if r.get("email") == bootstrap["email"]]
+    if len(found) != 1:
+        raise FixtureError("the disposable superuser was not found")
+    seed_ruxbase.ok(client, "PATCH", f"{records}/{found[0]['id']}", token,
+                    {"password": superuser["password"], "passwordConfirm": superuser["password"]})
+    status, _ = client.request("POST", "/api/collections/_superusers/auth-with-password", None,
+                               {"identity": bootstrap["email"], "password": bootstrap["password"]})
+    if status == 200:
+        raise FixtureError("the first superuser password still works")
+    return superuser
+
+
 def enable_batch(client: seed_ruxbase.Client, superuser: dict) -> None:
     token = seed_ruxbase.auth(client, "_superusers", superuser["email"], superuser["password"])
     settings = seed_ruxbase.ok(client, "PATCH", "/api/settings", token, {"batch": BATCH_SETTINGS})
@@ -97,10 +116,11 @@ def enable_batch(client: seed_ruxbase.Client, superuser: dict) -> None:
 def provision(stack: Any, manifest: dict, work: Path,
               client_factory: Callable[..., Any] = seed_ruxbase.Client) -> dict[str, Any]:
     """Seed a fresh running application; returns the credentials to keep in the private cache."""
-    superuser = new_superuser()
-    stack.upsert_superuser(superuser["email"], superuser["password"])
+    bootstrap = new_superuser()
+    stack.upsert_superuser(bootstrap["email"], bootstrap["password"])
     client = client_factory(stack.app_port(), setup_seconds(manifest["post_count"]))
     try:
+        superuser = replace_password(client, bootstrap)
         enable_batch(client, superuser)
         receipt = seed_ruxbase.seed(client, manifest, superuser["email"], superuser["password"],
                                     work / "seed")

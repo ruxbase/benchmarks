@@ -67,6 +67,51 @@ class Budget(unittest.TestCase):
             profiles.compile_plan("quick", max_measured_seconds=301)
 
 
+    def test_comparison_shares_the_profile_cap_between_its_arms(self):
+        arms = {"baseline": "a" * 40, "candidate": "b" * 40}
+        plan = profiles.compile_plan("quick", arms=arms, repetitions=2)
+        self.assertEqual((plan["measured_seconds"], plan["max_measured_seconds"]), (240, 300))
+        with self.assertRaisesRegex(profiles.ConfigError, "both arms"):
+            profiles.compile_plan("quick", arms=arms, repetitions=3)
+        with self.assertRaisesRegex(profiles.ConfigError, "cap of 300"):
+            profiles.compile_plan("quick", arms=arms, max_measured_seconds=301)
+        plan = profiles.compile_plan("standard", arms=arms)
+        self.assertEqual((plan["measured_seconds"], plan["max_measured_seconds"]), (1152, 1500))
+        plan = profiles.compile_plan("extended", arms=arms, scenarios=["sort"],
+                                     max_measured_seconds=7200)
+        self.assertEqual(plan["max_measured_seconds"], 7200)
+
+    def test_explicit_zero_and_empty_values_are_errors(self):
+        for option in ("--runs", "--dataset", "--requests", "--duration", "--rate",
+                       "--max-measured-seconds", "--concurrency"):
+            code, _, err = run_cli("plan", "--profile", "extended", "--scenario", "read_one",
+                                   option, "0")
+            self.assertEqual((code, "configuration error" in err), (2, True), option)
+        for argv in (("--scenario", ","), ("--scenario", "read_one", "--concurrency", ",")):
+            self.assertEqual(run_cli("plan", "--profile", "extended", *argv)[0], 2)
+
+
+class TrialOrder(unittest.TestCase):
+    ARMS = {"baseline": "a" * 40, "candidate": "b" * 40}
+
+    def test_even_repetitions_reverse_the_concurrency_order(self):
+        trials = profiles.compile_plan("standard")["trials"]
+        for repetition, expected in ((1, [10, 50, 200]), (2, [200, 50, 10]), (3, [10, 50, 200])):
+            levels = [t["concurrency"] for t in trials if t["repetition"] == repetition]
+            self.assertEqual(levels, expected * 8)
+
+    def test_arms_still_alternate_for_any_number_of_levels(self):
+        for levels in ([10], [10, 50], [10, 50, 100], [1, 10, 50, 100]):
+            plan = profiles.compile_plan("extended", arms=self.ARMS, repetitions=3,
+                                         scenarios=["sort", "list"], concurrency=levels)
+            first = {}
+            for t in plan["trials"][::2]:
+                first.setdefault((t["scenario"], t["concurrency"]), []).append(t["arm"])
+            for arms in first.values():
+                self.assertIn(arms, (["baseline", "candidate", "baseline"],
+                                     ["candidate", "baseline", "candidate"]))
+
+
 class Models(unittest.TestCase):
     def test_count_model(self):
         plan = profiles.compile_plan("extended", scenarios=["read_one"], requests=100,
@@ -98,6 +143,32 @@ class RateLimitsOfTheOpenLoopPath(unittest.TestCase):
         plan = profiles.compile_plan("extended", scenarios=["read_one"], rate=100, duration=10)
         self.assertEqual(plan["model"], "rate")
 
+    def plan(self, rate, concurrency=None):
+        return profiles.compile_plan("extended", scenarios=["read_one"], rate=rate, duration=10,
+                                     concurrency=concurrency)
+
+    def test_more_than_one_concurrency_is_refused(self):
+        with self.assertRaisesRegex(profiles.ConfigError, "ignores concurrency"):
+            self.plan(100, [10, 50])
+
+    def test_concurrency_label_is_what_the_generator_preallocates(self):
+        self.assertEqual(self.plan(100)["concurrency"], [10])
+        self.assertEqual(self.plan(100, [10])["trials"][0]["concurrency"], 10)
+        self.assertEqual(self.plan(1000)["trials"][0]["concurrency"], 100)
+        with self.assertRaisesRegex(profiles.ConfigError, "does not control"):
+            self.plan(100, [200])
+
+    def test_preallocation_matches_the_k6_script(self):
+        script = (profiles.ROOT / "workloads/point-read.js").read_text()
+        self.assertIn("Math.min(1000,Math.max(10,Math.ceil(plan.rate/10)))", script)
+
+
+class Realtime(unittest.TestCase):
+    def test_plan_with_too_many_deliveries_is_refused(self):
+        with self.assertRaisesRegex(profiles.ConfigError, "deliveries"):
+            profiles.compile_plan("extended", scenarios=["realtime"], concurrency=[1000],
+                                  duration=300)
+
 
 class Command(unittest.TestCase):
     def test_plan_lists_required_information(self):
@@ -123,6 +194,22 @@ class Command(unittest.TestCase):
         for argv in (("--target", "supabase"), ("--topology", "distributed")):
             code, _, _ = run_cli("plan", "--profile", "quick", *argv)
             self.assertEqual(code, 2)
+
+
+class CheckoutPlan(unittest.TestCase):
+    """`plan` must show the commit that the run will use."""
+
+    def revision(self, *argv):
+        with mock.patch("singlehost.source.checkout_revision", return_value="d" * 40):
+            return json.loads(run_cli("plan", "--format", "json", "--checkout", "/x", *argv)[1]
+                              )["source"]["revision"]
+
+    def test_checkout_without_revision_shows_its_head(self):
+        self.assertEqual(self.revision(), "d" * 40)
+
+    def test_explicit_revision_wins_even_when_it_is_the_locked_one(self):
+        locked = profiles.compile_plan("quick")["source"]["locked_revision"]
+        self.assertEqual(self.revision("--revision", locked), locked)
 
 
 class ExitStatus(unittest.TestCase):
@@ -159,6 +246,17 @@ class Compare(unittest.TestCase):
         for cell, arms in first.items():
             self.assertNotEqual(arms[0], arms[1], cell)
             self.assertNotEqual(arms[1], arms[2], cell)
+
+    def test_too_few_runs_are_announced(self):
+        argv = ("compare", "--baseline", "a" * 40, "--candidate", "b" * 40, "--dry-run")
+        code, _, err = run_cli(*argv, "--runs", "2")
+        self.assertEqual((code, "INSUFFICIENT_DATA" in err), (0, True))
+        self.assertEqual(run_cli(*argv, "--profile", "standard", "--runs", "3")[2], "")
+
+    def test_revision_is_refused(self):
+        code, _, err = run_cli("compare", "--baseline", "a" * 40, "--candidate", "b" * 40,
+                               "--revision", "c" * 40, "--dry-run")
+        self.assertEqual((code, "--revision" in err), (2, True))
 
     def test_compare_needs_both_revisions(self):
         code, _, _ = run_cli("compare", "--baseline", "a" * 40, "--dry-run")

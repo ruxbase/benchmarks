@@ -42,7 +42,7 @@ function extreme(cells, metric, pick) {
 function renderKpis(trials, cells) {
   const total = (field) => trials.reduce((sum, trial) => sum + (isNumber(trial[field]) ? trial[field] : 0), 0);
   const greater = (a, b) => a > b;
-  const best = extreme(cells, "throughput", greater), slow = extreme(cells, "p95_us", greater), cost = extreme(cells, "cpu_us_per_valid_op", greater);
+  const best = extreme(cells.filter((cell) => cell.throughput_kind !== "offered_bound"), "throughput", greater), slow = extreme(cells, "p95_us", greater), cost = extreme(cells, "cpu_us_per_valid_op", greater);
   const show = (item, factor, unit) => (item ? `${formatNumber(item.value / factor)} ${unit}` : "Not measured");
   const valid = trials.filter((trial) => trial.status === "VALID").length;
   byId("kpis").replaceChildren(
@@ -104,16 +104,22 @@ function renderTable(holder, columns, rows, sortable = true) {
 const hasArms = summary.trials.some((trial) => trial.arm);
 const IDENTITY = [column("Workload", (r) => r.scenario, { text: true }), column("Concurrency", (r) => r.concurrency)];
 const ARM = hasArms ? [column("Revision", (r) => r.arm, { text: true })] : [];
+const yesNo = (value) => (typeof value === "boolean" ? (value ? "Yes" : "No") : "Not recorded");
+const THROUGHPUT_KIND = column("Throughput bound", (r) => ({ offered_bound: "Offered rate", closed_loop: "Closed loop" })[r.throughput_kind] || "Not measured", { text: true });
 const metric = (name, factor = 1) => (r) => scaled(median(r.metrics[name]), factor);
 const CELL_COLUMNS = [...IDENTITY, ...ARM, column("Valid trials", (r) => `${r.valid_trials} of ${r.trials}`, { text: true }),
-  column("Throughput (ops/s)", metric("throughput")), column("Spread (%)", (r) => r.metrics.throughput.spread_pct),
-  column("p50 (ms)", metric("p50_us", 1000)), column("p95 (ms)", metric("p95_us", 1000)), column("p99 (ms)", metric("p99_us", 1000)),
+  column("Of these restored", (r) => r.restored_trials),
+  column("Throughput (ops/s)", metric("throughput")), THROUGHPUT_KIND, column("Spread (%)", (r) => r.metrics.throughput.spread_pct),
+  column("p50 (ms)", metric("p50_us", 1000)), column("p95 (ms)", metric("p95_us", 1000)), column("p99 (ms)", metric("p99_us", 1000)), column("p99 samples (fewest)", (r) => r.metrics.latency_count.min),
   column("CPU per op (µs)", metric("cpu_us_per_valid_op")), column("Ruxbase memory (MiB)", metric("app_memory_bytes", MIB)),
   column("PostgreSQL memory (MiB)", metric("postgres_memory_bytes", MIB))];
 const TRIAL_COLUMNS = [column("Trial", (r) => r.trial_id, { text: true }), ...IDENTITY, ...ARM, column("Repetition", (r) => r.repetition),
-  column("Status", (r) => r.status, { text: true, status: true }), column("Throughput (ops/s)", (r) => r.throughput),
-  column("p50 (ms)", (r) => scaled(r.p50_us, 1000)), column("p95 (ms)", (r) => scaled(r.p95_us, 1000)), column("p99 (ms)", (r) => scaled(r.p99_us, 1000)),
+  column("Status", (r) => r.status, { text: true, status: true }),
+  column("Restored database", (r) => yesNo(r.restored), { text: true }), column("Warm-up", (r) => (r.warmup ? words(r.warmup) : "Not recorded"), { text: true }),
+  column("Throughput (ops/s)", (r) => r.throughput), THROUGHPUT_KIND,
+  column("p50 (ms)", (r) => scaled(r.p50_us, 1000)), column("p95 (ms)", (r) => scaled(r.p95_us, 1000)), column("p99 (ms)", (r) => scaled(r.p99_us, 1000)), column("p99 samples", (r) => r.latency_count),
   column("Valid operations", (r) => r.valid_ops), column("Failed or incorrect", (r) => r.failed_ops),
+  column("Sampling padding (s)", (r) => scaled(r.sampling_padding_ms, 1000)),
   column("Generator saturated", (r) => (typeof r.generator_saturated === "boolean" ? (r.generator_saturated ? "Yes" : "No") : "Not measured"), { text: true }),
   column("Reasons", (r) => r.reasons, { text: true, wrap: true })];
 const change = (name) => (r) => r.metrics[name].change_pct;
@@ -121,6 +127,7 @@ const COMPARISON_COLUMNS = [...IDENTITY, column("Verdict", (r) => r.verdict, { t
   column("Every pair within thresholds", (r) => (Object.values(r.metrics).every((m) => m.within_threshold) ? "Yes" : "No"), { text: true }),
   column("Baseline (ops/s)", (r) => median(r.metrics.throughput.baseline)), column("Candidate (ops/s)", (r) => median(r.metrics.throughput.candidate)),
   ...[["Throughput", "throughput"], ["p50", "p50_us"], ["p95", "p95_us"], ["p99", "p99_us"]].map(([title, name]) => column(`${title} change`, change(name), { signed: true, suffix: "%" })),
+  column("p99 samples (fewest)", (r) => r.latency_samples),
   column("CPU per op change", (r) => r.resources.cpu_us_per_valid_op.change_pct, { signed: true, suffix: "%" }),
   column("Ruxbase memory change (MiB)", (r) => scaled(r.resources.app_memory_bytes.change_absolute, MIB), { signed: true }),
   column("Correct", (r) => (r.correct ? "Yes" : "No"), { text: true }), column("Confounders", (r) => r.confounders.join("; "), { text: true, wrap: true })];

@@ -79,8 +79,11 @@ func buildScenarios() map[string]scenarioDef {
 		"count":             read((*env).count, probeCanonical),
 		"aggregate":         read((*env).aggregate, probeStats, statsView),
 
-		"register":      write(func(e *env) operation { return e.register }, probeRegister, accountsCollection).withoutUsers(),
-		"auth_password": read((*env).authPassword, probeAuth),
+		"register": write(func(e *env) operation { return e.register }, probeRegister, accountsCollection).withoutUsers(),
+		// A password login records its origin in _authOrigins, so it writes.
+		"auth_password": write(func(e *env) operation {
+			return func(ctx context.Context, w *worker) outcome { return e.authPassword(ctx, w) }
+		}, probeAuth),
 		"token_refresh": read((*env).tokenRefresh, probeAuth),
 		"auth_read":     read((*env).authRead, probeAuth),
 		"auth_write":    write(itemOp(notesCollection, ""), probeOwned(notesCollection, ""), notesCollection),
@@ -112,44 +115,82 @@ func buildScenarios() map[string]scenarioDef {
 
 var scenarios = buildScenarios()
 
-// run executes one trial: sign in, read-only warm-up, timed window, read-back.
-func run(ctx context.Context, s spec) (*result, error) {
-	def := scenarios[s.Scenario]
+// openTrial loads the users and checks that the server is prepared for the scenario.
+func openTrial(ctx context.Context, s spec) (*env, string, error) {
 	e, fingerprint, err := newEnv(s)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := e.loadMeta(ctx); err != nil {
+		return nil, "", err
+	}
+	if err := e.requirePrepared(scenarios[s.Scenario].collections); err != nil {
+		return nil, "", err
+	}
+	if s.Scenario == "rules_rls" && e.meta[metaStrictRLS] != "true" {
+		return nil, "", errors.New("the server was not in strict RLS mode when it was prepared or checked")
+	}
+	return e, fingerprint, nil
+}
+
+func subscriberCache(fingerprint string) string {
+	return tokenCachePath(fingerprint + "-subscribers")
+}
+
+// warmup signs every needed user in and then sends reads for warmup_ms. It is a
+// separate command so that none of this reaches the counters of the timed window.
+func warmup(ctx context.Context, s spec) (*warmupResult, error) {
+	def := scenarios[s.Scenario]
+	e, fingerprint, err := openTrial(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	if err := e.loadMeta(ctx); err != nil {
-		return nil, err
-	}
-	if err := e.requirePrepared(def.collections); err != nil {
-		return nil, err
-	}
-	if s.Scenario == "rules_rls" && e.meta[metaStrictRLS] != "true" {
-		return nil, errors.New("the server was not in strict RLS mode when it was prepared or checked")
-	}
 	// The warm-up of a mutating or authentication scenario reads canonical posts.
-	warmReads := def.mutating || s.Scenario == "auth_password" || s.Scenario == "token_refresh"
-	if !def.anonymous || (warmReads && s.WarmupMS > 0) {
+	warmReads := def.mutating || s.Scenario == "token_refresh"
+	if !def.anonymous || warmReads {
 		if err := e.api.signIn(ctx, usersCollection, e.users, tokenCachePath(fingerprint)); err != nil {
 			return nil, err
 		}
 	}
+	if def.realtime {
+		if err := e.api.signIn(ctx, subscribersCollection, e.realtimeAccounts(), subscriberCache(fingerprint)); err != nil {
+			return nil, err
+		}
+	}
+	errs, total, window := &errorLog{}, &tally{}, timing{}
 	if s.WarmupMS > 0 {
 		op := e.randomRead
 		if !warmReads {
 			op = def.op(e)
 		}
-		runLoad(ctx, loadPlan{concurrency: s.Concurrency, duration: millis(s.WarmupMS), seed: ^s.Seed}, &errorLog{}, op)
+		total, window = runLoad(ctx, loadPlan{concurrency: s.Concurrency, duration: millis(s.WarmupMS), seed: ^s.Seed}, errs, op)
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("interrupted")
+	}
+	return buildWarmup(s, total, window, errs.list()), nil
+}
+
+// run executes one trial: timed window, then read-back.
+func run(ctx context.Context, s spec) (*result, error) {
+	def := scenarios[s.Scenario]
+	e, fingerprint, err := openTrial(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	if !def.anonymous {
+		if err := e.api.useTokens(ctx, usersCollection, e.users, tokenCachePath(fingerprint)); err != nil {
+			return nil, err
+		}
 	}
 	if def.realtime {
-		return e.runRealtime(ctx, s.Scenario == "realtime_reconnect", tokenCachePath(fingerprint+"-subscribers"))
+		return e.runRealtime(ctx, s.Scenario == "realtime_reconnect", subscriberCache(fingerprint))
 	}
 
 	errs := &errorLog{}
 	total, window := runLoad(ctx, loadPlan{concurrency: s.Concurrency, duration: millis(s.DurationMS), requests: s.Requests, seed: s.Seed}, errs, def.op(e))
 	failures := e.acks.verify(ctx, errs)
 	r := buildResult(s, total, window, errs.list())
-	r.SemanticFailures = failures
+	r.SemanticFailures, r.PostWindowChecks = failures, len(e.acks.checks)
 	return &r, nil
 }

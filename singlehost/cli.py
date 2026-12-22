@@ -81,14 +81,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 def plan_from_args(args: argparse.Namespace) -> dict:
     profile = getattr(args, "profile", args.command)
-    scenarios = [s for item in (args.scenario or []) for s in item.split(",") if s]
+    scenarios = (None if args.scenario is None
+                 else [s for item in args.scenario for s in item.split(",") if s])
     arms = None
     if args.command == "compare":
         arms = {"baseline": args.baseline, "candidate": args.candidate}
+        profiles.require(args.revision is None,
+                         "compare takes --baseline and --candidate, not --revision")
+    revision = args.revision
+    if args.checkout and revision is None and not arms:
+        from singlehost import source
+        revision = source.checkout_revision(args.checkout)
     return profiles.compile_plan(
-        profile, revision=args.revision, source_lock=args.source_lock,
+        profile, revision=revision, source_lock=args.source_lock,
         resource_profile=args.resource_profile, max_measured_seconds=args.max_measured_seconds,
-        arms=arms, scenarios=scenarios or None, dataset=args.dataset,
+        arms=arms, scenarios=scenarios, dataset=args.dataset,
         concurrency=args.concurrency, duration=args.duration, requests=args.requests,
         rate=args.rate, repetitions=args.runs)
 
@@ -111,6 +118,13 @@ def render_plan(plan: dict) -> str:
     if plan["arms"]:
         lines.insert(3, f"compare: {plan['arms']['baseline']} -> {plan['arms']['candidate']}")
     return "\n".join(lines)
+
+
+def warn_few_runs(plan: dict) -> None:
+    if plan["arms"] and plan["repetitions"] < profiles.MINIMUM_PAIRS:
+        print(f"warning: {plan['repetitions']} run(s) per revision; every verdict will be "
+              f"INSUFFICIENT_DATA below {profiles.MINIMUM_PAIRS} (use --runs; the standard profile "
+              "has room for 3)", file=sys.stderr)
 
 
 def latest_run(output: str) -> Path:
@@ -140,6 +154,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 def cmd_execute(args: argparse.Namespace) -> int:
     plan = plan_from_args(args)
+    warn_few_runs(plan)
     if args.dry_run:
         print(render_plan(plan))
         return 0

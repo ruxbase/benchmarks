@@ -27,6 +27,20 @@ APP_PORT = 8090
 BASE_URL = f"http://app:{APP_PORT}"
 DATA_DIR = "/app/ruxbase_data"
 SHM_BYTES = 256 * MIB  # The 64 MiB Docker default makes parallel queries fail; still in mem_limit.
+# The password exists in one file of the private stack directory. Containers read it there, so it
+# is in no argument list, no `docker inspect` output and no Compose file.
+PASSWORD_FILE = "db_password"
+PASSWORD_PATH = "/run/ruxbench/db_password"
+PASSWORD_MODE = 0o444  # Read by other uids inside the containers; the host directory is 0700.
+# The engine takes its connection string only from DATABASE_URL (or a flag, which is worse).
+WITH_DATABASE = (f'set -eu; password=$(cat {PASSWORD_PATH}); '
+                 f'export DATABASE_URL="postgres://{DB_USER}:$password@postgres:5432/{DB_NAME}'
+                 '?sslmode=disable"; unset password; ')
+APP_SCRIPT = WITH_DATABASE + 'exec ruxbase "$@"'
+# `superuser upsert` accepts the password only as an argument, so this one is visible in the
+# container's process list while the command runs. fixtures.provision replaces it at once.
+SUPERUSER_SCRIPT = ("IFS= read -r secret; " + WITH_DATABASE
+                    + f'exec ruxbase superuser upsert "$1" "$secret" --dir={DATA_DIR}')
 HEALTH_TIMEOUT = 180
 HEALTH_POLL = 0.25
 POSTGRES_COMMAND = ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10",
@@ -57,34 +71,40 @@ def _bind(source: Path, target: str) -> dict:
             "bind": {"create_host_path": False}}
 
 
-def _postgres(image: str, resources: dict) -> dict:
+def _password_bind(secrets_dir: Path) -> dict:
+    # Beside the secrets directory, which the load generator mounts and which must not hold it.
+    return _bind(secrets_dir.parent / PASSWORD_FILE, PASSWORD_PATH)
+
+
+def _postgres(image: str, resources: dict, secrets_dir: Path) -> dict:
     return {
         "image": image, "command": POSTGRES_COMMAND, "shm_size": SHM_BYTES,
         "environment": {"POSTGRES_USER": DB_USER, "POSTGRES_DB": DB_NAME,
-                        "POSTGRES_PASSWORD": "${BENCH_DB_PASSWORD:?required}"},
+                        "POSTGRES_PASSWORD_FILE": PASSWORD_PATH},
         "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", DB_USER,
                                  "-d", DB_NAME],
                         "interval": "3s", "timeout": "3s", "retries": 40},
-        "volumes": ["pgdata:/var/lib/postgresql"], **_limits(resources),
+        "volumes": ["pgdata:/var/lib/postgresql", _password_bind(secrets_dir)], **_limits(resources),
     }
 
 
-def _app(variant: Variant, resources: dict) -> dict:
+def _app(variant: Variant, resources: dict, secrets_dir: Path) -> dict:
     command = ["serve", f"--http=0.0.0.0:{APP_PORT}", f"--dir={DATA_DIR}",
                "--automigrate=false", "--hooksWatch=false"]
     service = {
-        "image": variant.image, "pull_policy": "never", "command": command,
-        "environment": {"DATABASE_URL": f"postgres://{DB_USER}:${{BENCH_DB_PASSWORD:?required}}"
-                                        f"@postgres:5432/{DB_NAME}?sslmode=disable"},
+        "image": variant.image, "pull_policy": "never",
+        # Compose reads "$$" as "$". `exec` leaves the engine as process 1.
+        "entrypoint": ["/bin/sh", "-c", APP_SCRIPT.replace("$", "$$"), "ruxbase"],
+        "command": command,
         # No published value: Docker picks a free ephemeral loopback port.
         "ports": [{"target": APP_PORT, "host_ip": "127.0.0.1", "protocol": "tcp"}],
-        "volumes": [f"appdata:{DATA_DIR}"], **_limits(resources),
+        "volumes": [f"appdata:{DATA_DIR}", _password_bind(secrets_dir)], **_limits(resources),
     }
     if variant.js_hooks:
         service["command"] = [*command, "--hooksDir=/hooks"]
         service["volumes"] = [*service["volumes"], _bind(ROOT / "extensions/js", "/hooks")]
     if variant.strict_rls:
-        service["environment"] = {**service["environment"], "RUXBASE_RLS_STRICT": "true"}
+        service["environment"] = {"RUXBASE_RLS_STRICT": "true"}
     return service
 
 
@@ -96,8 +116,8 @@ def _idle(image: str, resources: dict, secrets_dir: Path) -> dict:
 
 def compose_model(project: str, *, variant: Variant, loadgen_image: str, postgres_image: str,
                   resources: dict, secrets_dir: Path, k6_image: str | None = None) -> dict:
-    services = {"postgres": _postgres(postgres_image, resources["postgres"]),
-                "app": _app(variant, resources["app"]),
+    services = {"postgres": _postgres(postgres_image, resources["postgres"], secrets_dir),
+                "app": _app(variant, resources["app"], secrets_dir),
                 "loadgen": {**_idle(loadgen_image, resources["loadgen"], secrets_dir),
                             "pull_policy": "never"}}
     if k6_image:
@@ -213,7 +233,7 @@ class Stack:
                                      "-d", DB_NAME, "-c", sql], "resource query", timeout=10)
 
     def upsert_superuser(self, email: str, password: str) -> None:
-        self.exec("app", "ruxbase", "superuser", "upsert", email, password, f"--dir={DATA_DIR}",
+        self.exec("app", "/bin/sh", "-c", SUPERUSER_SCRIPT, "ruxbase", email, stdin=password + "\n",
                   label="creating the disposable superuser")
 
 
@@ -226,5 +246,7 @@ def create_stack(home: Path, *, project: str | None = None, runner: Runner = exe
     private_dir(directory.parent)
     private_dir(directory)
     private_dir(directory / "secrets")
-    write_private(directory / ".env", f"BENCH_DB_PASSWORD={secrets.token_hex(32)}\n")
+    write_private(directory / ".env", "")  # Named explicitly, so that Compose reads no other one.
+    write_private(directory / PASSWORD_FILE, secrets.token_hex(32))
+    (directory / PASSWORD_FILE).chmod(PASSWORD_MODE)
     return Stack(name, directory, settings, runner)

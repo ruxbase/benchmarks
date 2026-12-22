@@ -120,13 +120,23 @@ func (o options) validate() error {
 	return nil
 }
 
+// validateRun refuses a warm-up: it would fall between the resource sample taken
+// before the run and the measured window. The warmup command does it.
 func (s spec) validateRun() error {
+	if s.WarmupMS != 0 {
+		return errors.New("run needs warmup_ms 0; use the warmup command")
+	}
+	return s.validateTrial()
+}
+
+// validateTrial checks what warmup and run need.
+func (s spec) validateTrial() error {
 	def, known := scenarios[s.Scenario]
 	switch {
 	case !known:
 		return errors.New("unknown scenario")
 	case s.Options.AdminEmail != "" || s.Options.AdminPassword != "":
-		return errors.New("run does not accept admin credentials")
+		return errors.New("a trial does not accept admin credentials")
 	case s.TrialID == "":
 		return errors.New("trial_id is required")
 	case s.Concurrency < 1 || s.Concurrency > maxConcurrency:

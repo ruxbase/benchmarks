@@ -13,8 +13,8 @@ import socket
 
 from singlehost import charts, dashboard, redact
 from singlehost.compare import compare
-from singlehost.stats import (NOT_MEASURED, histogram_count, histogram_percentile, is_number, summarize_cells,
-                              trial_metrics)
+from singlehost.stats import (NOT_MEASURED, OFFERED_BOUND, histogram_count, histogram_percentile, is_number,
+                              summarize_cells, throughput_kind, trial_metrics)
 
 JSON_INPUTS = ("manifest.json", "environment.json", "validation.json")
 LINE_INPUTS = ("measurements.jsonl", "resources.jsonl")
@@ -26,8 +26,13 @@ COUNTS = ("attempted", "completed", "successful", "valid_ops", "http_errors", "t
           "semantic_failures", "incorrect_bodies", "unexpected_authz", "dropped")
 FAILURES = ("http_errors", "timeouts", "transport_errors", "semantic_failures", "incorrect_bodies", "unexpected_authz")
 TRIAL_FIELDS = ("trial_id", "scenario", "model", "concurrency", "dataset", "arm", "revision", "repetition", "order",
-                "status", "reasons", *COUNTS, "failed_ops", *trial_metrics({}, {}), "generator_saturated")
+                "status", "reasons", "restored", "warmup", *COUNTS, "failed_ops", *trial_metrics({}, {}), "throughput_kind",
+                "generator_saturated", "sampling_padding_ms")
 PERCENTILES = {"p50_us": 0.5, "p90_us": 0.9, "p95_us": 0.95, "p99_us": 0.99}
+
+
+class EvidenceError(RuntimeError):
+    """Sealed raw evidence no longer matches its checksums."""
 
 
 # --- input ---------------------------------------------------------------------------------------
@@ -63,6 +68,15 @@ def load_run(run_dir):
 
 # --- summary -------------------------------------------------------------------------------------
 
+def _sampling_padding_ms(resource):
+    """How much longer the sampled interval was than the generator's timed window."""
+    spans = [resource.get(name) or {} for name in ("interval", "window")]
+    edges = [span.get(edge) for span in spans for edge in ("end_unix_ms", "start_unix_ms")]
+    if not all(is_number(edge) for edge in edges):
+        return NOT_MEASURED
+    return (edges[0] - edges[1]) - (edges[2] - edges[3])
+
+
 def _trial(row, resource, dataset):
     counts = {name: row[name] if is_number(row.get(name)) else NOT_MEASURED for name in COUNTS}
     failures = [counts[name] for name in FAILURES]
@@ -71,7 +85,9 @@ def _trial(row, resource, dataset):
         "reasons": "; ".join(str(reason) for reason in row.get("reasons") or []),
         "failed_ops": sum(failures) if all(is_number(f) for f in failures) else NOT_MEASURED,
         **trial_metrics(row, resource),
+        "throughput_kind": throughput_kind(row),
         "generator_saturated": resource.get("generator_saturated", NOT_MEASURED),
+        "sampling_padding_ms": _sampling_padding_ms(resource),
     }
     return {name: values.get(name) for name in TRIAL_FIELDS}
 
@@ -94,6 +110,8 @@ def _warnings(run, trials):
         (any(t["generator_saturated"] == NOT_MEASURED for t in trials),
          "Load generator saturation was not measured in some trials."),
         (any(t["cpu_us_per_valid_op"] == NOT_MEASURED for t in trials), "CPU cost was not measured in some trials."),
+        (any(t["throughput_kind"] == OFFERED_BOUND for t in trials),
+         "Some workloads ran at an offered rate: their throughput is not capacity."),
         (environment.get("emulated") is True, "Containers ran under CPU emulation; timings are not meaningful."),
         (any(not (limit or {}).get("verified") for limit in (environment.get("limits") or {}).values()),
          "Some container limits were not verified."),
@@ -133,7 +151,7 @@ def build_summary(run):
     if not armed:
         return {**summary, "revisions": revisions_of(summary, armed)}
     return {**summary, "revisions": revisions_of(summary, armed),
-            "comparison": compare(run["measurements"], run["resources"], manifest.get("thresholds"))}
+            "comparison": compare(run["measurements"], run["resources"], (manifest.get("plan") or {}).get("thresholds"))}
 
 
 # --- rendering -----------------------------------------------------------------------------------
@@ -171,6 +189,17 @@ def _median(summary, scale=1, suffix=""):
     return "not measured" if summary == NOT_MEASURED else charts.number(summary["median"] / scale) + suffix
 
 
+def _throughput(cell):
+    offered = cell["throughput_kind"] == OFFERED_BOUND and cell["metrics"]["throughput"] != NOT_MEASURED
+    return _median(cell["metrics"]["throughput"], suffix=" (offered)" if offered else "")
+
+
+def _p99(cell):
+    samples = charts.fewest_samples(cell)
+    counted = f" (n ≥ {samples:,})" if is_number(samples) else ""
+    return _median(cell["metrics"]["p99_us"], 1000) + counted
+
+
 def _change(metric):
     return f"{metric['change_pct']:+.1f}%" if is_number(metric["change_pct"]) else "not measured"
 
@@ -179,8 +208,8 @@ def _cell_rows(summary):
     for cell in summary["cells"]:
         m = cell["metrics"]
         yield (cell["scenario"], cell["concurrency"], cell["arm"] or "–", f"{cell['valid_trials']} of {cell['trials']}",
-               _median(m["throughput"]), _median(m["p50_us"], 1000), _median(m["p95_us"], 1000),
-               _median(m["p99_us"], 1000), _median(m["cpu_us_per_valid_op"]),
+               cell["restored_trials"], _throughput(cell), _median(m["p50_us"], 1000), _median(m["p95_us"], 1000),
+               _p99(cell), _median(m["cpu_us_per_valid_op"]),
                _median(m["app_memory_bytes"], charts.MIB), _median(m["postgres_memory_bytes"], charts.MIB))
 
 
@@ -201,11 +230,12 @@ def render_markdown(summary):
              *((name, environment.get(key, "not recorded")) for name, key in (
                  ("Architecture", "arch"), ("CPUs", "cpus"), ("Memory (bytes)", "memory_bytes"), ("Disk", "disk_type"),
                  ("Kernel", "kernel_release"), ("Docker", "docker_version"), ("PostgreSQL", "postgres_version"))))
-    header = ("Workload", "Concurrency", "Revision", "Valid trials", "Throughput (ops/s)", "p50 (ms)", "p95 (ms)",
+    header = ("Workload", "Concurrency", "Revision", "Valid trials", "Of these restored", "Throughput (ops/s)", "p50 (ms)", "p95 (ms)",
               "p99 (ms)", "CPU per op (µs)", "Ruxbase memory (MiB)", "PostgreSQL memory (MiB)")
     parts = ["# Ruxbase single-host benchmark", "**DIAGNOSTIC / NOT RANKED.** Not production certified.",
              "\n".join(f"- {_md(warning)}" for warning in summary["warnings"]),
-             _table(("Property", "Value"), facts), "## Results", "Medians of valid repetitions.",
+             _table(("Property", "Value"), facts), "## Results", "Medians of valid repetitions. Restored counts the valid trials that started from a freshly restored "
+             "database; results.csv shows this and the warm-up for every trial.",
              _table(header, _cell_rows(summary))]
     if summary.get("comparison"):
         parts += _comparison_section(summary["comparison"])
@@ -260,13 +290,37 @@ def _scrub_inputs(run_dir, run):
     return changed
 
 
+def _read_sums(run_dir):
+    """Return ({name: digest}, problems) of the checksum list."""
+    listed, problems = {}, []
+    for line in (run_dir / SUMS).read_text(encoding="utf-8").splitlines():
+        digest, separator, name = line.partition("  ")
+        if not separator or name in listed:
+            problems.append(f"{SUMS}: malformed or repeated line")
+        listed[name] = digest
+    return listed, problems
+
+
+def _is_sealed(run_dir):
+    """Whether checksums exist. Raises EvidenceError when a raw file no longer matches them."""
+    if not (run_dir / SUMS).exists():
+        return False
+    listed, _ = _read_sums(run_dir)
+    changed = [name for name in JSON_INPUTS + LINE_INPUTS
+               if not (run_dir / name).is_file() or _digest(run_dir / name) != listed.get(name)]
+    if changed:
+        raise EvidenceError(f"raw evidence differs from {SUMS}, refusing to rebuild the reports: {', '.join(changed)}")
+    return True
+
+
 def write_reports(run_dir):
-    """Write every derived file, then the checksums. Sensitive text in raw files is redacted in place;
-    the names of files changed that way are returned under "redacted"."""
+    """Write every derived file, then the checksums. The first time, sensitive text in raw files is
+    redacted in place; the names of files changed that way are returned under "redacted". Once
+    checksums exist the raw files are never written again, and altered ones are refused."""
     run_dir = Path(run_dir)
+    is_sealed = _is_sealed(run_dir)
     run = load_run(run_dir)
-    (run_dir / SUMS).unlink(missing_ok=True)
-    redacted = _scrub_inputs(run_dir, run)
+    redacted = [] if is_sealed else _scrub_inputs(run_dir, run)
     summary = build_summary(load_run(run_dir))
     models = charts.build_models(summary)
     outputs = {"summary.json": _dump(summary), "results.csv": render_csv(summary),
@@ -286,12 +340,7 @@ def write_reports(run_dir):
 # --- verification --------------------------------------------------------------------------------
 
 def _check_files(run_dir):
-    listed, problems = {}, []
-    for line in (run_dir / SUMS).read_text(encoding="utf-8").splitlines():
-        digest, separator, name = line.partition("  ")
-        if not separator or name in listed:
-            problems.append(f"{SUMS}: malformed or repeated line")
-        listed[name] = digest
+    listed, problems = _read_sums(run_dir)
     present = _files(run_dir)
     problems += [f"{name}: missing" for name in sorted({*listed, *JSON_INPUTS, *LINE_INPUTS, *OUTPUTS} - {*present})]
     problems += [f"{name}: not listed in {SUMS}" for name in present if name not in listed]
@@ -330,6 +379,30 @@ def _check_latency(row):
     return problems
 
 
+def _check_plan(run):
+    """The recorded trials must be exactly the planned ones, in the planned order."""
+    plan = run["manifest"].get("plan") or {}
+    planned = [trial.get("trial_id") for trial in plan.get("trials") or []]
+    recorded = [row["trial_id"] for row in run["measurements"]]
+    problems = []
+    if not planned or plan.get("trial_count") != len(planned):
+        problems.append("manifest.json: planned trials are missing or do not match trial_count")
+    if planned != recorded:
+        problems.append(f"manifest.json: planned trials differ from measurements.jsonl ({len(planned)} planned, "
+                        f"{len(recorded)} recorded, {len(set(planned) ^ set(recorded))} without a counterpart)")
+    return problems
+
+
+def _check_outcome(run):
+    """An intact directory of a failed or unfinished run is evidence, but not a verified result."""
+    found = ((run["manifest"].get("status"), "COMPLETE", "manifest"), (run["validation"].get("status"), "PASS", "validation"))
+    problems = [f"{name} status is {status}, not {wanted}" for status, wanted, name in found if status != wanted]
+    bad = sum(row["status"] not in ("VALID", "UNSUPPORTED") for row in run["measurements"])
+    if bad:
+        problems.append(f"{bad} trials are not valid")
+    return [f"run outcome: {problem}" for problem in problems]
+
+
 def _check_run(run):
     manifest, measurements, resources = run["manifest"], run["measurements"], run["resources"]
     problems = [f"manifest.json: {name} must be false" for name in ("ranked_ready", "production_certified")
@@ -351,12 +424,15 @@ def _check_run(run):
 
 
 def verify_run(run_dir):
-    """Return (ok, problems) for a finished run directory. Never modifies it."""
+    """Return (ok, problems) for a finished run directory. Never modifies it.
+
+    Problems that start with "run outcome:" mean that the files are what the run wrote, but the run
+    itself did not succeed. All others mean that the evidence is damaged or inconsistent."""
     run_dir = Path(run_dir)
     try:
         problems = _check_files(run_dir)
         run = load_run(run_dir)
-        problems += _check_run(run)
+        problems += _check_run(run) + _check_plan(run) + _check_outcome(run)
         if _parse((run_dir / "summary.json").read_text(encoding="utf-8")) != json.loads(_dump(build_summary(run))):
             problems.append("summary.json: does not match the raw evidence")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

@@ -23,23 +23,25 @@ import (
 // fakeServer answers the few API calls that the tests need. corrupt changes a
 // successful JSON response, to imitate a server that answers 200 with wrong data.
 type fakeServer struct {
-	t       *testing.T
-	fx      *fixture
-	mu      sync.Mutex
-	patched map[string]post
-	created map[string]map[string]any
-	order   map[string][]string // created ids by collection
-	names   []string            // collections made by prepare
-	deleted map[string]int
-	streams map[string]chan string
-	logins  int
-	clients int
-	nextID  int
-	limited bool
-	status  int      // answer everything with this status
-	replay  bool     // send the events after Last-Event-ID to a reconnected client
-	history []string // published events, in order
-	corrupt func(path string, value map[string]any)
+	t        *testing.T
+	fx       *fixture
+	mu       sync.Mutex
+	patched  map[string]post
+	created  map[string]map[string]any
+	order    map[string][]string // created ids by collection
+	names    []string            // collections made by prepare
+	deleted  map[string]int
+	streams  map[string]chan string
+	logins   int
+	clients  int
+	nextID   int
+	limited  bool
+	echo     int      // send every realtime event this many extra times, late
+	requests int      // all requests
+	status   int      // answer everything with this status
+	replay   bool     // send the events after Last-Event-ID to a reconnected client
+	history  []string // published events, in order
+	corrupt  func(path string, value map[string]any)
 }
 
 func newFakeServer(t *testing.T) (*fakeServer, *httptest.Server) {
@@ -56,6 +58,9 @@ func newFakeServer(t *testing.T) (*fakeServer, *httptest.Server) {
 	f.adminRoutes(mux)
 	mux.HandleFunc("POST /api/realtime", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.requests++
+		f.mu.Unlock()
 		if f.status != 0 {
 			http.Error(w, "{}", f.status)
 			return
@@ -259,6 +264,9 @@ func (f *fakeServer) store(collection string, row map[string]any) map[string]any
 		f.history = append(f.history, event)
 		for _, stream := range f.streams {
 			stream <- event
+			for range f.echo {
+				time.AfterFunc(200*time.Millisecond, func() { stream <- event })
+			}
 		}
 	}
 	return row

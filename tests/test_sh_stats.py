@@ -63,6 +63,24 @@ class HistogramTest(unittest.TestCase):
         self.assertIsNone(stats.histogram_percentile(stats.merge_histograms([]), 0.5))
 
 
+class ThroughputKindTest(unittest.TestCase):
+    ROW = {"trial_id": "t1", "scenario": "x", "model": "duration", "concurrency": 10, "status": "VALID",
+           "elapsed_ns": 10 ** 9, "valid_ops": 5, "restored": True}
+
+    def test_offered_load_is_told_apart_from_a_closed_loop(self):
+        for change, expected in (({}, "closed_loop"), ({"throughput_kind": "offered_bound"}, "offered_bound"),
+                                 ({"model": "rate"}, "offered_bound"), ({"realtime": {}}, "offered_bound"),
+                                 ({"valid_ops": NOT_MEASURED}, NOT_MEASURED)):
+            with self.subTest(change):
+                self.assertEqual(stats.throughput_kind({**self.ROW, **change}), expected)
+
+    def test_cell_keeps_the_kind_and_counts_restored_starts(self):
+        rows = [{**self.ROW, "throughput_kind": "offered_bound"}, {**self.ROW, "restored": False, "status": "FAILED"},
+                {**self.ROW, "restored": False}]
+        cell, = stats.summarize_cells(rows, [], 10)
+        self.assertEqual((cell["throughput_kind"], cell["restored_trials"], cell["valid_trials"]), ("offered_bound", 1, 2))
+
+
 class SummaryTest(unittest.TestCase):
     def test_median_range_and_spread(self):
         self.assertEqual(stats.summarize([12, 10, 11]),
@@ -79,6 +97,18 @@ class SummaryTest(unittest.TestCase):
     def test_booleans_and_non_finite_numbers_are_not_measurements(self):
         for value in (True, float("nan"), float("inf"), "3", None):
             self.assertFalse(stats.is_number(value))
+
+
+
+class SlowOperationCount(unittest.TestCase):
+    def test_counts_operations_in_buckets_at_or_above_one_and_a_half_seconds(self):
+        buckets = [[stats.loghist_index(5_000), 90], [stats.loghist_index(2_010_000), 3]]
+        row = {"histogram": {"scheme": "loghist-v1", "sub_bits": 6, "buckets": buckets}}
+        self.assertEqual(stats.trial_metrics(row, {})["slow_ops_1500ms"], 3)
+
+    def test_without_a_histogram_it_is_not_measured(self):
+        self.assertEqual(stats.trial_metrics({"histogram": None}, {})["slow_ops_1500ms"],
+                         stats.NOT_MEASURED)
 
 
 if __name__ == "__main__":

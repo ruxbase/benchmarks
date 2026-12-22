@@ -10,7 +10,7 @@ from typing import Any, Iterator
 
 from singlehost import (cleanup, doctor, fixtures, images, limits, preparation, profiles, rate,
                         rundir, source, topology, trials)
-from singlehost.proc import StackError, cache_home
+from singlehost.proc import StackError, cache_home, host_lock
 
 SINGLE = "single"
 NOT_MEASURED = "NOT_MEASURED"
@@ -70,6 +70,7 @@ class Session:
         self.checks["source_verified"] = {"status": "PASS", "detail": "commit and tree resolved"}
         self.timings = {"build_seconds": 0.0, "provision_seconds": 0.0, "check_seconds": 0.0,
                         "reset_seconds": 0.0, "measured_seconds": 0.0, "unusable_seconds": 0.0,
+                        "budget_charged_seconds": 0.0,
                         "snapshot_reused": False}
         self.environment = self._base_environment()
         self.arms: dict[str, preparation.Arm] = {}
@@ -84,11 +85,15 @@ class Session:
         common = {"checkout": options.get("checkout"), "source_lock": options.get("source_lock"),
                   "home": self.home}
         if plan.get("arms"):
-            return {name: source.resolve(rev, **common) for name, rev in plan["arms"].items()}
-        wanted = plan["source"]["revision"]
-        # An unselected revision with --checkout means the checkout's own HEAD.
-        is_default = options.get("checkout") and wanted == plan["source"].get("locked_revision")
-        return {SINGLE: source.resolve(None if is_default else wanted, **common)}
+            wanted = plan["arms"]
+        else:
+            wanted = {SINGLE: plan["source"]["revision"]}
+        # The plan names every commit, so a run never substitutes another one, such as a
+        # checkout's HEAD or the lock.
+        resolved = {name: source.resolve(rev, **common) for name, rev in wanted.items()}
+        if any(resolved[name]["revision"] != rev for name, rev in wanted.items()):
+            raise RunError("the resolved source is not the planned revision")
+        return resolved
 
     def _base_environment(self) -> dict[str, Any]:
         facts = self.facts
@@ -186,14 +191,21 @@ class Session:
 
     def _emit(self, run: rundir.RunDirectory, trial: dict, row: dict, restored: bool) -> None:
         warmup = "none" if self.plan["model"] == "rate" else "read_only"  # k6 path has none.
+        snapshot = self.arms[_arm_name(trial)].snapshot if self.arms else None
         extra = {"repetition": trial["repetition"], "order": trial["order"],
-                 "warmup": warmup, "restored": restored}
+                 "warmup": warmup, "restored": restored,
+                 "duration_ms": self.plan["duration_seconds"] * 1000,
+                 "warmup_ms": 0 if warmup == "none" else self.plan["warmup_seconds"] * 1000,
+                 "resource_profile": self.plan["resource_profile_name"],
+                 **(snapshot.identity if snapshot else {})}
         if trial.get("arm"):
             extra.update(arm=trial["arm"], revision=self.sources[trial["arm"]]["revision"])
         run.append("measurements.jsonl", {**row, **extra})
         self.rows.append(row)
 
-    def _measure(self, trial: dict, arm: preparation.Arm, remaining: float) -> tuple[dict, dict]:
+    def _measure(self, trial: dict, arm: preparation.Arm,
+                 remaining: float) -> tuple[dict, dict | None]:
+        """Warm up, then bracket the run, and nothing else, with two synchronous samples."""
         from singlehost.sampler import Sampler
         containers = self.stack.containers()
         if "k6" in containers:  # The idle load generator did not produce this load.
@@ -201,17 +213,28 @@ class Session:
         database_id = containers["postgres"]
         sampler = Sampler(containers, lambda sql: self.stack.sample_query(database_id, sql),
                           limits={"loadgen": self.plan["resource_profile"]["loadgen"]["cpus"]})
+        try:
+            prepared = trials.prepare_trial(self.stack, self.plan, trial, self.manifest,
+                                            arm.snapshot.users)
+        except StackError as exc:
+            return trials.unmeasured(self.plan, trial, "FAILED", [f"warmup_failed: {exc}"]), None
         sampler.start()
         try:
-            row, seconds = trials.execute_trial(self.stack, self.plan, trial, self.manifest,
-                                                arm.snapshot.users, remaining)
+            row, charged = trials.execute_trial(self.stack, self.plan, trial, self.manifest,
+                                                prepared, remaining)
         finally:
             sampler.stop()
+        self.timings["budget_charged_seconds"] += charged
+        if prepared.warmup:
+            row = {**row, "warmup_result": prepared.warmup}
         is_measured = type(row["valid_ops"]) is int
-        self.timings["measured_seconds" if is_measured else "unusable_seconds"] += seconds
-        operations = row["valid_ops"] if is_measured else 0
         end = max(row["ended_unix_ms"], row["started_unix_ms"] + 1)
-        return row, sampler.record(trial["trial_id"], row["started_unix_ms"], end, operations)
+        self.timings["measured_seconds" if is_measured else "unusable_seconds"] += (
+            row["elapsed_ns"] / trials.NANO if is_measured
+            else (end - row["started_unix_ms"]) / 1000)
+        resources = sampler.record(trial["trial_id"], row["started_unix_ms"], end,
+                                   row["valid_ops"] if is_measured else 0)
+        return trials.apply_resources(row, resources), resources
 
     def run_trials(self, run: rundir.RunDirectory) -> bool:
         """Follow the predeclared order; returns False when the budget stopped the run."""
@@ -223,18 +246,17 @@ class Session:
                 reasons = [f"scenario_check: {refusal[1]}"]
                 self._emit(run, trial, trials.unmeasured(self.plan, trial, status, reasons), False)
                 continue
-            remaining = (self.plan["max_measured_seconds"] - self.timings["measured_seconds"]
-                         - self.timings["unusable_seconds"])
+            remaining = self.plan["max_measured_seconds"] - self.timings["budget_charged_seconds"]
             if remaining <= 0 or self.plan["duration_seconds"] > remaining:
                 return False
-            if trial["mutating"] or trial.get("arm"):
-                self.current_arm = None  # Matched starts: a reset copy and a restarted process.
+            # Every trial starts from a reset copy and a restarted process, reads included:
+            # otherwise later cells would run on caches that earlier ones filled.
+            self.current_arm = None
             restored = self.activate(arm, arm.variant_for(trial))
             row, resources = self._measure(trial, arm, remaining)
-            if trial["mutating"] or row["status"] != "VALID":
-                self.current_arm = None
             self._emit(run, trial, row, restored)
-            run.append("resources.jsonl", resources)
+            if resources:
+                run.append("resources.jsonl", resources)
         return True
 
     def record_unrun(self, run: rundir.RunDirectory, reason: str) -> None:
@@ -305,20 +327,23 @@ def _finish(session: Session, run: rundir.RunDirectory, reason: str | None) -> N
 
 def run(plan: dict, options: dict | None = None) -> Path:
     """Execute the plan and return the run directory (the snapshot directory for seed_only)."""
-    options = options or {}
+    with _terminate_cleanly(), host_lock():
+        return _run_locked(plan, options or {})
+
+
+def _run_locked(plan: dict, options: dict) -> Path:
     session = Session(plan, options, cache_home())
-    with _terminate_cleanly():
+    try:
+        if options.get("seed_only"):
+            _setup(session)
+            return next(iter(session.arms.values())).snapshot.path
+        evidence = rundir.RunDirectory(options.get("output") or "results/single-host")
         try:
-            if options.get("seed_only"):
-                _setup(session)
-                return next(iter(session.arms.values())).snapshot.path
-            evidence = rundir.RunDirectory(options.get("output") or "results/single-host")
-            try:
-                reason = _execute(session, evidence)
-            except BaseException as exc:
-                _finish(session, evidence, f"aborted: {rundir.safe_reason(exc)}")
-                raise
-            _finish(session, evidence, reason)
-            return evidence.path
-        finally:
-            session.remove_stack()
+            reason = _execute(session, evidence)
+        except BaseException as exc:
+            _finish(session, evidence, f"aborted: {rundir.safe_reason(exc)}")
+            raise
+        _finish(session, evidence, reason)
+        return evidence.path
+    finally:
+        session.remove_stack()

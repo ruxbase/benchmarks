@@ -141,7 +141,8 @@ function drawRows(svg, model, marks, width, right, ticks, position, suffix, pain
 const dot = (x, y, r, color) => shape("circle", { cx: x, cy: y, r, class: `ring f-${color}`, "pointer-events": "none" });
 
 function drawDots(svg, model, marks, width) {
-  const left = gutterFor(groupMarks(marks), width) + 8, right = width - 16;
+  const counted = width >= 480 && marks.some((mark) => mark.samples);
+  const left = gutterFor(groupMarks(marks), width) + 8, right = width - (counted ? 84 : 16);
   const values = marks.map((mark) => mark.value);
   const low = Math.floor(Math.log10(Math.min(...values)));
   const high = Math.max(Math.ceil(Math.log10(Math.max(...values))), low + 1);
@@ -151,6 +152,7 @@ function drawDots(svg, model, marks, width) {
     const ends = own.map((mark) => position(mark.value));
     svg.append(segment(Math.min(...ends), y, Math.max(...ends), y, "axis"));
     for (const mark of [...own].reverse()) svg.append(dot(position(mark.value), y, 5, seriesOf(model, mark).color));
+    for (const mark of own) if (counted && mark.samples) svg.append(label(right + 12, y + 4, `n ≥ ${mark.samples.toLocaleString("en-US")}`));
   });
 }
 

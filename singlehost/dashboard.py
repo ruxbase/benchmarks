@@ -17,15 +17,34 @@ METHODOLOGY = (
     "valid; throughput counts valid operations and latency covers valid operations only.",
     "Repeated trials are summarised by their median and range. Percentiles of separate trials are never averaged; "
     "pooled percentiles come from merged histograms whose buckets are at most 1.6% wide.",
-    "CPU, IO and WAL counters are interpolated to the exact measured window. Memory is the highest sample inside "
-    "the window. CPU per operation covers the Ruxbase and PostgreSQL containers, not the load generator.",
+    "The server is warmed up before resource sampling starts. One sample is taken right before and one right after "
+    "each trial. CPU, throttling, IO, WAL, checkpoint and steal figures are the difference between these two samples "
+    "and are never interpolated. Memory and connection figures are the highest of all samples from the first to the "
+    "last. CPU per operation covers the Ruxbase and PostgreSQL containers, not the load generator.",
+    "A p99 is shown with n, the number of latency samples behind it. For repeated trials n is the smallest count.",
     "In a comparison, baseline and candidate trials alternate in a predeclared order and are compared pair by pair.",
 )
 LIMITATIONS = (
+    "Engine behaviour, not tuned away: a create, update or delete response can be held for up to 2 s when no "
+    "realtime client is connected. It mostly affects write throughput and mean latency at concurrency 1; "
+    "slow_ops_1500ms counts such operations per trial.",
     "Diagnostic only: not ranked, not production certified, and not comparable with other products or hosts.",
     "The load generator shares the host with the system it measures, so it can compete for CPU caches, memory "
     "bandwidth and disk.",
     "Loopback container networking hides the latency and limits of a real network.",
+    "Fixed concurrency and fixed request count are closed loops: a client sends its next request only after the "
+    "previous answer. While the server stalls, requests that would have arrived are never sent, so high percentiles "
+    "look better than independent users would see (coordinated omission). Only the fixed arrival rate model keeps "
+    "offering requests during a stall.",
+    "Realtime and fixed arrival rate workloads are bounded by their offered rate. Their throughput says nothing about "
+    "capacity, so it is left out of the throughput and scalability charts.",
+    "Resource figures cover slightly more than the generator's timed window. They include idle time on both sides, the "
+    "generator's start-up requests and realtime subscriptions, and after the window its read-back of a sample of its writes "
+    "or its one second wait for duplicate realtime events. With a fixed arrival rate they also include starting k6 and its checks before and after the load. The trial table and "
+    "results.csv show this extra time as sampling padding.",
+    "Sampling overhead is part of the result. About once per second a psql process queries the measured database from "
+    "inside the PostgreSQL container, and its CPU and memory are charged to PostgreSQL. Reading the cgroup files "
+    "costs host CPU.",
     "Short trials and few repetitions cannot establish statistical significance.",
     "Values shown as not measured were unavailable. They are never replaced by zero.",
 )

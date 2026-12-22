@@ -124,6 +124,19 @@ class Store(SnapshotCase):
         with self.assertRaisesRegex(snapshot.SnapshotError, "incomplete"):
             snapshot.load(self.home, self.bound)
 
+    def test_realtime_journal_is_cleared_before_the_state_is_recorded(self):
+        # Its rows order by transaction id. In the next cluster those ids lie in the future, and
+        # the engine makes a later patch of the same record wait 2 s for one of them.
+        statements = []
+        with patch.object(self.stack, "psql", create=True,
+                          side_effect=lambda sql, **kwargs: statements.append(sql) or ""), \
+                patch.object(database, "content_state",
+                             side_effect=lambda *a: statements.append("STATE") or state()):
+            self.create()
+        cleared = "\n".join(statements[:statements.index("STATE")])
+        for table in ("_realtime_events", "_realtime_replay_gaps"):
+            self.assertIn(f"'{table}'", cleared)
+
     def test_failed_dump_leaves_nothing_behind(self):
         with patch.object(database, "dump_to", side_effect=StackError("x")):
             with self.assertRaises(StackError):

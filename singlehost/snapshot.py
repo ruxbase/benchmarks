@@ -19,6 +19,7 @@ from singlehost.proc import StackError, private_dir, write_private_json
 from singlehost.topology import POSTGRES_COMMAND
 
 SCHEMA = 1
+POSTS_TABLE = "public.bench_posts"
 DUMP = "fixture.dump"
 MANIFEST = "manifest.json"
 KEY_LENGTH = 32
@@ -39,6 +40,12 @@ class Snapshot:
     @property
     def digest(self) -> str:
         return self.manifest["manifest_sha256"]
+
+    @property
+    def identity(self) -> dict[str, Any]:
+        """What this arm's verified database really holds, for each of its measurement rows."""
+        return {"dataset": self.manifest["state"]["tables"][POSTS_TABLE]["rows"],
+                "fixture_digest": self.manifest["bindings"]["fixture_digest"]}
 
 
 def file_digest(path: Path) -> str:

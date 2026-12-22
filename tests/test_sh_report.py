@@ -3,18 +3,23 @@ import hashlib
 import io
 import json
 import pathlib
+import random
 import re
+import shlex
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ElementTree
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "sh_data"))
 
 import synthetic_run
-from singlehost import charts, dashboard, redact, report
+import test_sh_runner
+from singlehost import charts, cli, dashboard, profiles, redact, report
 from singlehost.stats import NOT_MEASURED
 
 HOSTILE = "</script><img src=x onerror=alert(1)>\u2028|`=1+1"
@@ -100,7 +105,7 @@ class WriteTest(RunCase):
         self.assertIn("not measured", (self.run_dir / "report.md").read_text())
         self.assertTrue(report.verify_run(self.run_dir)[0])
 
-    def test_a_run_whose_trials_all_failed_still_reports(self):
+    def test_a_run_whose_trials_all_failed_still_reports_but_does_not_verify(self):
         self.make()
 
         def fail(rows):
@@ -111,11 +116,13 @@ class WriteTest(RunCase):
                 row.pop("realtime", None)
         self.edit("measurements.jsonl", fail)
         report.write_reports(self.run_dir)
-        self.assertEqual(report.verify_run(self.run_dir), (True, []))
+        ok, problems = report.verify_run(self.run_dir)
+        self.assertFalse(ok)
+        self.assertTrue(all(problem.startswith("run outcome: ") for problem in problems), problems)
 
     def test_comparison_uses_the_planned_thresholds(self):
         self.make(arms=True)
-        self.edit("manifest.json", lambda m: m.update(thresholds={"throughput_pct": 7, "latency_pct": 12}))
+        self.edit("manifest.json", lambda m: m["plan"].update(thresholds={"throughput_pct": 7, "latency_pct": 12}))
         report.write_reports(self.run_dir)
         comparison = self.summary()["comparison"]
         self.assertEqual(comparison["thresholds"], {"throughput_pct": 7, "latency_pct": 12})
@@ -136,6 +143,167 @@ class WriteTest(RunCase):
             with self.assertRaises(ValueError):
                 report.write_reports(self.run_dir)
             path.write_text(original)
+
+
+class SealTest(RunCase):
+    def sealed(self):
+        self.make()
+        report.write_reports(self.run_dir)
+        return (self.run_dir / "SHA256SUMS").read_bytes()
+
+    def test_altered_raw_evidence_is_never_sealed_again(self):
+        for name in report.JSON_INPUTS + report.LINE_INPUTS:
+            with self.subTest(name):
+                before = self.sealed()
+                path = self.run_dir / name
+                path.write_text(path.read_text() + "\n")
+                with self.assertRaisesRegex(report.EvidenceError, name):
+                    report.write_reports(self.run_dir)
+                self.assertEqual((self.run_dir / "SHA256SUMS").read_bytes(), before)
+                self.assertFalse(report.verify_run(self.run_dir)[0])
+                (self.run_dir / "SHA256SUMS").unlink()
+
+    def test_missing_or_unlisted_raw_evidence_is_refused(self):
+        self.sealed()
+        sums = self.run_dir / "SHA256SUMS"
+        sums.write_text("".join(x for x in sums.read_text().splitlines(True) if "resources" not in x))
+        with self.assertRaisesRegex(report.EvidenceError, "resources.jsonl"):
+            report.write_reports(self.run_dir)
+        (self.run_dir / "manifest.json").unlink()
+        with self.assertRaisesRegex(report.EvidenceError, "manifest.json"):
+            report.write_reports(self.run_dir)
+
+    def test_error_is_one_the_command_line_reports(self):
+        self.assertTrue(issubclass(report.EvidenceError, RuntimeError))
+        self.assertTrue(report.EvidenceError.__module__.startswith("singlehost"))
+
+    def test_changed_reports_are_rebuilt_from_intact_evidence(self):
+        before = self.sealed()
+        (self.run_dir / "report.md").write_text("changed")
+        report.write_reports(self.run_dir)
+        self.assertEqual((self.run_dir / "SHA256SUMS").read_bytes(), before)
+
+    def test_sealed_evidence_is_not_rewritten_on_a_host_with_a_matching_name(self):
+        before = self.sealed()
+        with mock.patch.object(report, "_hostnames", lambda: {"read_one"}):
+            self.assertEqual(report.write_reports(self.run_dir)["redacted"], [])
+        self.assertEqual((self.run_dir / "SHA256SUMS").read_bytes(), before)
+
+
+class RunnerOutputTest(unittest.TestCase):
+    """The real runner, with only its Docker steps replaced, feeds the real reports."""
+
+    def execute(self, plan, change=None, **options):
+        harness = test_sh_runner.Orchestration()
+        self.addCleanup(harness.doCleanups)
+        harness.setUp()
+        rng = random.Random(3)
+
+        def outcome(plan, trial):
+            row = synthetic_run.measurement(rng, trial["order"], trial["scenario"], trial["concurrency"], 1)
+            for name in ("repetition", "order", "warmup", "restored"):
+                row.pop(name)
+            return {**row, "trial_id": trial["trial_id"], **(change or {})}, 5.0
+        harness.outcome = outcome
+        path = harness.execute(plan, **options)
+        report.write_reports(path)
+        return path, json.loads((path / "summary.json").read_text())
+
+    def test_complete_run_verifies(self):
+        path, summary = self.execute(profiles.compile_plan("quick"))
+        self.assertEqual(report.verify_run(path), (True, []))
+        self.assertEqual(len(summary["trials"]), 12)
+        self.assertTrue(all(type(t["restored"]) is bool for t in summary["trials"]))
+        self.assertTrue(all(t["warmup"] for t in summary["trials"]))
+
+    def test_comparison_uses_the_thresholds_the_runner_recorded(self):
+        plan = profiles.compile_plan("quick", arms={"baseline": "a" * 40, "candidate": "b" * 40})
+        path, summary = self.execute(plan, thresholds={"throughput_pct": 3.0, "latency_pct": 7.0})
+        self.assertEqual(summary["comparison"]["thresholds"], {"throughput_pct": 3.0, "latency_pct": 7.0})
+        self.assertEqual(report.verify_run(path), (True, []))
+
+    def test_invalid_trials_fail_verification(self):
+        path, _ = self.execute(profiles.compile_plan("quick"), {"status": "INVALID", "reasons": ["dropped=1"]})
+        ok, problems = report.verify_run(path)
+        self.assertFalse(ok)
+        self.assertIn("run outcome: validation status is FAIL, not PASS", problems)
+
+
+class DisclosureTest(RunCase):
+    def setUp(self):
+        super().setUp()
+        self.make()
+        report.write_reports(self.run_dir)
+        self.html = (self.run_dir / "report.html").read_text()
+        self.markdown = (self.run_dir / "report.md").read_text()
+
+    def models(self):
+        return {model["id"]: model for model in charts.build_models(self.summary())}
+
+    def test_limitations_state_every_known_residual(self):
+        for text in (self.html, self.markdown, " ".join(self.summary()["limitations"])):
+            for phrase in ("coordinated omission", "idle time", "read-back", "charged to PostgreSQL", "offered rate"):
+                self.assertIn(phrase, text)
+            self.assertNotRegex(text, r"(?i)interpolated to|exact(?:ly the)? measured window")
+
+    def test_every_row_shows_how_its_trial_started(self):
+        with (self.run_dir / "results.csv").open(newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual({(r["restored"], r["warmup"]) for r in rows}, {("True", "read_only")})
+        self.assertEqual({r["sampling_padding_ms"] for r in rows}, {"500"})
+        for title in ("Restored database", "Warm-up", "Sampling padding (s)"):
+            self.assertIn(f'column("{title}"', self.html)
+        self.assertEqual({cell["restored_trials"] for cell in self.summary()["cells"]}, {3})
+
+    def test_p99_is_shown_with_its_sample_count(self):
+        cell = self.summary()["cells"][0]
+        fewest = min(t["latency_count"] for t in self.summary()["trials"]
+                     if (t["scenario"], t["concurrency"]) == (cell["scenario"], cell["concurrency"]))
+        self.assertEqual(cell["metrics"]["latency_count"]["min"], fewest)
+        self.assertIn(f"(n ≥ {fewest:,})", self.markdown)
+        self.assertIn(f"n ≥ {fewest:,}", (self.run_dir / "charts" / "latency.svg").read_text())
+        self.assertIn("p99 samples", self.html)
+        marks = [m for m in self.models()["latency"]["marks"] if m["series"] == "p99_us"]
+        self.assertTrue(marks and all(m["samples"] > 0 for m in marks))
+
+    def test_offered_bound_throughput_is_not_charted_as_capacity(self):
+        cells = {c["scenario"]: c for c in self.summary()["cells"]}
+        self.assertEqual(cells["realtime"]["throughput_kind"], "offered_bound")
+        self.assertEqual(cells["list"]["throughput_kind"], "closed_loop")
+        for name in ("throughput", "scalability"):
+            scenarios = {mark["tags"]["scenario"] for mark in self.models()[name]["marks"]}
+            self.assertNotIn("realtime", scenarios)
+            self.assertIn("list", scenarios)
+            self.assertIn("offered rate", self.models()[name]["description"])
+        self.assertTrue(self.models()["realtime"]["marks"])
+        row = next(line for line in self.markdown.splitlines() if line.startswith("| realtime "))
+        self.assertIn("(offered)", row)
+
+
+class ReadmeTest(unittest.TestCase):
+    TEXT = (ROOT / "docs" / "single-host" / "README.md").read_text()
+
+    def commands(self):
+        blocks = re.findall(r"```sh\n(.*?)```", self.TEXT, re.S)
+        lines = [line.partition("#")[0] for block in blocks for line in block.splitlines()]
+        texts = [re.sub(r"<40-hex commit>", "a" * 40, line) for line in lines]
+        return [shlex.split(text)[1:] for text in texts if text.startswith("./ruxbench")]
+
+    def test_every_example_is_accepted(self):
+        planned = 0
+        for words in self.commands():
+            with self.subTest(" ".join(words)):
+                args = cli.build_parser().parse_args(words)
+                if args.command in ("plan", *cli.RUN_COMMANDS):
+                    cli.plan_from_args(args)
+                    planned += 1
+        self.assertGreater(planned, 6)
+        self.assertTrue(any("--rate" in words for words in self.commands()))
+
+    def test_known_limits_are_documented(self):
+        for phrase in ("coordinated omission", "10 to 45 seconds", "10 to 15 seconds", "one concurrency value",
+                       "research -- ", "--max-measured-seconds", "Sampling overhead"):
+            self.assertIn(phrase, self.TEXT)
 
 
 class CompareRevisionTest(unittest.TestCase):
@@ -171,6 +339,36 @@ class VerifyTest(RunCase):
         self.assertIn("report.md: checksum mismatch", problems)
         self.assertIn("charts/cpu.svg: missing", problems)
         self.assertIn("extra.txt: not listed in SHA256SUMS", problems)
+
+    def test_unfinished_or_failed_run_does_not_verify(self):
+        self.assertIn("run outcome: manifest status is INCOMPLETE, not COMPLETE", self.broken(
+            "manifest.json", lambda m: m.update(status="INCOMPLETE")))
+        (self.run_dir / "SHA256SUMS").unlink()
+        self.assertIn("run outcome: validation status is FAIL, not PASS", self.broken(
+            "validation.json", lambda v: v.update(status="FAIL")))
+
+    def test_failed_trials_contradict_a_complete_run(self):
+        self.assertIn("run outcome: 1 trials are not valid", self.broken(
+            "measurements.jsonl", lambda rows: rows[0].update(status="INVALID")))
+
+    def test_unsupported_trials_are_an_accepted_outcome(self):
+        self.make()
+        self.edit("measurements.jsonl", lambda rows: rows[0].update(status="UNSUPPORTED"))
+        report.write_reports(self.run_dir)
+        self.assertEqual(report.verify_run(self.run_dir), (True, []))
+
+    def test_trials_must_be_the_planned_ones(self):
+        changes = {
+            "missing": lambda m: m["plan"]["trials"].append({"trial_id": "t999"}),
+            "unplanned": lambda m: m["plan"]["trials"].pop(),
+            "order": lambda m: m["plan"]["trials"].reverse(),
+            "count": lambda m: m["plan"].update(trial_count=1),
+            "absent": lambda m: m.update(plan={}),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.assertIn("manifest.json: planned trials", self.broken("manifest.json", change))
+                (self.run_dir / "SHA256SUMS").unlink()
 
     def test_edited_summary_is_not_reproducible(self):
         problems = self.broken("summary.json", lambda s: s["cells"][0]["metrics"]["throughput"].update(median=1))

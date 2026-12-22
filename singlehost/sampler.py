@@ -1,16 +1,20 @@
-"""Resource sampling aligned to measured trial windows.
+"""Resource sampling around one measured trial.
 
-A background thread reads cgroup v2 files and /proc/stat once per interval; a second one queries
-PostgreSQL, so a slow query cannot delay the cgroup samples. `start` and `stop` each take a
-synchronous sample, which brackets every window recorded in between.
+The caller warms the server up first, then calls `start`, runs the trial, calls `stop` and finally
+`record`. `start` and `stop` each take a synchronous sample; these two samples bracket the trial.
+In between, a background thread reads cgroup v2 files and /proc/stat once per interval and a second
+one queries PostgreSQL, so a slow query cannot delay the cgroup samples.
 
-Counters (CPU, throttling, IO, WAL, checkpoints, steal) are linearly interpolated at both window
-edges between the two neighbouring samples, so a difference spans exactly the measured window.
-Gauges (memory, connections, replication lag) use only samples taken inside the window.
-`memory_peak` is the kernel's peak since the container's cgroup was created, not a window peak.
-The PostgreSQL query runs inside the database being measured; its small cost is part of the result.
+Counters (CPU, throttling, IO, WAL, checkpoints, steal) are the difference between the two
+bracketing samples and are never interpolated. They therefore also contain everything that happens
+between a bracketing sample and the generator's own timed window: idle time, the generator's
+start-up requests and realtime subscriptions, and its read-back of sampled writes. The row records both the generator window
+and the longer sampled interval. Gauges (memory, connections, replication lag) use every sample of
+the interval. `memory_peak` is the kernel's peak since the container's cgroup was created.
+
+The PostgreSQL query runs inside the database being measured. The two bracketing queries fall
+outside the CPU interval; the cost of the ones in between is charged to PostgreSQL.
 """
-import bisect
 import json
 import os
 from pathlib import Path
@@ -24,7 +28,6 @@ SERVER_SERVICES = ("app", "postgres")
 GENERATOR = "loadgen"
 SATURATED_CPU_FRACTION = 0.9
 MATERIAL_THROTTLE_FRACTION = 0.05
-MAX_EDGE_GAP_INTERVALS = 5
 WALL_CLOCK_TOLERANCE_SECONDS = 0.25
 MAX_TREE_SEARCHES = 3
 JOIN_TIMEOUT_SECONDS = 15
@@ -128,26 +131,19 @@ class CgroupLocator:
         return found
 
 
-def counter_delta(points, start, end, max_gap):
-    """Growth of a counter over [start, end]; returns (value, None) or (None, reason).
+def counter_delta(values):
+    """Growth from the first to the last value; returns (value, None) or (None, reason).
 
-    `points` are (monotonic seconds, value) in time order.
+    The first and last values are the bracketing samples; None marks a value that was not read.
     """
-    times = [t for t, _ in points]
-    first = bisect.bisect_right(times, start) - 1
-    last = bisect.bisect_left(times, end)
-    if first < 0 or last >= len(points):
-        return None, "no bracketing samples"
-    span = points[first:last + 1]
-    if any(later[1] < earlier[1] for earlier, later in zip(span, span[1:])):
+    known = [value for value in values if value is not None]
+    if not known:
+        return None, "unavailable"
+    if values[0] is None or values[-1] is None:
+        return None, "no bracketing sample"
+    if any(later < earlier for earlier, later in zip(known, known[1:])):
         return None, "counter reset"
-
-    def value_at(moment, low, high):
-        return low[1] + (high[1] - low[1]) * (moment - low[0]) / (high[0] - low[0])
-
-    if span[1][0] - span[0][0] > max_gap or span[-1][0] - span[-2][0] > max_gap:
-        return None, "bracketing samples too far apart"
-    return value_at(end, *span[-2:]) - value_at(start, *span[:2]), None
+    return values[-1] - values[0], None
 
 
 class Sampler:
@@ -171,119 +167,112 @@ class Sampler:
         self._done = threading.Event()
         self._threads = ()
         self._samples, self._postgres_samples = [], []
-        self._recorded, self._last_end = set(), 0
+        self._interval = None  # (host samples, PostgreSQL samples), both starting and ending with a bracket
+        self._recorded = frozenset()
 
     # --- collection ---------------------------------------------------------------------------
 
-    def _sample_host(self):
+    def _read_host(self):
         services = {}
         for service, container_id in self.container_ids.items():
             path = self._locator.locate(container_id)
             services[service] = read_cgroup(path) if path else {}
-        sample = {"mono": self._clock(), "wall": self._wall_clock(), "services": services,
-                  "steal_us": _attempt(read_steal_us, self._proc_root, self._ticks)}
-        with self._lock:
-            self._samples.append(sample)
+        return {"mono": self._clock(), "wall": self._wall_clock(), "services": services,
+                "steal_us": _attempt(read_steal_us, self._proc_root, self._ticks)}
 
-    def _sample_postgres(self):
-        before = self._clock()
+    def _read_postgres(self):
+        """Every available value; empty when the query failed."""
         try:
             values = json.loads(self._postgres_exec(POSTGRES_SQL))
         except Exception:  # the callable is the caller's; any failure means "not measured"
-            return
-        if not isinstance(values, dict):
-            return
-        moment = (before + self._clock()) / 2
+            return {}
+        return {k: v for k, v in values.items() if is_number(v)} if isinstance(values, dict) else {}
+
+    def _append(self, samples, read):
+        sample = read()
         with self._lock:
-            self._postgres_samples.append(
-                {"mono": moment, **{k: v for k, v in values.items() if is_number(v)}})
+            samples.append(sample)
 
     def sample(self):
-        """Take one synchronous sample of everything."""
-        self._sample_host()
-        self._sample_postgres()
+        """Take one sample of everything between the brackets."""
+        self._append(self._samples, self._read_host)
+        self._append(self._postgres_samples, self._read_postgres)
 
-    def _loop(self, take):
-        while not self._done.wait(self.interval):
-            take()
+    def _loop(self, done, samples, read):
+        while not done.wait(self.interval):
+            self._append(samples, read)
 
     def start(self):
+        """Take the opening sample, then sample in the background until `stop`."""
         if self._threads:
             raise RuntimeError("sampler is already running")
-        with self._lock:
-            self._samples, self._postgres_samples = [], []
+        self._interval = None
         self._locator = CgroupLocator(self._cgroup_root)
         self._done = threading.Event()
-        self.sample()
-        self._threads = tuple(threading.Thread(target=self._loop, args=(take,), daemon=True)
-                              for take in (self._sample_host, self._sample_postgres))
+        # PostgreSQL first, so that the cost of this query is not part of the CPU interval.
+        self._postgres_samples = [self._read_postgres()]
+        self._samples = [self._read_host()]
+        self._threads = tuple(
+            threading.Thread(target=self._loop, args=(self._done, samples, read), daemon=True)
+            for samples, read in ((self._samples, self._read_host), (self._postgres_samples, self._read_postgres)))
         for thread in self._threads:
             thread.start()
 
     def stop(self):
+        """Take the closing sample at once, then end the background sampling."""
         if not self._threads:
             return
         self._done.set()
+        with self._lock:  # Whatever a thread still appends after this belongs to no trial.
+            samples, postgres_samples = list(self._samples), list(self._postgres_samples)
+        samples = [*samples, self._read_host()]
         for thread in self._threads:
             thread.join(timeout=JOIN_TIMEOUT_SECONDS)
         self._threads = ()
-        self.sample()
+        self._interval = samples, [*postgres_samples, self._read_postgres()]
 
     # --- evaluation ---------------------------------------------------------------------------
 
-    def _snapshot(self):
-        with self._lock:
-            return (sorted(self._samples, key=lambda s: s["mono"]),
-                    sorted(self._postgres_samples, key=lambda s: s["mono"]))
+    @staticmethod
+    def _problem(samples, start_ms, end_ms):
+        """Why the bracketing samples cannot describe this window, or None."""
+        offsets = [sample["wall"] - sample["mono"] for sample in samples]
+        if max(offsets) - min(offsets) > WALL_CLOCK_TOLERANCE_SECONDS:
+            return "wall clock discontinuity"
+        opened, closed = samples[0]["wall"], samples[-1]["wall"]
+        if (start_ms / 1000 < opened - WALL_CLOCK_TOLERANCE_SECONDS
+                or end_ms / 1000 > closed + WALL_CLOCK_TOLERANCE_SECONDS):
+            return "window is not inside the sampled interval"
+        return None
 
-    def _window(self, samples, start_ms, end_ms, notes):
-        """Convert the wall-clock window to monotonic seconds, refusing clock steps."""
-        if not samples:
-            notes.append("no samples")
-            return None
-        margin = self.interval * MAX_EDGE_GAP_INTERVALS
-        near = [s["wall"] - s["mono"] for s in samples
-                if start_ms / 1000 - margin <= s["wall"] <= end_ms / 1000 + margin]
-        if not near:
-            notes.append("no samples near the window")
-            return None
-        if max(near) - min(near) > WALL_CLOCK_TOLERANCE_SECONDS:
-            notes.append("wall clock discontinuity")
-            return None
-        return start_ms / 1000 - near[0], end_ms / 1000 - near[0]
-
-    def _delta(self, rows, key, window, label, notes):
-        points = [(row["mono"], row[key]) for row in rows if row.get(key) is not None]
-        if not points:
-            notes.append(f"{label}: unavailable")
-            return NOT_MEASURED
-        value, reason = counter_delta(points, *window, self.interval * MAX_EDGE_GAP_INTERVALS)
+    @staticmethod
+    def _delta(rows, key, label, notes):
+        value, reason = counter_delta([row.get(key) for row in rows])
         if reason:
             notes.append(f"{label}: {reason}")
             return NOT_MEASURED
         return round(value)
 
     @staticmethod
-    def _maximum(rows, key, window):
-        inside = [r[key] for r in rows if window[0] <= r["mono"] <= window[1] and r.get(key) is not None]
-        return round(max(inside)) if inside else NOT_MEASURED
+    def _maximum(rows, key):
+        values = [row[key] for row in rows if row.get(key) is not None]
+        return round(max(values)) if values else NOT_MEASURED
 
-    def _service(self, samples, service, window, notes):
-        rows = [{"mono": s["mono"], **s["services"][service]} for s in samples]
-        return {**{name: self._delta(rows, key, window, f"{service}.{name}", notes)
-                   for name, key in COUNTERS.items()},
-                **{name: self._maximum(rows, key, window) for name, key in GAUGES.items()}}
+    def _service(self, samples, service, notes):
+        rows = [sample["services"][service] for sample in samples]
+        return {**{name: self._delta(rows, key, f"{service}.{name}", notes) for name, key in COUNTERS.items()},
+                **{name: self._maximum(rows, key) for name, key in GAUGES.items()}}
 
-    def _postgres(self, rows, window, notes):
-        result = {name: self._delta(rows, key, window, f"postgres.{name}", notes)
-                  for name, key in POSTGRES_COUNTERS.items()}
-        inside = [r["database_bytes"] for r in rows
-                  if window[0] <= r["mono"] <= window[1] and "database_bytes" in r]
-        return {**result, "database_bytes": inside[-1] if inside else NOT_MEASURED,
-                **{name: self._maximum(rows, key, window) for name, key in POSTGRES_GAUGES.items()}}
+    def _postgres(self, rows, notes):
+        sizes = [row["database_bytes"] for row in rows if "database_bytes" in row]
+        return {**{name: self._delta(rows, key, f"postgres.{name}", notes)
+                   for name, key in POSTGRES_COUNTERS.items()},
+                "database_bytes": sizes[-1] if sizes else NOT_MEASURED,
+                **{name: self._maximum(rows, key) for name, key in POSTGRES_GAUGES.items()}}
 
-    def _saturated(self, generator, window):
-        seconds = window[1] - window[0]
+    def _saturated(self, generator, seconds):
+        """Judge the generator's whole CPU use against its timed window only. Work outside the window
+        can make this report saturation too early, never too late."""
         throttled, used = generator["cpu_throttled_us"], generator["cpu_us"]
         if is_number(throttled) and throttled >= MATERIAL_THROTTLE_FRACTION * seconds * MICROSECONDS:
             return True
@@ -293,41 +282,45 @@ class Sampler:
         return used >= SATURATED_CPU_FRACTION * limit * seconds * MICROSECONDS
 
     def _claim(self, trial_id, start_ms, end_ms, valid_ops):
+        """Hand out the finished interval once, to one trial."""
+        if self._interval is None:
+            raise RuntimeError("record needs a started and stopped sampling interval of its own")
         for value in (start_ms, end_ms, valid_ops):
             if type(value) is not int or value < 0:
                 raise ValueError("window and valid_ops must be non-negative integers")
         if end_ms <= start_ms:
             raise ValueError("empty measured window")
-        if trial_id in self._recorded or start_ms < self._last_end:
-            raise ValueError("trial or window was already recorded")
+        if trial_id in self._recorded:
+            raise ValueError("trial was already recorded")
+        interval, self._interval = self._interval, None
         self._recorded = self._recorded | {trial_id}
-        self._last_end = end_ms
+        return interval
 
     def record(self, trial_id, start_unix_ms, end_unix_ms, valid_ops):
-        """Return the resources.jsonl row of one trial. Server cost covers app and postgres only."""
-        self._claim(trial_id, start_unix_ms, end_unix_ms, valid_ops)
-        samples, _ = self._snapshot()
-        if self._threads and samples[-1]["wall"] * 1000 < end_unix_ms:
-            self.sample()
-        elif self._threads:
-            self._sample_postgres()
-        samples, postgres_rows = self._snapshot()
-        notes = []
-        window = self._window(samples, start_unix_ms, end_unix_ms, notes)
-        if window is None:
-            samples, postgres_rows, window = [], [], (0.0, 0.0)
-        services = {service: self._service(samples, service, window, notes) for service in self.container_ids}
+        """Return the resources.jsonl row of the trial between the last `start` and `stop`.
+
+        `start_unix_ms` and `end_unix_ms` are the generator's timed window. Server cost covers app
+        and postgres only.
+        """
+        samples, postgres_rows = self._claim(trial_id, start_unix_ms, end_unix_ms, valid_ops)
+        interval = {"start_unix_ms": round(samples[0]["wall"] * 1000), "end_unix_ms": round(samples[-1]["wall"] * 1000)}
+        problem = self._problem(samples, start_unix_ms, end_unix_ms)
+        notes = [problem] if problem else []
+        if problem:
+            samples, postgres_rows = [], []
+        services = {service: self._service(samples, service, notes) for service in self.container_ids}
         server = [services.get(name, {}).get("cpu_us") for name in SERVER_SERVICES]
         measured = valid_ops > 0 and all(is_number(value) for value in server)
-        generator = services.get(GENERATOR)
+        generator, seconds = services.get(GENERATOR), (end_unix_ms - start_unix_ms) / 1000
         return {
             "trial_id": trial_id,
             "window": {"start_unix_ms": start_unix_ms, "end_unix_ms": end_unix_ms},
+            "interval": interval,
             "services": services,
-            "postgres": self._postgres(postgres_rows, window, notes),
-            "host": {"steal_us": self._delta(samples, "steal_us", window, "host.steal_us", notes)},
+            "postgres": self._postgres(postgres_rows, notes),
+            "host": {"steal_us": self._delta(samples, "steal_us", "host.steal_us", notes)},
             "cpu_us_per_valid_op": round(sum(server) / valid_ops, 3) if measured else NOT_MEASURED,
-            "generator_saturated": self._saturated(generator, window) if generator and samples else NOT_MEASURED,
-            "samples": sum(window[0] <= s["mono"] <= window[1] for s in samples),
+            "generator_saturated": self._saturated(generator, seconds) if generator else NOT_MEASURED,
+            "samples": len(samples),
             "notes": notes,
         }

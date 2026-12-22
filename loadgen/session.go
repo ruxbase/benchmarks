@@ -145,6 +145,20 @@ func (c *client) signIn(ctx context.Context, collection string, users []user, ca
 	return nil
 }
 
+// useTokens takes the tokens that the warm-up has just verified, without sending a
+// request. Without a complete cache (a run without a warm-up) it signs in.
+func (c *client) useTokens(ctx context.Context, collection string, users []user, cache string) error {
+	cached := readTokens(cache)
+	for i := range users {
+		token := cached[users[i].id]
+		if !tokenValid(token, users[i].id, minTokenRemaining) {
+			return c.signIn(ctx, collection, users, cache)
+		}
+		users[i].token = token
+	}
+	return nil
+}
+
 func (c *client) tokenAccepted(ctx context.Context, collection string, u user, token string) bool {
 	r := c.do(ctx, request{method: http.MethodGet, path: recordsPath(collection) + "/" + u.id, token: token})
 	return r.err == nil && r.status == http.StatusOK

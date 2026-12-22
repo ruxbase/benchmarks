@@ -16,15 +16,30 @@ SUPERUSER = {"email": "admin@bench.invalid", "password": "synthetic"}
 
 
 class SettingsClient(FakeClient):
-    """Batch requests stay disabled until the settings are changed, as on a fresh engine."""
+    """Batch requests stay disabled until the settings are changed, as on a fresh engine.
+    The superuser is the installer's one plus the disposable one, whose password can change."""
     batch = {"enabled": False, "maxRequests": 50, "timeout": 3}
+    password, ignores_change = None, False
 
     def request(self, method, path, token=None, body=None):
+        if path.startswith("/api/collections/_superusers/"):
+            return self.superuser(method, path, body)
         if path == "/api/settings":
             if method == "PATCH":
                 self.batch = body["batch"]
             return 200, {"batch": self.batch}
         return super().request(method, path, token, body)
+
+    def superuser(self, method, path, body):
+        if path.endswith("/auth-with-password"):
+            self.password = self.password or body["password"]
+            return (200, {"token": "admin"}) if body["password"] == self.password else (400, None)
+        if method == "PATCH":
+            assert path.endswith("/records/s2") and body["password"] == body["passwordConfirm"]
+            self.password = self.password if self.ignores_change else body["password"]
+            return 200, {"id": "s2"}
+        return 200, {"items": [{"id": "s1", "email": "installer@example.com"},
+                               {"id": "s2", "email": fixtures.ADMIN_EMAIL}]}
 
 
 class FakeStack:
@@ -33,6 +48,7 @@ class FakeStack:
 
     def upsert_superuser(self, email, password):
         self.calls.append(("superuser", email))
+        self.exposed = password
 
     def app_port(self):
         return 18090
@@ -79,7 +95,8 @@ class Provision(TempCase):
     def provision(self, client):
         with patch.object(dataset, "load_profiles", return_value={"dataset_rows": {"small": 200}}), \
                 patch.object(fixtures, "DATASETS", (200,)):
-            return fixtures.provision(FakeStack(self.dir), fixtures.build_manifest(200), self.dir,
+            self.stack = FakeStack(self.dir)
+            return fixtures.provision(self.stack, fixtures.build_manifest(200), self.dir,
                                       client_factory=lambda port, seconds: client)
 
     def test_enables_batches_and_seeds_through_the_existing_seeder(self):
@@ -89,6 +106,18 @@ class Provision(TempCase):
         self.assertEqual(len(client.records["bench_posts"]), 200)
         self.assertEqual(len(result["users"]), 200)
         self.assertEqual(set(result["superuser"]), {"email", "password"})
+
+    def test_password_shown_on_the_command_line_is_replaced(self):
+        client = SettingsClient()
+        result = self.provision(client)
+        self.assertNotEqual(self.stack.exposed, result["superuser"]["password"])
+        self.assertEqual(client.password, result["superuser"]["password"])
+
+    def test_a_password_that_was_not_replaced_stops_the_setup(self):
+        client = SettingsClient()
+        client.ignores_change = True
+        with self.assertRaisesRegex(fixtures.FixtureError, "still works"):
+            self.provision(client)
 
     def test_seeding_failure_is_reported(self):
         client = SettingsClient()

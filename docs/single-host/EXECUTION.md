@@ -28,7 +28,7 @@ All output is diagnostic: `ranked_ready=false`, `production_certified=false`, `P
 ```json
 {"schema":1,"trial_id":"t001-read_one-c10-r1","scenario":"read_one",
  "model":"duration","concurrency":10,"duration_ms":5000,"requests":0,
- "warmup_ms":2000,"seed":42,"timeout_ms":10000,"base_url":"http://app:8090",
+ "warmup_ms":0,"seed":42,"timeout_ms":10000,"base_url":"http://app:8090",
  "post_count":10000,"fixture_seed":42,"users_file":"/secrets/users.json",
  "options":{}}
 ```
@@ -36,7 +36,17 @@ All output is diagnostic: `ranked_ready=false`, `production_certified=false`, `P
 `users_file` is the `users.local.json` written by `seed_ruxbase.seed`: `{user_id: {"email","password"}}`.
 `options` may carry `admin_email`/`admin_password` only for `loadgen prepare` and `loadgen check`, never for `run`.
 
-`loadgen` subcommands: `list` (JSON array of implemented scenario names), `prepare` (stdin spec, `options.scenarios`; creates the `sh_*` collections and records the scenarios need, idempotent per fresh database, untimed), `check` (stdin spec, `options.scenarios`; authorization positive/negative probes and semantic probes, untimed; JSON `{"status":"PASS"|"FAIL","checks":{name:{"status","detail"}}}`, exit 1 on FAIL), `run` (one trial).
+`loadgen` subcommands: `list` (JSON array of implemented scenario names), `prepare` (stdin spec, `options.scenarios`; creates the `sh_*` collections and records the scenarios need, idempotent per fresh database, untimed), `check` (stdin spec, `options.scenarios`; authorization positive/negative probes and semantic probes, untimed; JSON `{"status":"PASS"|"FAIL","checks":{name:{"status","detail"}}}`, exit 1 on FAIL), `warmup` (same spec with `warmup_ms`; signs in and sends reads, untimed), `run` (one trial, `warmup_ms` must be 0).
+
+## Contract: resource sampling (runner → `sampler.Sampler`)
+
+1. The runner finishes the warm-up.
+2. `start()` takes a synchronous sample and starts sampling in the background at 1 Hz.
+3. The runner runs the trial.
+4. `stop()` takes a synchronous sample.
+5. `record(trial_id, start_unix_ms, end_unix_ms, valid_ops)` returns the `resources.jsonl` row. One interval serves one trial. The arguments are the generator's timed window, which must lie inside the interval; otherwise every value is `NOT_MEASURED`.
+
+Cumulative counters (CPU, throttling, IO, WAL, checkpoints, steal) are the difference between the two synchronous samples, never interpolated. Memory and connection maxima use every sample of the interval. The interval is longer than the window by idle time, the generator's start-up requests and realtime subscriptions, and its read-back of sampled writes (at a fixed arrival rate also by k6 start-up, setup and teardown). The 1 Hz `psql` query is charged to PostgreSQL.
 
 ## Contract: trial result (loadgen → runner, one JSON object on stdout)
 
@@ -58,6 +68,7 @@ All output is diagnostic: `ranked_ready=false`, `production_certified=false`, `P
 - Latency covers valid operations only. `p999_us` is null below 10000 samples. With count 0 all latency fields are null.
 - `loghist-v1`: values in microseconds; below 64 exact; above, 64 linear sub-buckets per power of two (relative error <= 1.6%). A percentile is the upper bound of its bucket.
 - Realtime adds `"realtime":{"clients","connected","subscribe_latency":{latency},"events","expected","delivered","missing","duplicates","unexpected","reconnects","recovered","backlog_max"}`; `latency` is delivery latency.
+- `"throughput_kind":"offered_bound"` marks throughput that is limited by an offered rate. Realtime rows carry it; the reports also apply it to every row of the rate model. Such rows are left out of the throughput and scalability charts.
 - A JS or Go extension capability the engine does not offer makes `check` report that scenario `UNSUPPORTED` with the reason; the runner records it and does not time it.
 
 ## Contract: run directory
@@ -69,10 +80,12 @@ All output is diagnostic: `ranked_ready=false`, `production_certified=false`, `P
 
 - `manifest.json`: `{"schema":1,"run_id","profile","status":"COMPLETE"|"INCOMPLETE","ranked_ready":false,"production_certified":false,"workload_contract":"single-host-v1","source":{"revision","tree"},"dataset":{"posts","seed","fixture_digest","snapshot_digest"},"resource_profile":{...},"plan":{...},"timings":{"build_seconds","provision_seconds","measured_seconds","total_seconds","snapshot_reused":bool}}`.
 - `environment.json`: `{"arch","kernel_release","docker_version","cpus","memory_bytes","disk_type":"HDD"|"SSD"|"NVMe"|"UNKNOWN","emulated":false,"images":{service:image_id},"limits":{service:{cpus,memory_bytes,swap_bytes,verified:bool}},"postgres_version"}`.
-- `measurements.jsonl`: one trial result per line plus `"repetition"`, `"order"`, `"status":"VALID"|"INVALID"|"FAILED"|"UNSUPPORTED"|"TIMEOUT"`, `"reasons":[...]`, `"warmup":"read_only"`, `"restored":bool`, and for compare runs `"arm":"baseline"|"candidate"`, `"revision"`.
-- `resources.jsonl`: one line per trial: `{"trial_id","window":{"start_unix_ms","end_unix_ms"},"services":{"app"|"postgres"|"loadgen":{"cpu_us","cpu_throttled_us","memory_current_max","memory_peak","anon_max","file_max","io_read_bytes","io_write_bytes"}},"postgres":{"wal_bytes","checkpoints","database_bytes","active_connections_max","replication_lag_bytes_max"},"host":{"steal_us"},"cpu_us_per_valid_op","generator_saturated":bool|"NOT_MEASURED","samples":n}`. Any unavailable leaf is `"NOT_MEASURED"`.
+- `measurements.jsonl`: one trial result per line plus `"repetition"`, `"order"`, `"status":"VALID"|"INVALID"|"FAILED"|"UNSUPPORTED"|"TIMEOUT"`, `"reasons":[...]`, `"warmup":"read_only"|"none"`, `"restored":bool`, and for compare runs `"arm":"baseline"|"candidate"`, `"revision"`.
+- `resources.jsonl`: one line per trial: `{"trial_id","window":{"start_unix_ms","end_unix_ms"},"interval":{"start_unix_ms","end_unix_ms"},"services":{"app"|"postgres"|"loadgen":{"cpu_us","cpu_throttled_us","memory_current_max","memory_peak","anon_max","file_max","io_read_bytes","io_write_bytes"}},"postgres":{"wal_bytes","checkpoints","database_bytes","active_connections_max","replication_lag_bytes_max"},"host":{"steal_us"},"cpu_us_per_valid_op","generator_saturated":bool|"NOT_MEASURED","samples":n}`. `window` is the generator's timed window, `interval` the time between the two bracketing samples. Any unavailable leaf is `"NOT_MEASURED"`.
 - `validation.json`: `{"status":"PASS"|"FAIL","checks":{...}}`.
-- `SHA256SUMS`: every other file in the directory, `sha256sum` format.
+- `SHA256SUMS`: every other file in the directory, `sha256sum` format. Once it exists, `write_reports` never writes the five raw files again and raises `EvidenceError` when one of them does not match it.
+- `verify_run` also fails when the manifest status is not `COMPLETE`, validation is not `PASS`, a trial is neither `VALID` nor `UNSUPPORTED` (these problems start with `run outcome:`), or the recorded trial ids are not exactly `plan.trials` in order with a matching `trial_count`.
+- Comparison thresholds are read from `manifest.plan.thresholds`.
 
 ## Phases
 

@@ -4,7 +4,8 @@ Verdicts are threshold rules over paired repetitions, not statistical proof.
 """
 import copy
 
-from singlehost.stats import NOT_MEASURED, is_number, summarize, throughput
+from singlehost.stats import (NOT_MEASURED, OFFERED_BOUND, cell_throughput_kind, is_number, summarize,
+                              throughput)
 
 ARMS = ("baseline", "candidate")
 MINIMUM_PAIRS = 3
@@ -128,6 +129,12 @@ def _confounders(rows, resources):
     return found
 
 
+def _latency_samples(pairs):
+    """The smallest sample count behind any compared percentile."""
+    counts = [_latency("count")(row) for pair in pairs for row in pair]
+    return min(counts) if counts and all(is_number(count) for count in counts) else NOT_MEASURED
+
+
 def _overall(metrics):
     verdicts = {metric["verdict"] for metric in metrics.values()}
     for verdict in ("REGRESSION", "UNSTABLE", "INSUFFICIENT_DATA", "IMPROVEMENT"):
@@ -151,6 +158,8 @@ def _cell(identity, rows, resources, thresholds, environments):
     confounders += ["duplicate trials"] if duplicated else []
     confounders += [] if correct else ["incorrect results"]
     confounders += _confounders(rows, resources)
+    kind = cell_throughput_kind(rows)
+    confounders += ["throughput bounded by the offered rate"] if kind == OFFERED_BOUND else []
     if len(pairs) < MINIMUM_PAIRS:
         confounders.append(f"fewer than {MINIMUM_PAIRS} valid pairs")
     broken = any(r["status"] != "VALID" for r in rows) or "load generator saturated" in confounders
@@ -161,6 +170,7 @@ def _cell(identity, rows, resources, thresholds, environments):
     else:
         verdict = "INVALID" if broken else _overall(metrics)
     return {**identity, "verdict": verdict, "valid_pairs": len(pairs), "correct": correct,
+            "throughput_kind": kind, "latency_samples": _latency_samples(pairs),
             "confounders": confounders, "metrics": metrics,
             "resources": {name: _metric(resource_pairs, read) for name, read in RESOURCES.items()}}
 
