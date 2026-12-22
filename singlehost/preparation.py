@@ -1,12 +1,14 @@
 """Bring one engine revision (an arm) to a verified template database."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 import tempfile
 from typing import Any
 
 from singlehost import database, fixtures, snapshot
+from singlehost.phases import Timed
 from singlehost.topology import BASE_URL, Stack, Variant
 
 STRICT_RLS_SCENARIO = "rules_rls"
@@ -29,34 +31,44 @@ class Arm:
                        strict_rls=trial["scenario"] == STRICT_RLS_SCENARIO)
 
 
-def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, bound: dict):
+def _untimed(name: str) -> nullcontext:
+    return nullcontext()
+
+
+def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, bound: dict,
+                    timed: Timed):
     """Seed through the API into an empty database, then keep the result."""
-    stack.stop_app()
-    database.recreate(stack, "template0")
-    stack.start_app(arm.variant)
-    with tempfile.TemporaryDirectory(dir=stack.directory) as work:
-        credentials = fixtures.provision(stack, manifest, Path(work))
-    stack.stop_app()
-    return snapshot.create(stack, home, bound, credentials)
+    with timed("provision_seed"):
+        stack.stop_app()
+        database.recreate(stack, "template0")
+        stack.start_app(arm.variant)
+        with tempfile.TemporaryDirectory(dir=stack.directory) as work:
+            credentials = fixtures.provision(stack, manifest, Path(work))
+        stack.stop_app()
+    with timed("snapshot_create"):
+        return snapshot.create(stack, home, bound, credentials)
 
 
 def _add_scenarios(stack: Stack, arm: Arm, base, manifest: dict, home: Path, bound: dict,
-                   scenarios: list[str]):
+                   scenarios: list[str], timed: Timed):
     """Derive the prepared snapshot from the base one, so new scenarios never need a reseed."""
-    snapshot.restore(stack, base)
+    with timed("snapshot_restore"):
+        snapshot.restore(stack, base)
     # `prepare` records the mode in the database; `run` refuses rules_rls without that record.
     strict = STRICT_RLS_SCENARIO in scenarios
-    stack.start_app(replace(arm.variant, strict_rls=strict))
-    fixtures.install_users(stack, base.users)
-    fixtures.prepare(stack, fixtures.admin_spec(scenarios, manifest["post_count"], base.superuser,
-                                                BASE_URL, manifest["seed"]))
-    stack.stop_app()
-    return snapshot.create(stack, home, bound,
-                           {"users": base.users, "superuser": base.superuser})
+    with timed("prepare_scenarios"):
+        stack.start_app(replace(arm.variant, strict_rls=strict))
+        fixtures.install_users(stack, base.users)
+        fixtures.prepare(stack, fixtures.admin_spec(scenarios, manifest["post_count"],
+                                                    base.superuser, BASE_URL, manifest["seed"]))
+        stack.stop_app()
+    with timed("snapshot_create"):
+        return snapshot.create(stack, home, bound,
+                               {"users": base.users, "superuser": base.superuser})
 
 
 def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str], home: Path,
-                postgres_version: str) -> Arm:
+                postgres_version: str, timed: Timed = _untimed) -> Arm:
     """Reuse or create the snapshot, then always restore it: warm and cold runs start equal."""
     common = {"source": arm.source, "postgres_image": stack.settings["postgres_image"],
               "postgres_version": postgres_version,
@@ -67,11 +79,13 @@ def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str],
     if ready is None:
         base_bound = snapshot.bindings(**common, scenarios=[])
         base = (snapshot.load(home, base_bound)
-                or _provision_base(stack, arm, manifest, home, base_bound))
-        ready = _add_scenarios(stack, arm, base, manifest, home, bound, scenarios)
+                or _provision_base(stack, arm, manifest, home, base_bound, timed))
+        ready = _add_scenarios(stack, arm, base, manifest, home, bound, scenarios, timed)
     stack.stop_app()
-    snapshot.restore(stack, ready)
-    database.save_template(stack, arm.template)
+    with timed("snapshot_restore"):
+        snapshot.restore(stack, ready)
+    with timed("template_save"):
+        database.save_template(stack, arm.template)
     return replace(arm, snapshot=ready, reused=reused)
 
 

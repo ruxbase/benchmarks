@@ -170,12 +170,15 @@ def drop_slots(stack: Any, clock: Any = time) -> None:
 
 
 def recreate(stack: Any, template: str) -> None:
-    """Replace the benchmark database with a copy of `template`."""
+    """Replace the benchmark database with a copy of `template`.
+
+    FILE_COPY clones the files and checkpoints around it, instead of writing every page to the WAL.
+    """
     if template != "template0" and not TEMPLATE.fullmatch(template):
         raise StackError("invalid template database")
     drop_slots(stack)
     stack.psql(f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE);\n"
-               f"CREATE DATABASE {DB_NAME} TEMPLATE {template};\n",
+               f"CREATE DATABASE {DB_NAME} TEMPLATE {template} STRATEGY = FILE_COPY;\n",
                database="postgres", timeout=LONG_TIMEOUT)
 
 

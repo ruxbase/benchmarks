@@ -120,6 +120,15 @@ class WriteTest(RunCase):
         self.assertFalse(ok)
         self.assertTrue(all(problem.startswith("run outcome: ") for problem in problems), problems)
 
+    def test_wall_time_breakdown_is_in_the_report(self):
+        self.make()
+        self.edit("manifest.json", lambda m: m.update(timings={"provision_seed_seconds": 12.34,
+                                                              "snapshot_reused": False}))
+        report.write_reports(self.run_dir)
+        text = (self.run_dir / "report.md").read_text()
+        self.assertIn("## Wall time", text)
+        self.assertIn("| provision seed | 12.3 |", text)
+
     def test_comparison_uses_the_planned_thresholds(self):
         self.make(arms=True)
         self.edit("manifest.json", lambda m: m["plan"].update(thresholds={"throughput_pct": 7, "latency_pct": 12}))
@@ -377,6 +386,18 @@ class VerifyTest(RunCase):
     def test_counts_that_do_not_add_up(self):
         problems = self.broken("measurements.jsonl", lambda rows: rows[0].update(attempted=rows[0]["attempted"] + 1))
         self.assertIn("operation counts do not add up", problems)
+
+    def test_valid_trial_limited_by_the_generator_or_host_does_not_verify(self):
+        for change, reason in ((lambda r: r.update(generator_saturated=True), "generator_saturated"),
+                               (lambda r: r["host"].update(steal_us=10 ** 9), "host_steal")):
+            with self.subTest(reason):
+                self.make()
+                self.edit("resources.jsonl", lambda rows: (rows[0].setdefault("host", {}), change(rows[0])))
+                (self.run_dir / "SHA256SUMS").unlink(missing_ok=True)
+                report.write_reports(self.run_dir)
+                ok, problems = report.verify_run(self.run_dir)
+                self.assertFalse(ok)
+                self.assertTrue(any("marked VALID" in p and reason in p for p in problems), problems)
 
     def test_valid_status_with_incorrect_results(self):
         self.assertIn("marked VALID despite", self.broken(

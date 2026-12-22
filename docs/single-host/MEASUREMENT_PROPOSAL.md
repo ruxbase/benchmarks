@@ -1,7 +1,14 @@
-# Live validation proposal (NOT APPROVED, NOT RUN)
+# Live validation package (APPROVED WITH CHANGES, NOT RUN YET)
 
 One combined package on one owner-designated Linux host (address kept out of the repository).
-It needs a single explicit approval. It does not use the EXTREME or LAN measurement reserves.
+It does not use the EXTREME or LAN measurement reserves. The owner approved it on 2026-12-22 with
+these changes, which replace any conflicting text below:
+
+- The candidate is `d3698deea645acf9d1e43f276f13eff0527bcd05`.
+- Total wall time is capped at 60 minutes, including builds, seeding, restores and cleanup.
+- Order: preflight, Quick, comparison (at least three runs), then Standard if it is projected to
+  fit. Otherwise a bounded subset runs, labelled incomplete Standard validation.
+- Extended is not run.
 
 | Item | Command | Trials | Measured | Warm-up |
 |---|---|---|---|---|
@@ -11,11 +18,10 @@ It needs a single explicit approval. It does not use the EXTREME or LAN measurem
 | **Total** | | **156** | **996 s** | **312 s** |
 
 ```sh
-./ruxbench compare --profile extended --scenario read_one,list,create,patch --concurrency 10,50,100 --duration 5 --runs 3 --max-measured-seconds 600 --baseline 45184bc3ee5eb05ea30e58bac8374c1bd958febf --candidate 1b862c353369cda5dbdaf19a4bb8eb39884bfeb7
+./ruxbench compare --profile extended --scenario read_one,list,create,patch --concurrency 10,50,100 --duration 5 --runs 3 --max-measured-seconds 600 --baseline 45184bc3ee5eb05ea30e58bac8374c1bd958febf --candidate d3698deea645acf9d1e43f276f13eff0527bcd05
 ```
 
-The baseline is the locked revision; the candidate is engine commit `1b862c35`. Engine `main` has since moved,
-so confirm the intended candidate when approving. The comparison plans 360 measured seconds; its cap is 600 so
+The baseline is the locked revision. The comparison plans 360 measured seconds; its cap is 600 so
 that one hung trial (charged its real time) does not leave later trials unrun.
 
 ## Preparation and wall time (estimates, not measured on the target host)

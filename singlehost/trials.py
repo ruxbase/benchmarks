@@ -89,21 +89,29 @@ def classify(result: dict) -> tuple[str, list[str]]:
     return ("INVALID" if reasons else "VALID"), reasons
 
 
+def limiting_reasons(resources: dict) -> list[str]:
+    """Why the generator or the hypervisor, not the system under test, limited a trial."""
+    reasons = []
+    if resources.get("generator_saturated") is True:
+        reasons.append("generator_saturated")
+    # Steal is counted over the sampled interval, which is slightly longer than the timed window.
+    steal = resources.get("host", {}).get("steal_us")
+    if type(steal) not in (int, float):
+        return reasons
+    window = resources.get("interval") or resources["window"]
+    length = (window["end_unix_ms"] - window["start_unix_ms"]) * 1000
+    if steal > MAX_STEAL_FRACTION * length:
+        reasons.append(f"host_steal={steal / length:.1%} of the window (limit "
+                       f"{MAX_STEAL_FRACTION:.0%})")
+    return reasons
+
+
 def apply_resources(row: dict, resources: dict) -> dict[str, Any]:
     """Invalidate a measured trial that the generator or the hypervisor limited. NOT_MEASURED
     proves neither, so it stays visible in the resource row and is not a reason."""
     if row["status"] not in ("VALID", "INVALID"):
         return row
-    reasons = []
-    if resources.get("generator_saturated") is True:
-        reasons.append("generator_saturated")
-    # Steal is counted over the sampled interval, which is slightly longer than the timed window.
-    window = resources.get("interval") or resources["window"]
-    steal = resources.get("host", {}).get("steal_us")
-    length = (window["end_unix_ms"] - window["start_unix_ms"]) * 1000
-    if type(steal) in (int, float) and steal > MAX_STEAL_FRACTION * length:
-        reasons.append(f"host_steal={steal / length:.1%} of the window (limit "
-                       f"{MAX_STEAL_FRACTION:.0%})")
+    reasons = limiting_reasons(resources)
     if not reasons:
         return row
     return {**row, "status": "INVALID", "reasons": [*row["reasons"], *reasons]}

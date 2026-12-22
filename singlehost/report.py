@@ -13,6 +13,7 @@ import socket
 
 from singlehost import charts, dashboard, redact
 from singlehost.compare import compare
+from singlehost.trials import limiting_reasons
 from singlehost.stats import (NOT_MEASURED, OFFERED_BOUND, histogram_count, histogram_percentile, is_number,
                               summarize_cells, throughput_kind, trial_metrics)
 
@@ -221,6 +222,16 @@ def _comparison_section(comparison):
     return ["## Baseline against candidate", comparison["statement"], _table(header, rows)]
 
 
+def _wall_time_section(timings):
+    rows = [(name.removesuffix("_seconds").replace("_", " "), f"{value:.1f}")
+            for name, value in timings.items() if name.endswith("_seconds") and is_number(value)]
+    if not rows:
+        return []
+    return ["## Wall time", "Phases overlap: provision includes seeding and snapshots, and reset "
+            "includes database reset and application restarts. Report and cleanup times are in the "
+            "timing file beside the run directory.", _table(("Phase", "Seconds"), rows)]
+
+
 def render_markdown(summary):
     environment = summary["environment"]
     revisions = ", ".join(f"{name} {revision}" for name, revision in summary["revisions"].items())
@@ -239,6 +250,7 @@ def render_markdown(summary):
              _table(header, _cell_rows(summary))]
     if summary.get("comparison"):
         parts += _comparison_section(summary["comparison"])
+    parts += _wall_time_section(summary["timings"])
     parts += ["## Charts", *(f"![{name}](charts/{name}.svg)" for name in CHARTS)]
     for title, texts in (("Methodology", dashboard.METHODOLOGY), ("Limitations", summary["limitations"])):
         parts += [f"## {title}", "\n".join(f"- {text}" for text in texts)]
@@ -407,6 +419,7 @@ def _check_run(run):
     manifest, measurements, resources = run["manifest"], run["measurements"], run["resources"]
     problems = [f"manifest.json: {name} must be false" for name in ("ranked_ready", "production_certified")
                 if manifest.get(name) is not False]
+    by_trial = {row["trial_id"]: row for row in resources}
     ids = {name: [row["trial_id"] for row in rows] for name, rows in
            (("measurements.jsonl", measurements), ("resources.jsonl", resources))}
     problems += [f"{name}: repeated trial_id" for name, values in ids.items() if len(set(values)) != len(values)]
@@ -420,6 +433,9 @@ def _check_run(run):
         expected = {"start_unix_ms": row.get("started_unix_ms"), "end_unix_ms": row.get("ended_unix_ms")}
         if row["status"] == "VALID" and trial in windows and windows[trial] != expected:
             problems.append(f"{trial}: resource window differs from the measured window")
+        if row["status"] == "VALID":
+            problems += [f"{trial}: marked VALID despite {reason}"
+                         for reason in limiting_reasons(by_trial.get(trial, {}))]
     return problems
 
 

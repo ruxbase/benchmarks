@@ -335,6 +335,15 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(self.read(path, "validation.json")["status"], "PASS")
         self.assertEqual(self.removed, ["rbsh-0123456789ab"])
 
+    def test_wall_time_is_broken_down_by_phase(self):
+        path = self.execute(profiles.compile_plan("quick"))
+        timings = self.read(path, "manifest.json")["timings"]
+        for name in ("build", "service_start", "provision", "check", "reset", "database_reset",
+                     "app_restart", "warmup", "measured"):
+            self.assertIn(f"{name}_seconds", timings)
+        after = json.loads(path.with_name(path.name + ".timing.json").read_text())
+        self.assertEqual(set(after), {"report_seconds", "cleanup_seconds", "total_wall_seconds"})
+
     def test_every_trial_is_reset_restarted_and_warmed_before_the_first_sample(self):
         path = self.execute(profiles.compile_plan("quick"))
         self.assertTrue(all(r["restored"] for r in self.read(path, "measurements.jsonl")))
@@ -419,7 +428,7 @@ class Orchestration(unittest.TestCase):
         self.outcome = explode
         with self.assertRaises(StackError):
             self.execute(profiles.compile_plan("quick"))
-        path = next((self.out / "runs").iterdir())
+        path = next(p for p in (self.out / "runs").iterdir() if p.is_dir())
         self.assertEqual(self.read(path, "manifest.json")["status"], "INCOMPLETE")
         self.assertEqual(len(self.read(path, "measurements.jsonl")), 12)
         self.assertEqual(self.removed, ["rbsh-0123456789ab"])

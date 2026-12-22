@@ -192,6 +192,12 @@ class Reset(SnapshotCase):
         self.assertLess(log.index("pg_drop_replication_slot"), log.index("DROP DATABASE"))
         self.assertTrue(self.stack.log[-1].startswith("CHECKPOINT"))
 
+    def test_template_clones_copy_files_instead_of_logging_every_page(self):
+        with patch.object(self.stack, "psql", return_value="0\n", create=True) as psql:
+            database.recreate(self.stack, "rbsh_template_single")
+        self.assertIn("TEMPLATE rbsh_template_single STRATEGY = FILE_COPY;",
+                      psql.call_args.args[0])
+
     def test_unexpected_content_after_reset_is_refused(self):
         with self.assertRaisesRegex(StackError, "reset database"):
             database.reset(self.stack, "rbsh_template_single", state("other"))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import signal
 import threading
@@ -10,6 +11,7 @@ from typing import Any, Iterator
 
 from singlehost import (cleanup, doctor, fixtures, images, limits, preparation, profiles, rate,
                         rundir, source, topology, trials)
+from singlehost.phases import timer
 from singlehost.proc import StackError, cache_home, host_lock
 
 SINGLE = "single"
@@ -72,6 +74,8 @@ class Session:
                         "reset_seconds": 0.0, "measured_seconds": 0.0, "unusable_seconds": 0.0,
                         "budget_charged_seconds": 0.0,
                         "snapshot_reused": False}
+        self.timed = timer(self.timings)
+        self.after: dict[str, float] = {}  # Work after the evidence is written: report, cleanup.
         self.environment = self._base_environment()
         self.arms: dict[str, preparation.Arm] = {}
         self.refused: dict[tuple[str, str], tuple[str, str]] = {}
@@ -132,13 +136,14 @@ class Session:
 
     def prepare(self) -> None:
         started = time.monotonic()
-        self.stack.start_services(next(iter(self.arms.values())).variant)
+        with self.timed("service_start"):
+            self.stack.start_services(next(iter(self.arms.values())).variant)
         version = self.stack.psql("SHOW server_version;").strip()
         self.environment["postgres_version"] = version
         for name, arm in self.arms.items():
             self.arms[name] = preparation.prepare_arm(
                 self.stack, arm, manifest=self.manifest, scenarios=self.plan["workloads"],
-                home=self.home, postgres_version=version)
+                home=self.home, postgres_version=version, timed=self.timed)
         self.checks["snapshot_restored"] = {"status": "PASS",
                                             "detail": "schema and content digests match"}
         self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
@@ -150,8 +155,10 @@ class Session:
         restored = self.current_arm != arm.name
         if restored:
             self.current_arm = None
-            preparation.fresh_database(self.stack, arm)
-        self.stack.start_app(variant)
+            with self.timed("database_reset"):
+                preparation.fresh_database(self.stack, arm)
+        with self.timed("app_restart"):
+            self.stack.start_app(variant)
         containers = self.stack.containers()
         if containers["app"] != self.verified_app:
             self.environment["limits"] = limits.verify_limits(containers,
@@ -214,8 +221,9 @@ class Session:
         sampler = Sampler(containers, lambda sql: self.stack.sample_query(database_id, sql),
                           limits={"loadgen": self.plan["resource_profile"]["loadgen"]["cpus"]})
         try:
-            prepared = trials.prepare_trial(self.stack, self.plan, trial, self.manifest,
-                                            arm.snapshot.users)
+            with self.timed("warmup"):
+                prepared = trials.prepare_trial(self.stack, self.plan, trial, self.manifest,
+                                                arm.snapshot.users)
         except StackError as exc:
             return trials.unmeasured(self.plan, trial, "FAILED", [f"warmup_failed: {exc}"]), None
         sampler.start()
@@ -322,7 +330,16 @@ def _finish(session: Session, run: rundir.RunDirectory, reason: str | None) -> N
     if reason:
         session.record_unrun(run, f"not_run: {reason}")
     session.write_evidence(run, reason)
-    report.write_reports(run.path)
+    with timer(session.after)("report"):
+        report.write_reports(run.path)
+
+
+def _write_after_timings(session: Session, path: Path) -> None:
+    """Beside the sealed run directory: these phases end after its checksums are written."""
+    total = time.monotonic() - session.started
+    path.with_name(path.name + ".timing.json").write_text(
+        json.dumps({"report_seconds": 0.0, "cleanup_seconds": 0.0, **session.after,
+                    "total_wall_seconds": total}) + "\n")
 
 
 def run(plan: dict, options: dict | None = None) -> Path:
@@ -333,6 +350,7 @@ def run(plan: dict, options: dict | None = None) -> Path:
 
 def _run_locked(plan: dict, options: dict) -> Path:
     session = Session(plan, options, cache_home())
+    evidence = None
     try:
         if options.get("seed_only"):
             _setup(session)
@@ -346,4 +364,7 @@ def _run_locked(plan: dict, options: dict) -> Path:
         _finish(session, evidence, reason)
         return evidence.path
     finally:
-        session.remove_stack()
+        with timer(session.after)("cleanup"):
+            session.remove_stack()
+        if evidence:
+            _write_after_timings(session, evidence.path)
