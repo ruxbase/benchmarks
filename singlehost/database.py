@@ -73,19 +73,39 @@ def _json_lines(output: str) -> list[dict]:
     return [json.loads(line) for line in output.splitlines() if line.strip()]
 
 
+def _sections(output: str) -> dict[str, list[dict]]:
+    found: dict[str, list[str]] = {}
+    name = None
+    for line in output.splitlines():
+        if line.startswith("::"):
+            name = line[2:]
+            found[name] = []
+        elif name:
+            found[name].append(line)
+    if set(found) != set(KINDS):
+        raise StackError("the database state could not be read completely")
+    return {kind: _json_lines("\n".join(lines)) for kind, lines in found.items()}
+
+
 def content_state(stack: Any, database: str = DB_NAME) -> dict[str, Any]:
-    """Digests of every user table's content, every index definition and every sequence position."""
-    tables = _json_lines(stack.psql(TABLES_SQL, database=database, timeout=LONG_TIMEOUT))
-    indexes = _json_lines(stack.psql(INDEXES_SQL, database=database))
-    if not tables or not all(index["valid"] for index in indexes):
+    """Digests of every user table's content, every index definition and every sequence position.
+
+    One psql session, because each separate `docker compose exec` adds its start-up time to every
+    reset. ON_ERROR_STOP makes any failed query fail the whole read.
+    """
+    queries = (TABLES_SQL, INDEXES_SQL, SEQUENCES_SQL, ROLES_SQL, MEMBERS_SQL)
+    script = "".join(f"\\echo ::{kind}\n{query.rstrip().removesuffix(';')}"
+                     + ("\n" if query.rstrip().endswith("\\gexec") else ";\n")
+                     for kind, query in zip(KINDS, queries))
+    found = _sections(stack.psql(script, database=database, timeout=LONG_TIMEOUT))
+    if not found["tables"] or not all(index["valid"] for index in found["indexes"]):
         raise StackError("the database is empty or has an invalid index")
-    return {"tables": {t["table"]: {"rows": t["rows"], "sha256": t["sha256"]} for t in tables},
-            "indexes": {i["name"]: i["definition"] for i in indexes},
-            "sequences": {s["name"]: [s["last_value"], s["increment"]] for s in
-                          _json_lines(stack.psql(SEQUENCES_SQL, database=database))},
-            "roles": {r["name"]: r for r in _json_lines(stack.psql(ROLES_SQL, database=database))},
-            "members": {m["name"]: m for m in
-                        _json_lines(stack.psql(MEMBERS_SQL, database=database))}}
+    return {"tables": {t["table"]: {"rows": t["rows"], "sha256": t["sha256"]}
+                       for t in found["tables"]},
+            "indexes": {i["name"]: i["definition"] for i in found["indexes"]},
+            "sequences": {s["name"]: [s["last_value"], s["increment"]] for s in found["sequences"]},
+            "roles": {r["name"]: r for r in found["roles"]},
+            "members": {m["name"]: m for m in found["members"]}}
 
 
 def clear_temporary(stack: Any) -> None:

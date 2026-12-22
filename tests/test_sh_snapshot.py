@@ -254,6 +254,29 @@ class Preparation(SnapshotCase):
         self.assertTrue(arm.variant_for({"app": "stock", "scenario": "rules_rls"}).strict_rls)
         self.assertEqual(arm.variant_for({"app": "goext", "scenario": "ext_go_hook"}).image, "goext")
 
+class ContentState(unittest.TestCase):
+    OUTPUT = "\n".join([
+        "::tables", json.dumps({"table": "public.a", "rows": 1, "sha256": "x"}),
+        "::indexes", json.dumps({"name": "public.i", "definition": "CREATE INDEX i", "valid": True}),
+        "::sequences", json.dumps({"name": "public.s", "last_value": 3, "increment": 1}),
+        "::roles", json.dumps({"name": "r", "plain": True, "inherit": False, "position": 1}),
+        "::members", ""])
+
+    def test_one_round_trip_reads_every_section(self):
+        stack = FakeStack(".")
+        with patch.object(stack, "psql", create=True, return_value=self.OUTPUT) as psql:
+            result = database.content_state(stack)
+        self.assertEqual(psql.call_count, 1)
+        self.assertEqual(result["tables"], {"public.a": {"rows": 1, "sha256": "x"}})
+        self.assertEqual(result["sequences"], {"public.s": [3, 1]})
+        self.assertEqual(result["members"], {})
+
+    def test_a_missing_section_is_refused(self):
+        stack = FakeStack(".")
+        with patch.object(stack, "psql", create=True, return_value=self.OUTPUT.replace("::roles", "")):
+            with self.assertRaises(StackError):
+                database.content_state(stack)
+
 
 if __name__ == "__main__":
     unittest.main()
