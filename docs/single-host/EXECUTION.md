@@ -89,16 +89,16 @@ Cumulative counters (CPU, throttling, IO, WAL, checkpoints, steal) are the diffe
 
 ## Phases
 
-- [ ] P00 inspect, contracts
-- [ ] P01 CLI, config validation, plan, budget refusal
-- [ ] P02 source checkout, compose topology, limit verification, owned cleanup
-- [ ] P03 loadgen: duration and count models, histogram, semantic validation; rate model via existing k6 open-loop path
-- [ ] P04 fixtures, manifests, snapshot cache, per-trial reset
-- [ ] P05 quick workloads
-- [ ] P06 standard workloads
-- [ ] P07 aligned resource sampling
-- [ ] P08 JSON, CSV, Markdown, HTML, SVG, verify
-- [ ] P09 extended adapters including realtime and extensions
-- [ ] P10 compare
-- [ ] P11 independent review
-- [ ] P12 bounded integration checks, PR, live-validation proposal
+- [x] P00 inspect, contracts
+- [x] P01 CLI, config validation, plan, budget refusal
+- [x] P02 source checkout, compose topology, limit verification, owned cleanup
+- [x] P03 loadgen: duration and count models, histogram, semantic validation; rate model via existing k6 open-loop path
+- [x] P04 fixtures, manifests, snapshot cache, per-trial reset
+- [x] P05 quick workloads
+- [x] P06 standard workloads
+- [x] P07 aligned resource sampling
+- [x] P08 JSON, CSV, Markdown, HTML, SVG, verify
+- [x] P09 extended adapters including realtime and extensions
+- [x] P10 compare
+- [x] P11 independent review
+- [x] P12 bounded integration checks, PR, live-validation proposal (live validation itself: awaiting owner approval)
