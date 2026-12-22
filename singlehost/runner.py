@@ -1,0 +1,324 @@
+"""Run a compiled plan on one disposable stack and leave a complete evidence directory."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+import signal
+import threading
+import time
+from typing import Any, Iterator
+
+from singlehost import (cleanup, doctor, fixtures, images, limits, preparation, profiles, rate,
+                        rundir, source, topology, trials)
+from singlehost.proc import StackError, cache_home
+
+SINGLE = "single"
+NOT_MEASURED = "NOT_MEASURED"
+MIB = 1024 ** 2
+
+
+class RunError(StackError):
+    pass
+
+
+def _arm_name(trial: dict) -> str:
+    return trial.get("arm") or SINGLE
+
+
+def check_capacity(facts: dict, resources: dict) -> None:
+    cpus = sum(s["cpus"] for s in resources.values())
+    memory = sum(s["memory_mib"] for s in resources.values()) * MIB
+    if (facts["cpus"] or 0) < cpus or (facts["memory_bytes"] or 0) < memory:
+        raise RunError("this host is smaller than the resource profile; choose a smaller one")
+    if facts["cgroup_version"] != "2":
+        raise RunError("cgroup v2 is required to verify the resource limits")
+
+
+@contextmanager
+def _terminate_cleanly() -> Iterator[None]:
+    """Let SIGTERM unwind through the same cleanup as Ctrl-C."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(*_: Any) -> None:
+        raise KeyboardInterrupt
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+class Session:
+    """State of one run. The steps are called in order by run()."""
+
+    def __init__(self, plan: dict, options: dict, home: Path) -> None:
+        self.plan, self.options, self.home = plan, options, home
+        self.started = time.monotonic()
+        self.facts = doctor.docker_facts()
+        check_capacity(self.facts, plan["resource_profile"])
+        self.sources = self._resolve_sources()
+        self.postgres_image = source.postgres_image(
+            options.get("postgres"), profiles.load_config()["images"]["postgres"])
+        self.manifest = fixtures.build_manifest(
+            plan["dataset"], plan.get("fixture_seed", fixtures.FIXTURE_SEED))
+        if plan["model"] == "rate":
+            for name in plan["workloads"]:  # Refuse before building anything.
+                rate.build_plan(name, self.manifest, plan["rate"], plan["duration_seconds"])
+        self.checks = rundir.new_checks()
+        self.checks["source_verified"] = {"status": "PASS", "detail": "commit and tree resolved"}
+        self.timings = {"build_seconds": 0.0, "provision_seconds": 0.0, "check_seconds": 0.0,
+                        "reset_seconds": 0.0, "measured_seconds": 0.0, "unusable_seconds": 0.0,
+                        "snapshot_reused": False}
+        self.environment = self._base_environment()
+        self.arms: dict[str, preparation.Arm] = {}
+        self.refused: dict[tuple[str, str], tuple[str, str]] = {}
+        self.rows: list[dict] = []
+        self.current_arm: str | None = None  # None: the database must be replaced before use
+        self.verified_app: str | None = None
+        self.stack: topology.Stack | None = None
+
+    def _resolve_sources(self) -> dict[str, dict]:
+        plan, options = self.plan, self.options
+        common = {"checkout": options.get("checkout"), "source_lock": options.get("source_lock"),
+                  "home": self.home}
+        if plan.get("arms"):
+            return {name: source.resolve(rev, **common) for name, rev in plan["arms"].items()}
+        wanted = plan["source"]["revision"]
+        # An unselected revision with --checkout means the checkout's own HEAD.
+        is_default = options.get("checkout") and wanted == plan["source"].get("locked_revision")
+        return {SINGLE: source.resolve(None if is_default else wanted, **common)}
+
+    def _base_environment(self) -> dict[str, Any]:
+        facts = self.facts
+        return {"arch": facts["arch"], "kernel_release": facts["kernel_release"],
+                "docker_version": facts["docker_version"], "cpus": facts["cpus"],
+                "memory_bytes": facts["memory_bytes"], "disk_type": doctor.host_disk_type(facts),
+                "emulated": False, "images": {}, "limits": {}, "postgres_version": NOT_MEASURED,
+                "docker_in_vm": facts["desktop"]}
+
+    # --- setup ---------------------------------------------------------------------------------
+
+    def build(self) -> None:
+        started = time.monotonic()
+        k6 = rate.K6_IMAGE if self.plan["model"] == "rate" else None
+        project = topology.new_project()
+        self.stack = topology.create_stack(
+            self.home, project=project, loadgen_image=f"{project}-loadgen:local",
+            postgres_image=self.postgres_image, k6_image=k6,
+            resources=self.plan["resource_profile"])
+        named = {"postgres": images.pull(self.postgres_image),
+                 "loadgen": images.build_loadgen(project)}
+        if k6:
+            named["k6"] = images.pull(k6)
+        needs_goext = any(t["app"] == "goext" for t in self.plan["trials"])
+        for name, src in self.sources.items():
+            suffix = "" if name == SINGLE else f"_{name}"
+            app = named[f"app{suffix}"] = images.build_app(project, src)
+            goext = images.build_goext(project, src) if needs_goext else None
+            if goext:
+                named[f"goext{suffix}"] = goext
+            self.arms[name] = preparation.Arm(name, src, topology.Variant(app), goext,
+                                              f"rbsh_template_{name}")
+        self.environment["images"] = images.verify_native(named, self.facts["arch"])
+        self.checks["native_architecture"] = {"status": "PASS", "detail": self.facts["arch"]}
+        self.timings["build_seconds"] = time.monotonic() - started
+
+    def prepare(self) -> None:
+        started = time.monotonic()
+        self.stack.start_services(next(iter(self.arms.values())).variant)
+        version = self.stack.psql("SHOW server_version;").strip()
+        self.environment["postgres_version"] = version
+        for name, arm in self.arms.items():
+            self.arms[name] = preparation.prepare_arm(
+                self.stack, arm, manifest=self.manifest, scenarios=self.plan["workloads"],
+                home=self.home, postgres_version=version)
+        self.checks["snapshot_restored"] = {"status": "PASS",
+                                            "detail": "schema and content digests match"}
+        self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
+        self.timings["provision_seconds"] = time.monotonic() - started
+
+    def activate(self, arm: preparation.Arm, variant: topology.Variant) -> bool:
+        """Make this arm the only running application; returns whether its state was reset."""
+        started = time.monotonic()
+        restored = self.current_arm != arm.name
+        if restored:
+            self.current_arm = None
+            preparation.fresh_database(self.stack, arm)
+        self.stack.start_app(variant)
+        containers = self.stack.containers()
+        if containers["app"] != self.verified_app:
+            self.environment["limits"] = limits.verify_limits(containers,
+                                                              self.plan["resource_profile"])
+            self.checks["effective_limits"] = {"status": "PASS",
+                                               "detail": "docker inspect and cgroup files agree"}
+            self.verified_app = containers["app"]
+        self.current_arm = arm.name
+        self.timings["reset_seconds"] += time.monotonic() - started
+        return restored
+
+    def check_scenarios(self) -> None:
+        """Untimed authorization and semantic probes; a scenario that fails is never timed."""
+        started = time.monotonic()
+        seen = {}
+        for trial in self.plan["trials"]:
+            arm = self.arms[_arm_name(trial)]
+            seen[(arm.name, trial["scenario"])] = (arm, arm.variant_for(trial))
+        ordered = sorted(seen.items(), key=lambda i: (i[0][0], i[1][1].image, i[1][1].js_hooks,
+                                                        i[1][1].strict_rls))
+        for (arm_name, scenario), (arm, variant) in ordered:
+            self.activate(arm, variant)
+            spec = fixtures.admin_spec([scenario], self.plan["dataset"], arm.snapshot.superuser,
+                                       topology.BASE_URL, self.manifest["seed"])
+            result = fixtures.check(self.stack, spec)
+            detail = result["detail"] or "; ".join(
+                f"{name}: {c['status']} {c['detail']}".strip()
+                for name, c in result["checks"].items() if c["status"] != "PASS")
+            label = scenario if arm_name == SINGLE else f"{arm_name}:{scenario}"
+            self.checks[f"scenario:{label}"] = {"status": result["status"], "detail": detail}
+            if result["status"] != "PASS":
+                self.refused[(arm_name, scenario)] = (result["status"], detail)
+        self.current_arm = None  # The probes write.
+        self.timings["check_seconds"] = time.monotonic() - started
+
+    # --- trials --------------------------------------------------------------------------------
+
+    def _emit(self, run: rundir.RunDirectory, trial: dict, row: dict, restored: bool) -> None:
+        warmup = "none" if self.plan["model"] == "rate" else "read_only"  # k6 path has none.
+        extra = {"repetition": trial["repetition"], "order": trial["order"],
+                 "warmup": warmup, "restored": restored}
+        if trial.get("arm"):
+            extra.update(arm=trial["arm"], revision=self.sources[trial["arm"]]["revision"])
+        run.append("measurements.jsonl", {**row, **extra})
+        self.rows.append(row)
+
+    def _measure(self, trial: dict, arm: preparation.Arm, remaining: float) -> tuple[dict, dict]:
+        from singlehost.sampler import Sampler
+        containers = self.stack.containers()
+        if "k6" in containers:  # The idle load generator did not produce this load.
+            containers["loadgen"] = containers.pop("k6")
+        database_id = containers["postgres"]
+        sampler = Sampler(containers, lambda sql: self.stack.sample_query(database_id, sql),
+                          limits={"loadgen": self.plan["resource_profile"]["loadgen"]["cpus"]})
+        sampler.start()
+        try:
+            row, seconds = trials.execute_trial(self.stack, self.plan, trial, self.manifest,
+                                                arm.snapshot.users, remaining)
+        finally:
+            sampler.stop()
+        is_measured = type(row["valid_ops"]) is int
+        self.timings["measured_seconds" if is_measured else "unusable_seconds"] += seconds
+        operations = row["valid_ops"] if is_measured else 0
+        end = max(row["ended_unix_ms"], row["started_unix_ms"] + 1)
+        return row, sampler.record(trial["trial_id"], row["started_unix_ms"], end, operations)
+
+    def run_trials(self, run: rundir.RunDirectory) -> bool:
+        """Follow the predeclared order; returns False when the budget stopped the run."""
+        for trial in self.plan["trials"]:
+            arm = self.arms[_arm_name(trial)]
+            refusal = self.refused.get((arm.name, trial["scenario"]))
+            if refusal:
+                status = "UNSUPPORTED" if refusal[0] == "UNSUPPORTED" else "FAILED"
+                reasons = [f"scenario_check: {refusal[1]}"]
+                self._emit(run, trial, trials.unmeasured(self.plan, trial, status, reasons), False)
+                continue
+            remaining = (self.plan["max_measured_seconds"] - self.timings["measured_seconds"]
+                         - self.timings["unusable_seconds"])
+            if remaining <= 0 or self.plan["duration_seconds"] > remaining:
+                return False
+            if trial["mutating"] or trial.get("arm"):
+                self.current_arm = None  # Matched starts: a reset copy and a restarted process.
+            restored = self.activate(arm, arm.variant_for(trial))
+            row, resources = self._measure(trial, arm, remaining)
+            if trial["mutating"] or row["status"] != "VALID":
+                self.current_arm = None
+            self._emit(run, trial, row, restored)
+            run.append("resources.jsonl", resources)
+        return True
+
+    def record_unrun(self, run: rundir.RunDirectory, reason: str) -> None:
+        for trial in self.plan["trials"][len(self.rows):]:
+            self._emit(run, trial, trials.unmeasured(self.plan, trial, "FAILED", [reason]), False)
+
+    # --- evidence ------------------------------------------------------------------------------
+
+    def _per_arm(self, value: Any) -> Any:
+        values = {name: value(name) for name in self.sources}
+        return values[SINGLE] if SINGLE in values else values
+
+    def write_evidence(self, run: rundir.RunDirectory, stop_reason: str | None) -> None:
+        untimed = any(row["status"] in ("FAILED", "TIMEOUT") for row in self.rows)
+        self.checks["measurements"] = rundir.check_measurements(self.rows,
+                                                                len(self.plan["trials"]))
+        snapshots = {name: arm.snapshot.digest if arm.snapshot else NOT_MEASURED
+                     for name, arm in self.arms.items()}
+        plan = dict(self.plan)
+        if self.options.get("thresholds"):
+            plan["thresholds"] = self.options["thresholds"]  # The report compares with these.
+        manifest = {
+            "schema": 1, "run_id": run.run_id, "profile": self.plan["profile"],
+            "status": "INCOMPLETE" if stop_reason or untimed else "COMPLETE",
+            "ranked_ready": False, "production_certified": False,
+            "workload_contract": self.plan["workload_contract"],
+            "source": self._per_arm(lambda n: {k: self.sources[n][k] for k in ("revision", "tree")}),
+            "dataset": {"posts": self.plan["dataset"], "seed": self.manifest["seed"],
+                        "fixture_digest": fixtures.canonical_digest(self.manifest),
+                        "snapshot_digest": self._per_arm(
+                            lambda n: snapshots.get(n, NOT_MEASURED))},
+            "resource_profile": self.plan["resource_profile"], "plan": plan,
+            "timings": {**self.timings, "total_seconds": time.monotonic() - self.started},
+        }
+        if stop_reason:
+            manifest["stop_reason"] = stop_reason
+        run.write_json("manifest.json", manifest)
+        run.write_json("environment.json", self.environment)
+        run.write_json("validation.json", rundir.validation(self.checks))
+
+    def remove_stack(self) -> None:
+        if self.stack and not self.options.get("keep"):
+            cleanup.remove_project(self.stack.project, home=self.home)
+
+
+def _setup(session: Session) -> None:
+    session.build()
+    session.prepare()
+
+
+def _execute(session: Session, run: rundir.RunDirectory) -> str | None:
+    """Run everything; returns why the run stopped early, or None."""
+    _setup(session)
+    session.check_scenarios()
+    finished = session.run_trials(run)
+    session.checks["trial_resets"] = {"status": "PASS",
+                                      "detail": "every reset reproduced the snapshot digests"}
+    return None if finished else "measured_time_budget"
+
+
+def _finish(session: Session, run: rundir.RunDirectory, reason: str | None) -> None:
+    from singlehost import report
+    if reason:
+        session.record_unrun(run, f"not_run: {reason}")
+    session.write_evidence(run, reason)
+    report.write_reports(run.path)
+
+
+def run(plan: dict, options: dict | None = None) -> Path:
+    """Execute the plan and return the run directory (the snapshot directory for seed_only)."""
+    options = options or {}
+    session = Session(plan, options, cache_home())
+    with _terminate_cleanly():
+        try:
+            if options.get("seed_only"):
+                _setup(session)
+                return next(iter(session.arms.values())).snapshot.path
+            evidence = rundir.RunDirectory(options.get("output") or "results/single-host")
+            try:
+                reason = _execute(session, evidence)
+            except BaseException as exc:
+                _finish(session, evidence, f"aborted: {rundir.safe_reason(exc)}")
+                raise
+            _finish(session, evidence, reason)
+            return evidence.path
+        finally:
+            session.remove_stack()
