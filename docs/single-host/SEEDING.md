@@ -133,6 +133,6 @@ The cold runs include the image build from a warm Docker cache, service start an
 - [x] Provisioning resource profile, restored before measurement (not yet exercised on Linux)
 - [x] Reset reads database state in one session, same checks (not yet measured on Linux)
 - [x] Timings and documentation
-- [ ] Regression, Go race, CI, independent audit
+- [x] Regression, Go race and independent audit (APPROVE at f875b9e); CI status is on the pull request
 - [ ] Live validation of the new seeding on the VPS: **NOT_RUN**, the authorised budget was used
       by the earlier Quick run and comparison
