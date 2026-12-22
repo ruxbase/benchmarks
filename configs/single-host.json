@@ -58,8 +58,8 @@
     "loadgen": {"cpus": 2, "memory_mib": 2048}
   },
   "fast_seed_contracts": [
-    "b08fcb34b2a4e79f7a59f45037e9edec1c7a8ed9bc38a6f0b79967b37383b776",
-    "a52b1916e1b77ffb167e968c4cf02d4724750f19332df12405389d1086c3f918"
+    "c651ea08522f35222fb3763b2dca43ed6212d5de8432f7d763cd85f882c73d31",
+    "dd2322527fdcbc0a26235d9933926ed228879ba8c0f0041ed5f4cd2e6fb4e1af"
   ],
   "images": {
     "postgres": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",

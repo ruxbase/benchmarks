@@ -55,8 +55,11 @@ class Lookup(NamedTuple):
     revision: str
 
     def bound(self, scenarios: list[str]) -> dict[str, Any]:
-        return snapshot.bindings(**self.common, scenarios=scenarios, contract=self.contract,
-                                 mode=self.mode)
+        """Only the base data is shared between revisions: the fingerprint probe does not see
+        what preparing scenarios stores, so prepared data stays with its revision."""
+        found = snapshot.bindings(**self.common, scenarios=scenarios, contract=self.contract,
+                                  mode=self.mode)
+        return {**found, "prepared_by_revision": self.revision} if scenarios else found
 
 
 def _cached(home: Path, lookup: Lookup, scenarios: list[str]):
@@ -68,6 +71,11 @@ def _cached(home: Path, lookup: Lookup, scenarios: list[str]):
 def has_base(home: Path, lookup: Lookup) -> bool:
     """Whether this arm needs no seeding."""
     return any(_cached(home, lookup, []))
+
+
+def is_prepared(home: Path, lookup: Lookup, scenarios: list[str]) -> bool:
+    """Whether nothing new has to be written to the cache for this arm."""
+    return _cached(home, lookup, scenarios)[0] is not None
 
 
 def choose_mode(home: Path, lookups: list[dict[str, Lookup]], scenarios: list[str],

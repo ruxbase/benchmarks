@@ -39,6 +39,14 @@ class Fingerprint(unittest.TestCase):
                       self.digest(rows(cost="12")), self.digest(rows(extra=audit))):
             self.assertNotEqual(base, other)
 
+    def test_long_names_and_large_limits_in_the_settings_are_not_blurred(self):
+        def settings(value):
+            return rows() + [("public._params", {"id": "settings", "value": json.dumps(value)})]
+        self.assertNotEqual(self.digest(settings({"region": "Europe-West-Region"})),
+                            self.digest(settings({"region": "Asia-SouthEast-Region"})))
+        self.assertNotEqual(self.digest(settings({"maxBytes": 2 * 10 ** 9})),
+                            self.digest(settings({"maxBytes": 5 * 10 ** 9})))
+
     def test_other_seeding_code_changes_it(self):
         base = self.digest()
         with patch.object(compat, "seeding_code_digest", return_value="other"):

@@ -65,9 +65,12 @@ migrations and the rows of every table (settings included, request log excluded)
 hashes and timestamps reduced to their shape. It also covers the PostgreSQL image and the seeding
 code. The revision is provenance. A different fingerprint means a new seed.
 
-Its limit: behaviour that shows only on other records or later requests, such as a changed rule
-evaluation, is not observed and does not need to be, since it does not change stored data; a
-migration that only rewrites rows a fresh install does not have is not observed either.
+Only the base data is shared between revisions. Snapshots with scenarios prepared stay with the
+revision that prepared them, because the probe does not cover what preparation stores.
+
+Its limit: a difference that only shows on other records or later requests is not observed, such as
+a write path that treats some values differently, or a migration that only rewrites rows a fresh
+install does not have.
 
 Snapshots made before this change are kept and listed, but not reused.
 

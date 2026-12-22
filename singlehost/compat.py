@@ -20,7 +20,7 @@ import seed_ruxbase
 from singlehost import database, fixtures
 from singlehost.proc import StackError, private_dir, write_private_json
 
-CONTRACT_VERSION = 2
+CONTRACT_VERSION = 3
 PROBE_SECONDS = 300
 EPOCH_FLOOR = 10 ** 9
 PROBE_POSTS = 10000  # Only the first rows are used; any supported size has the same ones.
@@ -63,6 +63,14 @@ def normalize(value: Any) -> Any:
     return value
 
 
+def _row_shape(table: str, row: dict) -> str:
+    shape = normalize(row)
+    if table == "public._params" and row.get("id") == "settings":
+        value = row.get("value")  # Identical between installs: keep long names and large limits.
+        shape = {**shape, "value": json.loads(value) if isinstance(value, str) else value}
+    return json.dumps(shape, sort_keys=True)
+
+
 def seeding_code_digest(root: Path = Path(__file__).parent) -> str:
     return fixtures.canonical_digest(
         [hashlib.sha256((root / name).read_bytes()).hexdigest() for name in SEEDING_SOURCES])
@@ -74,7 +82,7 @@ def read_contract(stack: Any) -> str:
     for table, row in database.table_rows(stack):
         if table == "public._migrations":
             migrations.append(row["file"])
-        tables.setdefault(table, []).append(json.dumps(normalize(row), sort_keys=True))
+        tables.setdefault(table, []).append(_row_shape(table, row))
     if not migrations or "public._collections" not in tables:
         raise CompatibilityError("the engine's schema contract could not be read")
     return fixtures.canonical_digest({

@@ -442,5 +442,19 @@ class SuperuserUpsert(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
 
+class ResourceChange(unittest.TestCase):
+    def test_limits_can_be_changed_after_the_application_database_was_renamed_away(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def run(args, **kwargs):
+            gone = "psql" in args and args[args.index("-d") + 1] == "ruxbase"
+            return subprocess.CompletedProcess(args, 2 if gone else 0, "", "")
+        stack = topology.Stack("rbsh-0123456789ab", Path(tmp.name), {}, run)
+        with patch.object(topology.Stack, "_write_model"), patch.object(topology.Stack, "stop_app"):
+            stack.use_resources(DEV)
+        self.assertEqual(stack.settings["resources"], DEV)
+
+
 if __name__ == "__main__":
     unittest.main()

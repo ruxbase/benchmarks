@@ -319,6 +319,7 @@ class Orchestration(unittest.TestCase):
             (runner.preparation, "choose_mode"): lambda *a: ("native", "test"),
             (runner.cache, "require_disk"): lambda *a: None,
             (runner.preparation, "has_base"): lambda *a: self.has_base,
+            (runner.preparation, "is_prepared"): lambda *a: self.has_base,
             (runner.compat, "fingerprint"): lambda *a: "c" * 64,
             (runner.preparation, "fresh_database"): lambda s, arm: self.log.append(("reset", arm.name)),
             (runner.fixtures, "check"): lambda stack, spec: self.check,
@@ -356,13 +357,18 @@ class Orchestration(unittest.TestCase):
                          [("resources", 4), ("resources", 3)])
 
     def test_a_failed_seed_is_reported_as_itself_and_nothing_is_recreated_to_be_removed(self):
-        self.has_base = False
-        self.prepare_error = StackError("seeding failed")
-        try:
+        self.has_base, self.prepare_error = False, StackError("seeding failed")
+        with self.assertRaisesRegex(StackError, "^seeding failed$"):
             self.execute(profiles.compile_plan("quick"), facts_cpus=8)
-        except StackError as exc:
-            self.assertEqual(str(exc), "seeding failed")
         self.assertEqual([e for e in self.log if e[0] == "resources"], [("resources", 4)])
+
+    def test_a_kept_stack_that_cannot_be_restored_still_reports_the_seed_failure(self):
+        self.has_base, self.prepare_error = False, StackError("seeding failed")
+        with patch.object(RecordingStack, "broken_restore", True, create=True), \
+                self.assertRaisesRegex(StackError, "^seeding failed$"):
+            self.execute(profiles.compile_plan("quick"), facts_cpus=8, keep=True)
+        self.assertEqual([e for e in self.log if e[0] == "resources"],
+                         [("resources", 4), ("resources", 3)])
 
     def test_wall_time_is_broken_down_by_phase(self):
         path = self.execute(profiles.compile_plan("quick"))

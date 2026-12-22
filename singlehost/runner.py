@@ -194,7 +194,8 @@ class Session:
     def _require_disk(self, lookups: dict, mode: str) -> None:
         """Before anything is written: the cache, and Docker's data when it is a local path."""
         posts = self.plan["dataset"] * len(lookups)
-        if all(preparation.has_base(self.home, arm[mode]) for arm in lookups.values()):
+        if all(preparation.is_prepared(self.home, arm[mode], self.plan["workloads"])
+               for arm in lookups.values()):
             return
         cache.require_disk(self.home, posts)
         docker_root = Path(self.facts.get("root_dir") or "")

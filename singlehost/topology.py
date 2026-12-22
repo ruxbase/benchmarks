@@ -42,6 +42,7 @@ SUPERUSER_SCRIPT = ("IFS= read -r secret; " + WITH_DATABASE
                     + f'exec ruxbase superuser upsert "$1" "$secret" --dir={DATA_DIR}')
 HEALTH_TIMEOUT = 180
 UPSERT_ATTEMPTS = 3
+CHECKPOINT_TIMEOUT = 600
 UPSERT_RETRY_SECONDS = 2
 URL_CREDENTIALS = re.compile(r"(\w+://)[^/\s]*@")
 HEALTH_POLL = 0.25
@@ -176,7 +177,9 @@ class Stack:
         """Recreate the database and load generator containers with other limits. The volumes,
         and so the template databases, stay; caches in memory are dropped."""
         self.stop_app()
-        self.psql("CHECKPOINT;")  # So that stopping the database needs no crash recovery.
+        # So that stopping the database needs no crash recovery. Run in the maintenance database:
+        # the application's own has been renamed to a template by now.
+        self.psql("CHECKPOINT;", database="postgres", timeout=CHECKPOINT_TIMEOUT)
         self.settings = {**self.settings, "resources": resources}
         self._write_model(self.variant)
         idle = [s for s in ("loadgen", "k6") if s != "k6" or self.settings.get("k6_image")]
