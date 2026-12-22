@@ -72,8 +72,7 @@ class Session:
         self.checks = rundir.new_checks()
         self.checks["source_verified"] = {"status": "PASS", "detail": "commit and tree resolved"}
         # A phase appears once it starts; a phase that was never reached is absent, not zero.
-        self.timings = {"measured_seconds": 0.0, "unusable_seconds": 0.0,
-                        "budget_charged_seconds": 0.0,
+        self.timings = {"budget_charged_seconds": 0.0,
                         "snapshot_reused": False}
         self.timed = timer(self.timings)
         self.after: dict[str, float] = {}  # Work after the evidence is written: report, cleanup.
@@ -243,7 +242,8 @@ class Session:
             row = {**row, "warmup_result": prepared.warmup}
         is_measured = type(row["valid_ops"]) is int
         end = max(row["ended_unix_ms"], row["started_unix_ms"] + 1)
-        self.timings["measured_seconds" if is_measured else "unusable_seconds"] += (
+        key = "measured_seconds" if is_measured else "unusable_seconds"
+        self.timings[key] = self.timings.get(key, 0.0) + (
             row["elapsed_ns"] / trials.NANO if is_measured
             else (end - row["started_unix_ms"]) / 1000)
         resources = sampler.record(trial["trial_id"], row["started_unix_ms"], end,

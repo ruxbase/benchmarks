@@ -373,7 +373,8 @@ class Orchestration(unittest.TestCase):
         path = next(p for p in (self.out / "runs").iterdir() if p.is_dir())
         timings = self.read(path, "manifest.json")["timings"]
         self.assertGreater(timings["provision_seconds"], 0)
-        for never_reached in ("check_seconds", "reset_seconds", "warmup_seconds"):
+        for never_reached in ("check_seconds", "reset_seconds", "warmup_seconds",
+                              "measured_seconds", "unusable_seconds"):
             self.assertNotIn(never_reached, timings)
 
     def test_every_trial_is_reset_restarted_and_warmed_before_the_first_sample(self):
@@ -427,8 +428,8 @@ class Orchestration(unittest.TestCase):
         self.outcome = lambda plan, trial: (trials.unmeasured(plan, trial, "TIMEOUT", ["x"])
                                             | {"started_unix_ms": 0, "ended_unix_ms": 50000}, 50.0)
         manifest = self.read(self.execute(profiles.compile_plan("quick")), "manifest.json")
-        self.assertEqual((manifest["timings"]["measured_seconds"],
-                          manifest["timings"]["unusable_seconds"]), (0.0, 300.0))
+        self.assertNotIn("measured_seconds", manifest["timings"])
+        self.assertEqual(manifest["timings"]["unusable_seconds"], 300.0)
         self.assertEqual(manifest["stop_reason"], "measured_time_budget")
 
     def test_failed_trial_forces_a_reset(self):
