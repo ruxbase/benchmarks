@@ -11,10 +11,12 @@ It needs a single explicit approval. It does not use the EXTREME or LAN measurem
 | **Total** | | **156** | **996 s** | **312 s** |
 
 ```sh
-./ruxbench compare --profile extended --scenario read_one,list,create,patch --concurrency 10,50,100 --duration 5 --runs 3 --max-measured-seconds 360 --baseline 45184bc3ee5eb05ea30e58bac8374c1bd958febf --candidate 1b862c353369cda5dbdaf19a4bb8eb39884bfeb7
+./ruxbench compare --profile extended --scenario read_one,list,create,patch --concurrency 10,50,100 --duration 5 --runs 3 --max-measured-seconds 600 --baseline 45184bc3ee5eb05ea30e58bac8374c1bd958febf --candidate 1b862c353369cda5dbdaf19a4bb8eb39884bfeb7
 ```
 
-The baseline is the locked revision; the candidate is engine `main` when this proposal was written.
+The baseline is the locked revision; the candidate is engine commit `1b862c35`. Engine `main` has since moved,
+so confirm the intended candidate when approving. The comparison plans 360 measured seconds; its cap is 600 so
+that one hung trial (charged its real time) does not leave later trials unrun.
 
 ## Preparation and wall time (estimates, not measured on the target host)
 
