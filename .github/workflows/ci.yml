@@ -25,3 +25,19 @@ jobs:
         run: |
           timeout 70s python3 competitive_runner.py --rehearse --out "$RUNNER_TEMP/competitive-rehearsal"
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["actual_workloads_executed"]==0 and r["ranked_ready"] is False and r["status"]=="REHEARSAL_COMPLETE_WITH_BLOCKERS"; assert len(r["stages"])==32; assert sum(t["state"]=="REHEARSED" for s in r["stages"] for t in s["trials"])==64' "$RUNNER_TEMP/competitive-rehearsal/campaign.json"
+  single-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Plan single-host profiles (no workload is executed)
+        run: |
+          ./ruxbench plan --profile quick
+          ./ruxbench plan --profile standard
+      - name: Load generator unit tests in the pinned builder
+        run: |
+          image=$(python3 -c 'import json;print(json.load(open("configs/single-host.json"))["images"]["go_builder"])')
+          docker run --rm -v "$PWD:/src:ro" -w /src/loadgen -e GOFLAGS=-buildvcs=false "$image" \
+            sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
