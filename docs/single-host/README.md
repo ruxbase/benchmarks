@@ -34,6 +34,24 @@ Selected workloads:
 ./ruxbench research -- --help
 ```
 
+## Dataset cache and seeding
+
+```sh
+./ruxbench seed --dataset 10000 --mode auto     # also native, fast, cached
+./ruxbench cache list
+./ruxbench cache inspect --dataset 10000
+./ruxbench cache verify
+./ruxbench cache prune --dry-run                # --apply deletes only damaged or unfinished entries
+./ruxbench cache invalidate --key <key>         # --apply discards that entry so it is reseeded
+```
+
+Data is cached under `$RUXBENCH_HOME` (default `~/.cache/ruxbench`) and restored for every run.
+`--mode auto` restores a verified cached dataset; otherwise it seeds, using `fast` only for an
+engine whose contract fingerprint is listed in `fast_seed_contracts`, and never starts a native
+seed above 25,000 posts by itself. `--mode cached` never seeds. `--workers` and `--batch-size` set
+the seeding concurrency. Progress is printed to stderr. A comparison always uses one mode for both
+revisions. Cached dumps and credentials are private; never publish or commit them.
+
 `./ruxbench research -- <args>` passes everything after `--` unchanged to the existing research path
 (`competitive_runner.py`), which keeps its own admission requirements.
 

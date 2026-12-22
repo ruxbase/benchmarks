@@ -1,8 +1,7 @@
 """Deterministic fixtures: manifests from dataset.py, provisioning through the public API.
 
-Bulk PostgreSQL seeding is deliberately not implemented: password hashes, token keys, engine
-defaults and hook side effects cannot be proven equivalent to API provisioning. Snapshots
-(snapshot.py) make the slow API path a one-time cost instead.
+This is the reference seeder. seeding.py offers faster paths, admitted only where their result is
+proven equal to this one; snapshots (snapshot.py) make either a one-time cost.
 """
 from __future__ import annotations
 

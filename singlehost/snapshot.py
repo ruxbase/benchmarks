@@ -57,10 +57,16 @@ def file_digest(path: Path) -> str:
 
 
 def bindings(*, source: dict, postgres_image: str, postgres_version: str, fixture_digest: str,
-             scenarios: list[str]) -> dict[str, Any]:
-    """Everything that decides the database content. No scenarios means the base fixture."""
-    return {"engine_revision": source["revision"], "engine_tree": source["tree"],
-            "postgres_image": postgres_image, "postgres_version": postgres_version,
+             scenarios: list[str], contract: str | None = None,
+             mode: str = "native") -> dict[str, Any]:
+    """Everything that decides the database content. No scenarios means the base fixture.
+
+    With a contract fingerprint (compat.py) the engine revision is provenance, not identity.
+    Without one, the form used before compatibility: only that exact revision matches.
+    """
+    engine = ({"contract": contract, "seeding_mode": mode} if contract else
+              {"engine_revision": source["revision"], "engine_tree": source["tree"]})
+    return {**engine, "postgres_image": postgres_image, "postgres_version": postgres_version,
             "postgres_command": list(POSTGRES_COMMAND),
             "fixture_version": fixtures.FIXTURE_VERSION, "fixture_digest": fixture_digest,
             "seeding_contract": fixtures.seeding_contract_digest(),
@@ -81,7 +87,8 @@ def _sealed(manifest: dict) -> dict:
     return {**body, "manifest_sha256": fixtures.canonical_digest(body)}
 
 
-def create(stack: Any, home: Path, bound: dict, credentials: dict) -> Snapshot:
+def create(stack: Any, home: Path, bound: dict, credentials: dict,
+           seeded_by: str | None = None) -> Snapshot:
     """Dump the stopped application's database; visible in the cache only once complete."""
     target = location(home, bound)
     private_dir(target.parent)
@@ -97,7 +104,7 @@ def create(stack: Any, home: Path, bound: dict, credentials: dict) -> Snapshot:
                  for name in (DUMP, fixtures.USERS_FILE, fixtures.SUPERUSER_FILE)}
         write_private_json(work / MANIFEST, _sealed(
             {"schema": SCHEMA, "bindings": bound, "schema_identity": schema, "state": state,
-             "files": files}))
+             "files": files, "seeded_by_revision": seeded_by or bound.get("engine_revision")}))
         os.replace(work, target)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)

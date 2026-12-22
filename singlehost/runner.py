@@ -10,10 +10,11 @@ import threading
 import time
 from typing import Any, Iterator
 
-from singlehost import (cleanup, doctor, fixtures, images, limits, preparation, profiles, rate,
-                        rundir, source, topology, trials)
+from singlehost import (cleanup, compat, doctor, fixtures, images, limits, preparation, profiles,
+                        rate, rundir, source, topology, trials)
 from singlehost.phases import Timed, timer, untimed
 from singlehost.proc import StackError, cache_home, host_lock
+from singlehost import progress
 
 SINGLE = "single"
 NOT_MEASURED = "NOT_MEASURED"
@@ -78,6 +79,7 @@ class Session:
         self.after: dict[str, float] = {}  # Work after the evidence is written: report, cleanup.
         self.environment = self._base_environment()
         self.arms: dict[str, preparation.Arm] = {}
+        self.seeding: dict[str, dict] = {}
         self.refused: dict[tuple[str, str], tuple[str, str]] = {}
         self.rows: list[dict] = []
         self.current_arm: str | None = None  # None: the database must be replaced before use
@@ -139,19 +141,72 @@ class Session:
     def prepare(self) -> None:
         with self.timed("service_start"):
             self.stack.start_services(next(iter(self.arms.values())).variant)
+        with self.timed("compatibility_probe"):
+            lookups = self._lookups()
         with self.timed("provision"):
-            self._provision()
+            self._provision(lookups)
 
-    def _provision(self) -> None:
+    def _seeding(self) -> preparation.Seeding:
+        options = self.options
+        return preparation.Seeding(
+            requested=options.get("mode", "auto"),
+            proven_contracts=tuple(profiles.load_config().get("fast_seed_contracts", ())),
+            workers=options.get("workers") or preparation.Seeding.workers,
+            batch_size=options.get("batch_size") or preparation.Seeding.batch_size,
+            progress=progress.printer())
+
+    def _lookups(self) -> dict[str, dict[str, preparation.Lookup]]:
+        """Per arm and seeding mode, what its cached data would be keyed by."""
         version = self.stack.psql("SHOW server_version;").strip()
         self.environment["postgres_version"] = version
+        common = {"postgres_image": self.stack.settings["postgres_image"],
+                  "postgres_version": version,
+                  "fixture_digest": fixtures.canonical_digest(self.manifest)}
+        found = {}
         for name, arm in self.arms.items():
-            self.arms[name] = preparation.prepare_arm(
-                self.stack, arm, manifest=self.manifest, scenarios=self.plan["workloads"],
-                home=self.home, postgres_version=version, timed=self.timed)
+            contract = compat.fingerprint(self.stack, arm.variant, arm.source, self.home)
+            found[name] = {mode: preparation.Lookup(mode, {**common, "source": arm.source},
+                                                    contract, arm.source["revision"])
+                           for mode in ("native", "fast")}
+        return found
+
+    def _provision(self, lookups: dict) -> None:
+        seeding, scenarios = self._seeding(), self.plan["workloads"]
+        mode = preparation.choose_mode(self.home, list(lookups.values()), scenarios, seeding,
+                                       self.plan["dataset"])
+        for name, found in lookups.items():
+            cached = "hit" if preparation.has_base(self.home, found[mode]) else "miss"
+            progress.note(f"{name}: requested={seeding.requested} mode={mode} cache={cached} "
+                          f"contract={found[mode].contract[:12]} workers={seeding.workers} "
+                          f"batch={seeding.batch_size}")
+        with self._provisioning_limits(lookups, mode):
+            for name, arm in self.arms.items():
+                self.arms[name] = preparation.prepare_arm(
+                    self.stack, arm, manifest=self.manifest, scenarios=scenarios, home=self.home,
+                    lookup=lookups[name][mode], seeding=seeding, timed=self.timed)
+        self.seeding = {name: arm.seeding for name, arm in self.arms.items() if arm.seeding}
         self.checks["snapshot_restored"] = {"status": "PASS",
                                             "detail": "schema and content digests match"}
         self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
+
+    @contextmanager
+    def _provisioning_limits(self, lookups: dict, mode: str) -> Iterator[None]:
+        """Seed with larger limits when the host has them; always return to the run's limits."""
+        larger = profiles.load_config()["resource_profiles"]["provision"]
+        seeds = not all(preparation.has_base(self.home, arm[mode]) for arm in lookups.values())
+        busy = [larger["app"], larger["postgres"]]  # The load generator is idle while seeding.
+        fits = (self.facts["cpus"] >= sum(s["cpus"] for s in busy)
+                and self.facts["memory_bytes"] >= sum(s["memory_mib"] for s in busy) * MIB)
+        if not (seeds and fits):
+            yield
+            return
+        with self.timed("resource_change"):
+            self.stack.use_resources(larger)
+        try:
+            yield
+        finally:
+            with self.timed("resource_change"):
+                self.stack.use_resources(self.plan["resource_profile"])
 
     def activate(self, arm: preparation.Arm, variant: topology.Variant,
                  timed: Timed) -> bool:
@@ -304,6 +359,7 @@ class Session:
                         "snapshot_digest": self._per_arm(
                             lambda n: snapshots.get(n, NOT_MEASURED))},
             "resource_profile": self.plan["resource_profile"], "plan": plan,
+            "seeding": self.seeding,
             "timings": {**self.timings, "total_seconds": time.monotonic() - self.started},
         }
         if stop_reason:
@@ -351,7 +407,8 @@ def _write_after_timings(session: Session, path: Path) -> None:
     total = time.monotonic() - session.started
     record = {**session.after, "total_wall_seconds": total}
     if path.parent.name == "snapshots":
-        record = {**session.timings, **record}  # `seed` writes no manifest to hold them.
+        # `seed` writes no manifest to hold these.
+        record = {**session.timings, "seeding": session.seeding, **record}
     try:
         _write_text(path.with_name(path.name + ".timing.json"), json.dumps(record) + "\n")
     except OSError as exc:

@@ -224,6 +224,7 @@ class OpenLoop(unittest.TestCase):
 
 class RecordingStack:
     project, variant = "rbsh-0123456789ab", None
+    settings = {"postgres_image": "pg@sha256:1"}
 
     def __init__(self, log):
         self.log = log
@@ -233,6 +234,9 @@ class RecordingStack:
 
     def start_app(self, variant):
         self.log.append(("start", variant.image))
+
+    def use_resources(self, resources):
+        self.log.append(("resources", resources["postgres"]["cpus"]))
 
     def psql(self, sql, **kwargs):
         return "18.7\n"
@@ -274,9 +278,10 @@ class Orchestration(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.outcome = lambda plan, trial: ({**result(trial), "status": "VALID", "reasons": []}, 5.0)
         self.prepare_error = None
+        self.has_base = True
 
-    def execute(self, plan, **options):
-        facts = {"os": "linux", "arch": "arm64", "cpus": 64, "memory_bytes": 2 ** 40,
+    def execute(self, plan, facts_cpus=64, **options):
+        facts = {"os": "linux", "arch": "arm64", "cpus": facts_cpus, "memory_bytes": 2 ** 40,
                  "kernel_release": "6", "docker_version": "29", "cgroup_version": "2",
                  "root_dir": "/x", "desktop": True}
 
@@ -309,6 +314,9 @@ class Orchestration(unittest.TestCase):
             (runner.images, "verify_native"): lambda named, arch: dict(named),
             (runner.limits, "verify_limits"): lambda *a: {"app": {"verified": True}},
             (runner.preparation, "prepare_arm"): prepare_arm,
+            (runner.preparation, "choose_mode"): lambda *a: "native",
+            (runner.preparation, "has_base"): lambda *a: self.has_base,
+            (runner.compat, "fingerprint"): lambda *a: "c" * 64,
             (runner.preparation, "fresh_database"): lambda s, arm: self.log.append(("reset", arm.name)),
             (runner.fixtures, "check"): lambda stack, spec: self.check,
             (runner.trials, "execute_trial"): trial,
@@ -337,6 +345,12 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(manifest["timings"]["measured_seconds"], 60)
         self.assertEqual(self.read(path, "validation.json")["status"], "PASS")
         self.assertEqual(self.removed, ["rbsh-0123456789ab"])
+
+    def test_an_eight_cpu_host_seeds_with_the_larger_limits_then_restores_them(self):
+        self.has_base = False
+        self.execute(profiles.compile_plan("quick"), facts_cpus=8)
+        self.assertEqual([e for e in self.log if e[0] == "resources"],
+                         [("resources", 4), ("resources", 3)])
 
     def test_wall_time_is_broken_down_by_phase(self):
         path = self.execute(profiles.compile_plan("quick"))

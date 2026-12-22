@@ -40,6 +40,10 @@ def _add_plan_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--resource-profile", default="standard")
     parser.add_argument("--max-measured-seconds", type=int)
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument("--mode", default="auto", choices=("auto", "native", "fast", "cached"),
+                        help="how to obtain the dataset")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4, 8), help="seeding concurrency")
+    parser.add_argument("--batch-size", type=int, help="records per seeding batch, 25..500")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--keep", action="store_true", help="leave the disposable stack running")
 
@@ -72,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
         command = sub.add_parser(name)
         command.add_argument("run_dir", nargs="?", help="default: newest run under --output")
         command.add_argument("--output", default=DEFAULT_OUTPUT)
+    store = sub.add_parser("cache", help="inspect the persistent dataset cache (JSON)")
+    store.add_argument("action", choices=("list", "inspect", "verify", "prune", "invalidate"))
+    store.add_argument("--dataset", type=int)
+    store.add_argument("--dry-run", action="store_true", help="the default for prune and invalidate")
+    store.add_argument("--apply", action="store_true", help="let prune or invalidate delete what it lists")
+    store.add_argument("--key", help="the entry to invalidate, from `cache list`")
     clean = sub.add_parser("cleanup", help="remove only resources created by ruxbench")
     clean.add_argument("--dry-run", action="store_true")
     research = sub.add_parser("research", help="existing high-integrity research path")
@@ -83,6 +93,9 @@ def plan_from_args(args: argparse.Namespace) -> dict:
     profile = getattr(args, "profile", args.command)
     scenarios = (None if args.scenario is None
                  else [s for item in args.scenario for s in item.split(",") if s])
+    if args.command == "seed" and profile == "extended" and scenarios is None:
+        # Seeding needs no workload choice: prepare Quick's, other runs derive from the base data.
+        scenarios = list(profiles.load_config()["profiles"]["quick"]["scenarios"])
     arms = None
     if args.command == "compare":
         arms = {"baseline": args.baseline, "candidate": args.candidate}
@@ -160,7 +173,8 @@ def cmd_execute(args: argparse.Namespace) -> int:
         return 0
     from singlehost import runner
     options = {"output": args.output, "checkout": args.checkout, "source_lock": args.source_lock,
-               "postgres": args.postgres, "keep": args.keep}
+               "postgres": args.postgres, "keep": args.keep, "mode": args.mode,
+               "workers": args.workers, "batch_size": args.batch_size}
     if args.command == "compare":
         options["thresholds"] = {"throughput_pct": args.throughput_threshold_pct,
                                  "latency_pct": args.latency_threshold_pct}
@@ -194,6 +208,29 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else FAILURE_EXIT
 
 
+def cmd_cache(args: argparse.Namespace) -> int:
+    from singlehost import cache
+    from singlehost.proc import cache_home
+    home = cache_home()
+    if args.action == "list":
+        result = cache.list_entries(home)
+    elif args.action == "inspect":
+        profiles.require(args.dataset, "inspect needs --dataset")
+        result = cache.inspect(home, args.dataset)
+    elif args.action == "verify":
+        result = cache.verify(home, args.dataset)
+    else:  # prune and invalidate take the host lock themselves.
+        profiles.require(not (args.apply and args.dry_run), "choose --apply or --dry-run")
+        if args.action == "prune":
+            result = cache.prune(home, dry_run=not args.apply)
+        else:
+            profiles.require(args.key, "invalidate needs --key")
+            result = cache.invalidate(home, args.key, dry_run=not args.apply)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    failed = args.action == "verify" and not all(row["ok"] for row in result)
+    return FAILURE_EXIT if failed else 0
+
+
 def cmd_cleanup(args: argparse.Namespace) -> int:
     from singlehost import topology
     print(json.dumps(topology.cleanup(dry_run=args.dry_run), indent=2, sort_keys=True))
@@ -208,7 +245,7 @@ def cmd_research(args: argparse.Namespace) -> int:
 
 
 HANDLERS = {"doctor": cmd_doctor, "plan": cmd_plan, "report": cmd_report, "verify": cmd_verify,
-            "cleanup": cmd_cleanup, "research": cmd_research,
+            "cleanup": cmd_cleanup, "cache": cmd_cache, "research": cmd_research,
             **{name: cmd_execute for name in RUN_COMMANDS}}
 
 

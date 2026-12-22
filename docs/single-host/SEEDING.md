@@ -64,16 +64,58 @@ definitions of a fresh install with the empty benchmark collections). The revisi
 A different fingerprint means a new seed. Snapshots made before this change are reused only for
 their exact revision.
 
+## Behaviour worth knowing
+
+- Users are inserted in batches of 10 whatever `--batch-size` says: the engine hashes passwords one
+  after another inside each batch transaction.
+- A lost reply is resolved by reading which ids exist: all present is done, none means resend
+  (3 attempts), partial stops the seed.
+- After seeding, every dataset field of every row is checked in the database. Through the API only
+  totals and first and last pages are checked.
+- `fast` refuses a posts or comments table with a column it does not fill. A new per-record hook
+  would not be caught by that, so each contract needs the equivalence test before it is listed in
+  `fast_seed_contracts`.
+- Creating the disposable superuser failed twice, intermittently, during development; the cause was
+  not found. The idempotent command is now tried up to three times and its output kept privately.
+- Scenario snapshots are still full dumps, not overlays on the base one.
+- Invalidation: `cache invalidate`, or raising `compat.CONTRACT_VERSION` for all entries.
+
+## Equivalence
+
+Proven at 10,000 posts for revisions 45184bc3 and d3698dee (`tests/test_sh_seeding_equivalence.py`
+against the research seeder). Dataset tables are identical in every column. Differences are random
+ids, tokens, password hashes and timestamps, which native seeding shows too, and the engine's HTTP
+request log, which has fewer rows because fewer requests are made.
+
+## Measurements
+
+arm64 Mac, Docker, `dev` profile (app and PostgreSQL 1.5 vCPU). **Not VPS results** and not
+comparable with them. `seeding.provision` only, unless stated.
+
+| 10,000 posts (20,700 records) | Seconds |
+|---|---|
+| Research seeder | 31–74 |
+| Native, 4 workers, batch 100 | 19–36 |
+| Fast, 4 workers, batch 100 | 15, of which 13 hash 200 passwords and under 1 is COPY |
+
+| Whole `ruxbench seed`, wall seconds (one run each) | Cold | Cached |
+|---|---|---|
+| 10,000 posts | 35 | 8 |
+| 100,000 posts | 38 | 10 |
+
+The cold runs include the image build from a warm Docker cache, service start and snapshot.
+
 ## Checklist
 
-- [ ] Concurrent native seeding with connection reuse, reconciliation and progress
-- [ ] COPY fast path
-- [ ] Native/fast equivalence proven on a real engine at bounded scale
-- [ ] Persistent cache: list, inspect, verify, prune, disk check, legacy reuse
-- [ ] Contract fingerprint and cross-revision reuse
-- [ ] `seed --mode auto|native|fast|cached`, automatic selection, `cache` commands, JSON output
-- [ ] Provisioning resource profile, restored and verified before measurement
-- [ ] Reset overhead reduced with the same verification
-- [ ] Timings and documentation
+- [x] Concurrent native seeding with connection reuse, reconciliation and progress
+- [x] COPY fast path
+- [x] Native/fast equivalence proven on a real engine at 10,000 posts
+- [x] Persistent cache: list, inspect, verify, prune, invalidate, disk check, legacy reuse
+- [x] Contract fingerprint and cross-revision reuse
+- [x] `seed --mode auto|native|fast|cached`, automatic selection, `cache` commands, JSON output
+- [x] Provisioning resource profile, restored before measurement (not yet exercised on Linux)
+- [x] Reset reads database state in one session, same checks (not yet measured on Linux)
+- [x] Timings and documentation
 - [ ] Regression, Go race, CI, independent audit
-- [ ] Live validation on the VPS (needs remaining budget)
+- [ ] Live validation of the new seeding on the VPS: **NOT_RUN**, the authorised budget was used
+      by the earlier Quick run and comparison

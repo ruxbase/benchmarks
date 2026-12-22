@@ -14,7 +14,7 @@ from typing import Any
 from bench import ROOT
 from singlehost.cleanup import check_project, cleanup, record_project, remove_project, stack_dir
 from singlehost.doctor import doctor
-from singlehost.proc import (Runner, StackError, checked, execute, private_dir, write_private,
+from singlehost.proc import (CommandError, Runner, StackError, checked, execute, private_dir, write_private,
                              write_private_json)
 
 __all__ = ["Stack", "Variant", "cleanup", "compose_model", "create_stack", "doctor",
@@ -42,6 +42,8 @@ APP_SCRIPT = WITH_DATABASE + 'exec ruxbase "$@"'
 SUPERUSER_SCRIPT = ("IFS= read -r secret; " + WITH_DATABASE
                     + f'exec ruxbase superuser upsert "$1" "$secret" --dir={DATA_DIR}')
 HEALTH_TIMEOUT = 180
+UPSERT_ATTEMPTS = 3
+UPSERT_RETRY_SECONDS = 2
 HEALTH_POLL = 0.25
 POSTGRES_COMMAND = ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10",
                     "-c", "max_wal_senders=10", "-c", "max_slot_wal_keep_size=1GB"]
@@ -170,6 +172,16 @@ class Stack:
         self.compose("up", "-d", "--no-deps", "app", label="starting the application", timeout=300)
         self.wait_healthy()
 
+    def use_resources(self, resources: dict) -> None:
+        """Recreate the database and load generator containers with other limits. The volumes,
+        and so the template databases, stay; caches in memory are dropped."""
+        self.stop_app()
+        self.settings = {**self.settings, "resources": resources}
+        self._write_model(self.variant)
+        idle = [s for s in ("loadgen", "k6") if s != "k6" or self.settings.get("k6_image")]
+        self.compose("up", "-d", "--wait", "--force-recreate", "postgres", *idle,
+                     label="applying resource limits", timeout=600)
+
     def stop_app(self) -> None:
         self.compose("stop", "app", label="stopping the application", timeout=120)
 
@@ -233,8 +245,20 @@ class Stack:
                                      "-d", DB_NAME, "-c", sql], "resource query", timeout=10)
 
     def upsert_superuser(self, email: str, password: str) -> None:
-        self.exec("app", "/bin/sh", "-c", SUPERUSER_SCRIPT, "ruxbase", email, stdin=password + "\n",
-                  label="creating the disposable superuser")
+        """Retried: the command is an idempotent upsert and has failed intermittently right after
+        the application started. The engine's output is kept privately, without the password."""
+        for attempt in range(1, UPSERT_ATTEMPTS + 1):
+            try:
+                self.exec("app", "/bin/sh", "-c", SUPERUSER_SCRIPT, "ruxbase", email,
+                          stdin=password + "\n", label="creating the disposable superuser")
+                return
+            except CommandError as exc:
+                output = (exc.stdout + exc.stderr).replace(password, "<redacted>")
+                with (self.directory / "upsert-failures.log").open("a") as log:
+                    log.write(f"attempt {attempt}: {output[-2000:]}\n")
+                if attempt == UPSERT_ATTEMPTS:
+                    raise
+                time.sleep(UPSERT_RETRY_SECONDS)
 
 
 def create_stack(home: Path, *, project: str | None = None, runner: Runner = execute,

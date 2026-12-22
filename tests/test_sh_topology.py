@@ -15,6 +15,8 @@ PROJECT = "rbsh-0123456789ab"
 OTHER = "rbsh-ba9876543210"
 DEV = profiles.load_config()["resource_profiles"]["dev"]
 MIB = 1024 ** 2
+from singlehost import topology
+from singlehost.proc import StackError
 
 
 class FakeDocker:
@@ -374,11 +376,6 @@ class DiskType(TempHome):
     def test_missing_information_is_unknown(self):
         self.assertEqual(doctor.disk_type("/", sys_root=str(self.home)), "UNKNOWN")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PinnedBuildImages(unittest.TestCase):
     def test_config_images_are_passed_to_our_builds(self):
         import json
@@ -411,3 +408,37 @@ class LockFilePermissions(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE((Path(tmp) / "lock").stat().st_mode), 0o644)
         finally:
             os.umask(previous)
+
+
+class SuperuserUpsert(unittest.TestCase):
+    """`upsert` is idempotent, and has failed intermittently on a just-started application."""
+
+    def stack(self, failures):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            code = 1 if len(calls) <= failures else 0
+            return subprocess.CompletedProcess(args, code, "", "engine said s3cret no")
+        return topology.Stack("rbsh-0123456789ab", Path(tmp.name), {}, run), calls
+
+    def test_one_failure_is_retried_and_logged_without_the_password(self):
+        stack, calls = self.stack(1)
+        with patch.object(topology.time, "sleep"):
+            stack.upsert_superuser("a@b.invalid", "s3cret")
+        self.assertEqual(len(calls), 2)
+        log = (stack.directory / "upsert-failures.log").read_text()
+        self.assertIn("engine said", log)
+        self.assertNotIn("s3cret", log)
+
+    def test_it_gives_up_after_three_attempts(self):
+        stack, calls = self.stack(9)
+        with patch.object(topology.time, "sleep"), self.assertRaisesRegex(StackError, "superuser"):
+            stack.upsert_superuser("a@b.invalid", "s3cret")
+        self.assertEqual(len(calls), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

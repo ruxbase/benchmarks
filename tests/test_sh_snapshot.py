@@ -214,14 +214,71 @@ class Reset(SnapshotCase):
             database.recreate(self.stack, "postgres")
 
 
+def lookup(mode, contract="c" * 64, source=SOURCE):
+    common = {"source": source, "postgres_image": "pg@sha256:1", "postgres_version": "18.7",
+              "fixture_digest": "f"}
+    return preparation.Lookup(mode, common, contract, source["revision"])
+
+
+class Choosing(SnapshotCase):
+    def choose(self, arms=None, posts=10000, **seeding):
+        arms = arms or [{m: lookup(m) for m in ("native", "fast")}]
+        return preparation.choose_mode(self.home, arms, ["list"], preparation.Seeding(**seeding),
+                                       posts)
+
+    def keep(self, bound):
+        snapshot.create(self.stack, self.home, bound, CREDENTIALS, "a" * 40)
+
+    def test_fast_is_used_only_for_a_proven_contract(self):
+        self.assertEqual(self.choose(), "native")
+        self.assertEqual(self.choose(proven_contracts=("c" * 64,)), "fast")
+        with self.assertRaisesRegex(StackError, "not proven"):
+            self.choose(requested="fast")
+
+    def test_a_large_native_seed_never_starts_by_itself(self):
+        with self.assertRaisesRegex(StackError, "--mode native"):
+            self.choose(posts=100000)
+        self.assertEqual(self.choose(posts=100000, requested="native"), "native")
+
+    def test_cached_only_never_seeds(self):
+        with self.assertRaisesRegex(StackError, "no verified cached"):
+            self.choose(requested="cached")
+        self.keep(lookup("native").bound([]))
+        self.assertEqual(self.choose(requested="cached"), "native")
+
+    def test_another_revision_reuses_data_only_with_the_same_contract(self):
+        self.keep(lookup("native").bound([]))
+        other = {"revision": "d" * 40, "tree": "e" * 40}
+        for contract, served in (("c" * 64, True), ("9" * 64, False)):
+            arms = [{m: lookup(m, contract, other) for m in ("native", "fast")}]
+            self.assertEqual(preparation.has_base(self.home, arms[0]["native"]), served)
+
+    def test_a_snapshot_from_before_contracts_serves_its_own_revision_only(self):
+        self.keep(self.bindings(scenarios=[]))
+        self.assertTrue(preparation.has_base(self.home, lookup("native")))
+        other = {"revision": "d" * 40, "tree": "e" * 40}
+        self.assertFalse(preparation.has_base(self.home, lookup("native", source=other)))
+        self.assertFalse(preparation.has_base(self.home, lookup("fast")))
+
+    def test_arms_of_a_comparison_never_mix_modes(self):
+        self.keep(lookup("native").bound([]))
+        arms = [{m: lookup(m) for m in ("native", "fast")},
+                {m: lookup(m, "9" * 64, {"revision": "d" * 40, "tree": "e" * 40})
+                 for m in ("native", "fast")}]
+        self.assertEqual(self.choose(arms, proven_contracts=("c" * 64,)), "native")
+        with self.assertRaisesRegex(StackError, "cached"):
+            self.choose(arms, requested="cached")
+
+
 class Preparation(SnapshotCase):
     def prepare(self, scenarios=("list",)):
         arm = preparation.Arm("single", SOURCE, Variant("app"), None, "rbsh_template_single")
-        with patch.object(preparation.fixtures, "provision", side_effect=self.provision), \
+        with patch.object(preparation.provisioning, "provision", side_effect=self.provision), \
                 patch.object(preparation.fixtures, "prepare", side_effect=self.scenario):
             return preparation.prepare_arm(
                 self.stack, arm, manifest={"post_count": 200, "seed": 42},
-                scenarios=list(scenarios), home=self.home, postgres_version="18.7")
+                scenarios=list(scenarios), home=self.home, lookup=lookup("native"),
+                seeding=preparation.Seeding())
 
     def setUp(self):
         super().setUp()

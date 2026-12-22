@@ -38,7 +38,7 @@ class CommandTimeout(StackError):
 
 def execute(args: list[str], *, stdin: str | None = None, timeout: float = DEFAULT_TIMEOUT,
             env: dict | None = None) -> subprocess.CompletedProcess:
-    """The only place that starts a process. Argument lists only, never a shell."""
+    """Starts every process but the COPY stream (seeding_db.py). Argument lists, never a shell."""
     return subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout,
                           env=env, check=False)
 
