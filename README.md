@@ -23,7 +23,7 @@ python3 bench.py smoke --fixture /path/to/fixture.json --confirm-disposable
 
 The read-only probe runs at 10 requests/s for 15 seconds, with a 45-second process deadline. It validates HTTP 200 and the expected record identity, rejects redirects, and writes aggregate-only k6 evidence under `results/`. A nonzero exit is a failure. `--allow-remote-disposable` explicitly enables a remote HTTPS origin; use a dedicated test host, never production. The flag is an operator attestation, not automated proof of isolation. No deployment or seeding is done by the probe.
 
-See [methodology](METHODOLOGY.md), [implementation checklist](STATUS.md), and [agent rules](AGENTS.md). The primary Ruxbase repository's [existing benchmark methodology](https://github.com/AbdullahZaher/ruxbase/blob/main/docs/BENCHMARKS.md) is historical reference only; do not reuse its scores as new competitive results.
+See [methodology](METHODOLOGY.md), [implementation checklist](STATUS.md), and [agent rules](AGENTS.md). The primary Ruxbase repository's [existing benchmark methodology](https://github.com/ruxbase/ruxbase/blob/main/docs/BENCHMARKS.md) is historical reference only; do not reuse its scores as new competitive results.
 
 ## Prepare a common dataset and inspect source pins
 
