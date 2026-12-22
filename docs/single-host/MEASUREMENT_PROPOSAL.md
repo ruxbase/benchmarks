@@ -1,4 +1,11 @@
-# Live validation package (APPROVED WITH CHANGES, NOT RUN YET)
+# Live validation package (RUN 2026-12-22, partially)
+
+**Outcome:** the revised authorization moved it to one VPS. Quick on the baseline passed and was
+VERIFIED (`20261222T195218Z-b009fbbe`). The matched comparison ran reduced (concurrency 10,
+3 repetitions), passed and was VERIFIED (`20261222T201502Z-ecdf740f`); every cell was UNSTABLE, so
+no regression or improvement is established. Standard: NOT_RUN. The write stall was not reproduced
+or diagnosed. The budget is used; further runs need new authorization. Raw evidence is kept by the
+owner, not in git. The text below is the plan as approved.
 
 One combined package on one owner-designated Linux host (address kept out of the repository).
 It does not use the EXTREME or LAN measurement reserves. The owner approved it on 2026-12-22 with
