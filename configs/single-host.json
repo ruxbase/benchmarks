@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "status": "DIAGNOSTIC_ONLY",
+  "ranked_ready": false,
+  "production_certified": false,
+  "workload_contract": "single-host-v1",
+  "profiles": {
+    "quick": {
+      "dataset": 10000,
+      "concurrency": [10, 50, 100],
+      "duration_seconds": 5,
+      "warmup_seconds": 2,
+      "repetitions": 1,
+      "max_measured_seconds": 300,
+      "scenarios": ["read_one", "list", "create", "patch"]
+    },
+    "standard": {
+      "dataset": 100000,
+      "concurrency": [10, 50, 200],
+      "duration_seconds": 8,
+      "warmup_seconds": 2,
+      "repetitions": 3,
+      "max_measured_seconds": 1500,
+      "scenarios": ["read_one", "list", "filtered", "create", "patch", "delete", "token_refresh", "mixed_80_20"]
+    },
+    "extended": {
+      "dataset": 10000,
+      "concurrency": [10],
+      "duration_seconds": 5,
+      "warmup_seconds": 2,
+      "repetitions": 1,
+      "max_measured_seconds": 1500,
+      "scenarios": []
+    }
+  },
+  "extended_limits": {
+    "datasets": [10000, 25000, 50000, 100000, 1000000],
+    "concurrency": [1, 10, 50, 100, 200, 500, 1000],
+    "max_duration_seconds": 300,
+    "max_repetitions": 10,
+    "max_measured_seconds": 7200
+  },
+  "resource_profiles": {
+    "standard": {
+      "app": {"cpus": 2, "memory_mib": 2048},
+      "postgres": {"cpus": 3, "memory_mib": 4096},
+      "loadgen": {"cpus": 2, "memory_mib": 2048}
+    },
+    "dev": {
+      "app": {"cpus": 1.5, "memory_mib": 1024},
+      "postgres": {"cpus": 1.5, "memory_mib": 2048},
+      "loadgen": {"cpus": 1, "memory_mib": 512}
+    }
+  },
+  "images": {
+    "postgres": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+    "go_builder": "golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee",
+    "runtime": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+  },
+  "scenarios": {
+    "read_one": {"family": "crud", "mutating": false, "models": ["duration", "count", "rate"]},
+    "random_read": {"family": "crud", "mutating": false, "models": ["duration", "count"]},
+    "list": {"family": "crud", "mutating": false, "models": ["duration", "count"]},
+    "create": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "patch": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "patch_multi": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "delete": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "cascade_delete": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "batch_create": {"family": "crud", "mutating": true, "models": ["duration", "count"]},
+    "paginate": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "deep_paginate": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "list_total": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "filtered": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "filter_nonindexed": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "filter_multi": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "sort": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "text_search": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "expand": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "expand_nested": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "count": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "aggregate": {"family": "query", "mutating": false, "models": ["duration", "count"]},
+    "register": {"family": "auth", "mutating": true, "models": ["duration", "count"]},
+    "auth_password": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
+    "token_refresh": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
+    "auth_read": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
+    "auth_write": {"family": "auth", "mutating": true, "models": ["duration", "count"]},
+    "rules_public": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "rules_authenticated": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "rules_owner": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "rules_tenant": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "rules_rls": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "rules_relation": {"family": "authorization", "mutating": false, "models": ["duration", "count"]},
+    "mixed_95_5": {"family": "mixed", "mutating": true, "models": ["duration", "count"]},
+    "mixed_80_20": {"family": "mixed", "mutating": true, "models": ["duration", "count", "rate"]},
+    "mixed_50_50": {"family": "mixed", "mutating": true, "models": ["duration", "count"]},
+    "mixed_20_80": {"family": "mixed", "mutating": true, "models": ["duration", "count"]},
+    "realtime": {"family": "realtime", "mutating": true, "models": ["duration"]},
+    "realtime_reconnect": {"family": "realtime", "mutating": true, "models": ["duration"]},
+    "ext_js_route": {"family": "extensions", "mutating": false, "models": ["duration", "count"]},
+    "ext_js_hook": {"family": "extensions", "mutating": true, "models": ["duration", "count"]},
+    "ext_js_middleware": {"family": "extensions", "mutating": false, "models": ["duration", "count"]},
+    "ext_go_route": {"family": "extensions", "mutating": false, "models": ["duration", "count"], "app": "goext"},
+    "ext_go_hook": {"family": "extensions", "mutating": true, "models": ["duration", "count"], "app": "goext"},
+    "ext_go_middleware": {"family": "extensions", "mutating": false, "models": ["duration", "count"], "app": "goext"}
+  }
+}
