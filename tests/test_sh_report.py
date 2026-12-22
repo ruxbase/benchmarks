@@ -138,6 +138,19 @@ class WriteTest(RunCase):
             path.write_text(original)
 
 
+class CompareRevisionTest(unittest.TestCase):
+    def test_per_arm_source_is_never_shown_as_none(self):
+        from singlehost import report
+        summary = {"source": {"baseline": {"revision": "a" * 40}, "candidate": {"revision": "b" * 40}}}
+        self.assertEqual(report.revisions_of(summary, []),
+                         {"baseline": "a" * 40, "candidate": "b" * 40})
+
+    def test_single_source(self):
+        from singlehost import report
+        self.assertEqual(report.revisions_of({"source": {"revision": "c" * 40}}, []),
+                         {"tested": "c" * 40})
+
+
 class VerifyTest(RunCase):
     def broken(self, name, change):
         self.make()

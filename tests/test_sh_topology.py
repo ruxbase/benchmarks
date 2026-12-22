@@ -309,3 +309,22 @@ class DiskType(TempHome):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PinnedBuildImages(unittest.TestCase):
+    def test_config_images_are_passed_to_our_builds(self):
+        import json
+        from bench import ROOT
+        from singlehost import images
+        pins = json.loads((ROOT / "configs/single-host.json").read_text())["images"]
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        images.build_loadgen("rbsh-0123456789ab", runner)
+        images.build_goext("rbsh-0123456789ab", {"revision": "a" * 40, "path": ROOT}, runner)
+        for command in calls:
+            self.assertIn(f"GO_BUILDER_IMAGE={pins['go_builder']}", command)
+            self.assertIn(f"RUNTIME_IMAGE={pins['runtime']}", command)

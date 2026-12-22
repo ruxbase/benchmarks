@@ -156,8 +156,9 @@ def cmd_execute(args: argparse.Namespace) -> int:
     if args.command == "seed":
         return 0
     status = json.loads((run_dir / "manifest.json").read_text())["status"]
-    print(f"status: {status}")
-    return 0 if status == "COMPLETE" else FAILURE_EXIT
+    validation = json.loads((run_dir / "validation.json").read_text())["status"]
+    print(f"status: {status}, validation: {validation}")
+    return 0 if (status, validation) == ("COMPLETE", "PASS") else FAILURE_EXIT
 
 
 def cmd_report(args: argparse.Namespace) -> int:

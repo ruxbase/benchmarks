@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from bench import ROOT
+import read_bench
 from sources import load_lock
 
 CONFIG_PATH = ROOT / "configs/single-host.json"
@@ -74,7 +75,17 @@ def _selection(cfg: dict, profile: str, overrides: dict) -> dict:
             "concurrency": list(concurrency), "repetitions": repetitions}
 
 
-def _model(cfg: dict, profile: str, scenarios: list, overrides: dict) -> dict:
+def _check_open_loop(scenarios: list, rate: int, seconds: int, dataset: int) -> None:
+    """The limits of the reused research k6 path (read_bench.plan and extend_plan)."""
+    require(rate in read_bench.RATES, f"rate must be one of {list(read_bench.RATES)}")
+    require(10 <= seconds <= 45, "the rate model needs a duration of 10 to 45 seconds")
+    require(dataset in (10000, 100000), "the rate model needs a 10000 or 100000 dataset")
+    if "mixed_80_20" in scenarios:
+        require(rate == 10 and seconds <= 15,
+                "the rate model runs mixed_80_20 only at rate 10 for 10 to 15 seconds")
+
+
+def _model(cfg: dict, profile: str, scenarios: list, overrides: dict, dataset: int) -> dict:
     requests, rate = overrides.get("requests"), overrides.get("rate")
     duration = overrides.get("duration")
     require(sum(v is not None for v in (requests, rate, duration)) <= 1
@@ -88,6 +99,8 @@ def _model(cfg: dict, profile: str, scenarios: list, overrides: dict) -> dict:
         seconds = positive_int(duration if duration is not None
                                else cfg["profiles"][profile]["duration_seconds"], "duration")
         require(seconds <= cfg["extended_limits"]["max_duration_seconds"], "duration too long")
+    if model == "rate":
+        _check_open_loop(scenarios, rate, seconds, dataset)
     return {"model": model, "duration_seconds": seconds,
             "requests": positive_int(requests, "requests") if requests is not None else 0,
             "rate": positive_int(rate, "rate") if rate is not None else 0}
@@ -141,7 +154,7 @@ def compile_plan(profile: str, *, revision: str | None = None, source_lock: str 
         for name in ARMS:
             check_revision(arms[name], name)
     selected = _selection(cfg, profile, {**overrides, "arms": arms})
-    model = _model(cfg, profile, selected["scenarios"], overrides)
+    model = _model(cfg, profile, selected["scenarios"], overrides, selected["dataset"])
     pin = load_lock(source_lock)["platforms"]["ruxbase"]
     source = {"revision": check_revision(revision) if revision else pin["commit"],
               "locked_revision": pin["commit"]}

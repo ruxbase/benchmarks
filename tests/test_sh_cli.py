@@ -2,7 +2,10 @@
 import contextlib
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 from singlehost import cli, profiles
 
@@ -82,6 +85,20 @@ class Models(unittest.TestCase):
             profiles.compile_plan("extended", scenarios=["sort"], rate=100)
 
 
+class RateLimitsOfTheOpenLoopPath(unittest.TestCase):
+    def test_plan_refuses_what_the_runner_would_refuse(self):
+        for kwargs in ({"rate": 123}, {"rate": 100, "duration": 5},
+                       {"rate": 100, "duration": 10, "dataset": 25000}):
+            with self.assertRaisesRegex(profiles.ConfigError, "rate"):
+                profiles.compile_plan("extended", scenarios=["read_one"], **kwargs)
+        with self.assertRaisesRegex(profiles.ConfigError, "rate"):
+            profiles.compile_plan("extended", scenarios=["mixed_80_20"], rate=100, duration=10)
+
+    def test_supported_rate_plan(self):
+        plan = profiles.compile_plan("extended", scenarios=["read_one"], rate=100, duration=10)
+        self.assertEqual(plan["model"], "rate")
+
+
 class Command(unittest.TestCase):
     def test_plan_lists_required_information(self):
         code, out, _ = run_cli("plan", "--profile", "quick", "--format", "json")
@@ -106,6 +123,21 @@ class Command(unittest.TestCase):
         for argv in (("--target", "supabase"), ("--topology", "distributed")):
             code, _, _ = run_cli("plan", "--profile", "quick", *argv)
             self.assertEqual(code, 2)
+
+
+class ExitStatus(unittest.TestCase):
+    def outcome(self, status, validation):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "manifest.json").write_text(json.dumps({"status": status}))
+            Path(tmp, "validation.json").write_text(json.dumps({"status": validation}))
+            with mock.patch("singlehost.runner.run", return_value=tmp):
+                return run_cli("quick", "--output", tmp)[0]
+
+    def test_complete_and_valid_is_success(self):
+        self.assertEqual(self.outcome("COMPLETE", "PASS"), 0)
+
+    def test_invalid_trials_are_not_success(self):
+        self.assertEqual(self.outcome("COMPLETE", "FAIL"), 1)
 
 
 class Compare(unittest.TestCase):

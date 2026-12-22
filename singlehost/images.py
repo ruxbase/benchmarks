@@ -1,6 +1,7 @@
 """Build the disposable images and refuse anything that would run under emulation."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from bench import ROOT
@@ -18,6 +19,13 @@ def _build(runner: Runner, project: str, tag: str, context: Path, label: str, *e
     return tag
 
 
+def _pinned_bases() -> list[str]:
+    """Build args from the config, so it stays the one place that pins our base images."""
+    pins = json.loads((ROOT / "configs/single-host.json").read_text())["images"]
+    return ["--build-arg", f"GO_BUILDER_IMAGE={pins['go_builder']}",
+            "--build-arg", f"RUNTIME_IMAGE={pins['runtime']}"]
+
+
 def build_app(project: str, source: dict, runner: Runner = execute) -> str:
     revision = source["revision"]
     return _build(runner, check_project(project), f"{project}-app:{revision[:12]}", source["path"],
@@ -27,12 +35,12 @@ def build_app(project: str, source: dict, runner: Runner = execute) -> str:
 def build_goext(project: str, source: dict, runner: Runner = execute) -> str:
     return _build(runner, check_project(project), f"{project}-goext:{source['revision'][:12]}",
                   ROOT / "extensions/goapp", "Go extension image build",
-                  "--build-context", f"engine={source['path']}")
+                  "--build-context", f"engine={source['path']}", *_pinned_bases())
 
 
 def build_loadgen(project: str, runner: Runner = execute) -> str:
     return _build(runner, check_project(project), f"{project}-loadgen:local", ROOT / "loadgen",
-                  "load generator image build")
+                  "load generator image build", *_pinned_bases())
 
 
 def pull(image: str, runner: Runner = execute) -> str:

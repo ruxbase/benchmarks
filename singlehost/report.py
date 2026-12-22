@@ -101,6 +101,16 @@ def _warnings(run, trials):
     return [text for failed, text in checks if failed]
 
 
+def revisions_of(summary, armed):
+    """Tested revision per arm; a comparison records its source per arm, even with no rows."""
+    if armed:
+        return {row["arm"]: row.get("revision") for row in armed}
+    source = summary["source"]
+    if "revision" in source:
+        return {"tested": source["revision"]}
+    return {arm: entry.get("revision") for arm, entry in source.items()}
+
+
 def build_summary(run):
     """Derive the summary from raw evidence only."""
     manifest, resources = run["manifest"], {row["trial_id"]: row for row in run["resources"]}
@@ -121,8 +131,8 @@ def build_summary(run):
         "trial_fields": list(TRIAL_FIELDS), "trials": trials,
     }
     if not armed:
-        return {**summary, "revisions": {"tested": summary["source"].get("revision")}}
-    return {**summary, "revisions": {row["arm"]: row.get("revision") for row in armed},
+        return {**summary, "revisions": revisions_of(summary, armed)}
+    return {**summary, "revisions": revisions_of(summary, armed),
             "comparison": compare(run["measurements"], run["resources"], manifest.get("thresholds"))}
 
 
