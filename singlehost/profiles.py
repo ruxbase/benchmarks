@@ -97,9 +97,12 @@ def _trials(cfg: dict, selected: dict, arms: dict | None) -> list[dict]:
     cells = [(s, c, r) for r in range(1, selected["repetitions"] + 1)
              for s in selected["scenarios"] for c in selected["concurrency"]]
     ordered = []
+    per_repetition = len(cells) // selected["repetitions"]
     for index, cell in enumerate(cells):
-        # ABBA: the arm that goes first alternates from one matched cell to the next.
-        names = (None,) if not arms else (ARMS if index % 2 == 0 else ARMS[::-1])
+        # ABBA: the first arm alternates between neighbouring cells and between repetitions
+        # of the same cell, so run order is never confounded with the revision.
+        parity = (index % per_repetition + cell[2] - 1) % 2
+        names = (None,) if not arms else (ARMS if parity == 0 else ARMS[::-1])
         ordered.extend((cell, arm) for arm in names)
     trials = []
     for order, ((scenario, concurrency, repetition), arm) in enumerate(ordered, 1):

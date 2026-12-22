@@ -1,0 +1,23 @@
+{
+  "scheme": "loghist-v1",
+  "note": "Shared cross-check for singlehost/stats.py and loadgen. upper_us is the inclusive bucket upper bound; percentile rank is ceil(q*n).",
+  "buckets": [
+    {"value_us": 0, "index": 0, "upper_us": 0},
+    {"value_us": 63, "index": 63, "upper_us": 63},
+    {"value_us": 64, "index": 64, "upper_us": 64},
+    {"value_us": 127, "index": 127, "upper_us": 127},
+    {"value_us": 128, "index": 128, "upper_us": 129},
+    {"value_us": 129, "index": 128, "upper_us": 129},
+    {"value_us": 130, "index": 129, "upper_us": 131},
+    {"value_us": 255, "index": 191, "upper_us": 255},
+    {"value_us": 256, "index": 192, "upper_us": 259},
+    {"value_us": 1000, "index": 317, "upper_us": 1007},
+    {"value_us": 1023, "index": 319, "upper_us": 1023},
+    {"value_us": 1024, "index": 320, "upper_us": 1039},
+    {"value_us": 1000000, "index": 954, "upper_us": 1007615}
+  ],
+  "percentiles": [
+    {"name": "one_to_twenty", "values_us": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20], "expected": {"0.5": 10, "0.9": 18, "0.95": 19, "0.99": 20}},
+    {"name": "wide", "values_us": [10, 100, 1000, 10000], "expected": {"0.5": 100, "0.75": 1007, "0.99": 10111}}
+  ]
+}

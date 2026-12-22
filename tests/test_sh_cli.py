@@ -119,6 +119,15 @@ class Compare(unittest.TestCase):
         self.assertEqual([t["arm"] for t in plan["trials"][:4]],
                          ["baseline", "candidate", "candidate", "baseline"])
 
+    def test_each_cell_alternates_which_arm_goes_first(self):
+        plan = profiles.compile_plan("standard", arms={"baseline": "a" * 40, "candidate": "b" * 40})
+        first = {}
+        for t in plan["trials"][::2]:
+            first.setdefault((t["scenario"], t["concurrency"]), []).append(t["arm"])
+        for cell, arms in first.items():
+            self.assertNotEqual(arms[0], arms[1], cell)
+            self.assertNotEqual(arms[1], arms[2], cell)
+
     def test_compare_needs_both_revisions(self):
         code, _, _ = run_cli("compare", "--baseline", "a" * 40, "--dry-run")
         self.assertEqual(code, 2)

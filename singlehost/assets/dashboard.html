@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="%%POLICY%%">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>%%TITLE%%</title>
+<style>%%STYLE%%</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo">%%LOGO%%</div>
+  <label class="theme">Theme
+    <select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+</header>
+<main>
+  <div class="heading">
+    <h1>Single-host benchmark</h1>
+    <p id="subtitle" class="dim"></p>
+  </div>
+  <div class="banner" role="note">
+    <strong>DIAGNOSTIC / NOT RANKED</strong>
+    <span>Measured on one machine. Not production certified, and not evidence for comparing products.</span>
+  </div>
+  <ul id="warnings" class="warnings" aria-label="Warnings about this run"></ul>
+  <noscript><p class="banner">This page needs its embedded script to draw the results. The same numbers are in report.md, results.csv and the charts folder.</p></noscript>
+
+  <form id="filters" class="filters" aria-label="Filter results"></form>
+  <section id="kpis" class="kpis" aria-label="Key figures"></section>
+  <section id="comparison" aria-labelledby="comparison-title" hidden>
+    <h2 id="comparison-title">Baseline against candidate</h2>
+    <p id="comparison-statement" class="dim"></p>
+    <div id="comparison-table"></div>
+  </section>
+  <section aria-label="Charts"><h2>Charts</h2><div id="charts" class="charts"></div></section>
+  <section aria-labelledby="cells-title"><h2 id="cells-title">Results by workload</h2>
+    <p class="dim">Medians of valid repetitions.</p><div id="cells-table"></div></section>
+  <section aria-labelledby="trials-title">
+    <div class="bar"><h2 id="trials-title">Trials</h2>
+      <div><button type="button" id="export-csv">Export shown trials (CSV)</button>
+      <button type="button" id="export-json">Export full summary (JSON)</button></div></div>
+    <div id="trials-table"></div>
+  </section>
+  <section class="columns">
+    <div><h2>Host and software</h2><dl id="identity"></dl></div>
+    <div><h2>Methodology</h2><ul>%%METHODOLOGY%%</ul><h2>Limitations</h2><ul>%%LIMITATIONS%%</ul></div>
+  </section>
+</main>
+<div id="tooltip" role="status" hidden></div>
+<script type="application/json" id="data">%%DATA%%</script>
+<script>%%SCRIPT%%</script>
+</body>
+</html>
