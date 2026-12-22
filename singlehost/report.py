@@ -222,14 +222,36 @@ def _comparison_section(comparison):
     return ["## Baseline against candidate", comparison["statement"], _table(header, rows)]
 
 
+# Phases that follow one another, each with the parts measured inside it.
+WALL_PHASES = (("build", ()), ("service_start", ()),
+               ("provision", ("provision_seed", "prepare_scenarios", "snapshot_create",
+                              "snapshot_restore", "template_save")),
+               ("check", ()), ("reset", ("database_reset", "app_restart")), ("warmup", ()),
+               ("measured", ()), ("unusable", ()))
+
+
 def _wall_time_section(timings):
-    rows = [(name.removesuffix("_seconds").replace("_", " "), f"{value:.1f}")
-            for name, value in timings.items() if name.endswith("_seconds") and is_number(value)]
+    def seconds(name):
+        value = timings.get(f"{name}_seconds")
+        return value if is_number(value) else None
+
+    rows, accounted = [], 0.0
+    for phase, parts in WALL_PHASES:
+        if seconds(phase) is None:
+            continue
+        accounted += seconds(phase)
+        rows.append((phase.replace("_", " "), f"{seconds(phase):.1f}"))
+        rows += [(f"of which {part.replace('_', ' ')}", f"{seconds(part):.1f}")
+                 for part in parts if seconds(part) is not None]
     if not rows:
         return []
-    return ["## Wall time", "Phases overlap: provision includes seeding and snapshots, and reset "
-            "includes database reset and application restarts. Report and cleanup times are in the "
-            "timing file beside the run directory.", _table(("Phase", "Seconds"), rows)]
+    total = seconds("total")
+    if total is not None:
+        rows += [("other", f"{total - accounted:.1f}"), ("total", f"{total:.1f}")]
+    return ["## Wall time", "Rows that are not \"of which\" do not overlap; other is time outside any "
+            "named phase. A missing phase was not reached. Report and cleanup happen after the evidence "
+            "is written; their times are in the timing file beside the run directory.",
+            _table(("Phase", "Seconds"), rows)]
 
 
 def render_markdown(summary):

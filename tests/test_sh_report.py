@@ -122,12 +122,26 @@ class WriteTest(RunCase):
 
     def test_wall_time_breakdown_is_in_the_report(self):
         self.make()
-        self.edit("manifest.json", lambda m: m.update(timings={"provision_seed_seconds": 12.34,
+        self.edit("manifest.json", lambda m: m.update(timings={"provision_seconds": 13.0,
+                                                              "provision_seed_seconds": 12.34,
                                                               "snapshot_reused": False}))
         report.write_reports(self.run_dir)
         text = (self.run_dir / "report.md").read_text()
         self.assertIn("## Wall time", text)
-        self.assertIn("| provision seed | 12.3 |", text)
+        self.assertIn("| of which provision seed | 12.3 |", text)
+
+    def test_wall_time_rows_are_ordered_and_leave_an_explicit_remainder(self):
+        self.make()
+        self.edit("manifest.json", lambda m: m.update(timings={
+            "build_seconds": 10.0, "provision_seconds": 30.0, "provision_seed_seconds": 25.0,
+            "budget_charged_seconds": 5.0, "measured_seconds": 5.0, "total_seconds": 50.0}))
+        report.write_reports(self.run_dir)
+        rows = [line.split("|")[1].strip() for line in
+                (self.run_dir / "report.md").read_text().split("## Wall time")[1].split("## ")[0]
+                .splitlines() if line.startswith("|")][2:]
+        self.assertEqual(rows, ["build", "provision", "of which provision seed", "measured",
+                                "other", "total"])
+        self.assertIn("| other | 5.0 |", (self.run_dir / "report.md").read_text())
 
     def test_comparison_uses_the_planned_thresholds(self):
         self.make(arms=True)
@@ -398,6 +412,19 @@ class VerifyTest(RunCase):
                 ok, problems = report.verify_run(self.run_dir)
                 self.assertFalse(ok)
                 self.assertTrue(any("marked VALID" in p and reason in p for p in problems), problems)
+
+    def test_damaged_resource_interval_is_a_problem_not_a_crash(self):
+        self.make()
+
+        def damage(rows):
+            rows[0]["interval"] = {"start_unix_ms": 5, "end_unix_ms": 5}
+            rows[0]["host"] = {"steal_us": 1}
+        self.edit("resources.jsonl", damage)
+        (self.run_dir / "SHA256SUMS").unlink(missing_ok=True)
+        report.write_reports(self.run_dir)
+        ok, problems = report.verify_run(self.run_dir)
+        self.assertFalse(ok)
+        self.assertTrue(any("invalid_resource_interval" in p for p in problems), problems)
 
     def test_valid_status_with_incorrect_results(self):
         self.assertIn("marked VALID despite", self.broken(

@@ -100,6 +100,8 @@ def limiting_reasons(resources: dict) -> list[str]:
         return reasons
     window = resources.get("interval") or resources["window"]
     length = (window["end_unix_ms"] - window["start_unix_ms"]) * 1000
+    if length <= 0:
+        return [*reasons, "invalid_resource_interval"]
     if steal > MAX_STEAL_FRACTION * length:
         reasons.append(f"host_steal={steal / length:.1%} of the window (limit "
                        f"{MAX_STEAL_FRACTION:.0%})")

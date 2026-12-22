@@ -1,14 +1,13 @@
 """Bring one engine revision (an arm) to a verified template database."""
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 import tempfile
 from typing import Any
 
 from singlehost import database, fixtures, snapshot
-from singlehost.phases import Timed
+from singlehost.phases import Timed, untimed
 from singlehost.topology import BASE_URL, Stack, Variant
 
 STRICT_RLS_SCENARIO = "rules_rls"
@@ -29,10 +28,6 @@ class Arm:
             return Variant(self.goext_image)
         return Variant(self.variant.image, js_hooks=trial["scenario"].startswith("ext_js"),
                        strict_rls=trial["scenario"] == STRICT_RLS_SCENARIO)
-
-
-def _untimed(name: str) -> nullcontext:
-    return nullcontext()
 
 
 def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, bound: dict,
@@ -68,7 +63,7 @@ def _add_scenarios(stack: Stack, arm: Arm, base, manifest: dict, home: Path, bou
 
 
 def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str], home: Path,
-                postgres_version: str, timed: Timed = _untimed) -> Arm:
+                postgres_version: str, timed: Timed = untimed) -> Arm:
     """Reuse or create the snapshot, then always restore it: warm and cold runs start equal."""
     common = {"source": arm.source, "postgres_image": stack.settings["postgres_image"],
               "postgres_version": postgres_version,

@@ -1,11 +1,15 @@
 """Accumulate wall time per named phase into a run's timings."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import time
 from typing import Callable, ContextManager, Iterator
 
 Timed = Callable[[str], ContextManager[None]]
+
+
+def untimed(name: str) -> ContextManager[None]:
+    return nullcontext()
 
 
 def timer(timings: dict) -> Timed:

@@ -5,13 +5,14 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import signal
+import sys
 import threading
 import time
 from typing import Any, Iterator
 
 from singlehost import (cleanup, doctor, fixtures, images, limits, preparation, profiles, rate,
                         rundir, source, topology, trials)
-from singlehost.phases import timer
+from singlehost.phases import Timed, timer, untimed
 from singlehost.proc import StackError, cache_home, host_lock
 
 SINGLE = "single"
@@ -70,8 +71,8 @@ class Session:
                 rate.build_plan(name, self.manifest, plan["rate"], plan["duration_seconds"])
         self.checks = rundir.new_checks()
         self.checks["source_verified"] = {"status": "PASS", "detail": "commit and tree resolved"}
-        self.timings = {"build_seconds": 0.0, "provision_seconds": 0.0, "check_seconds": 0.0,
-                        "reset_seconds": 0.0, "measured_seconds": 0.0, "unusable_seconds": 0.0,
+        # A phase appears once it starts; a phase that was never reached is absent, not zero.
+        self.timings = {"measured_seconds": 0.0, "unusable_seconds": 0.0,
                         "budget_charged_seconds": 0.0,
                         "snapshot_reused": False}
         self.timed = timer(self.timings)
@@ -110,7 +111,10 @@ class Session:
     # --- setup ---------------------------------------------------------------------------------
 
     def build(self) -> None:
-        started = time.monotonic()
+        with self.timed("build"):
+            self._build()
+
+    def _build(self) -> None:
         k6 = rate.K6_IMAGE if self.plan["model"] == "rate" else None
         project = topology.new_project()
         self.stack = topology.create_stack(
@@ -132,12 +136,14 @@ class Session:
                                               f"rbsh_template_{name}")
         self.environment["images"] = images.verify_native(named, self.facts["arch"])
         self.checks["native_architecture"] = {"status": "PASS", "detail": self.facts["arch"]}
-        self.timings["build_seconds"] = time.monotonic() - started
 
     def prepare(self) -> None:
-        started = time.monotonic()
         with self.timed("service_start"):
             self.stack.start_services(next(iter(self.arms.values())).variant)
+        with self.timed("provision"):
+            self._provision()
+
+    def _provision(self) -> None:
         version = self.stack.psql("SHOW server_version;").strip()
         self.environment["postgres_version"] = version
         for name, arm in self.arms.items():
@@ -147,17 +153,16 @@ class Session:
         self.checks["snapshot_restored"] = {"status": "PASS",
                                             "detail": "schema and content digests match"}
         self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
-        self.timings["provision_seconds"] = time.monotonic() - started
 
-    def activate(self, arm: preparation.Arm, variant: topology.Variant) -> bool:
+    def activate(self, arm: preparation.Arm, variant: topology.Variant,
+                 timed: Timed) -> bool:
         """Make this arm the only running application; returns whether its state was reset."""
-        started = time.monotonic()
         restored = self.current_arm != arm.name
         if restored:
             self.current_arm = None
-            with self.timed("database_reset"):
+            with timed("database_reset"):
                 preparation.fresh_database(self.stack, arm)
-        with self.timed("app_restart"):
+        with timed("app_restart"):
             self.stack.start_app(variant)
         containers = self.stack.containers()
         if containers["app"] != self.verified_app:
@@ -167,12 +172,14 @@ class Session:
                                                "detail": "docker inspect and cgroup files agree"}
             self.verified_app = containers["app"]
         self.current_arm = arm.name
-        self.timings["reset_seconds"] += time.monotonic() - started
         return restored
 
     def check_scenarios(self) -> None:
         """Untimed authorization and semantic probes; a scenario that fails is never timed."""
-        started = time.monotonic()
+        with self.timed("check"):
+            self._check_scenarios()
+
+    def _check_scenarios(self) -> None:
         seen = {}
         for trial in self.plan["trials"]:
             arm = self.arms[_arm_name(trial)]
@@ -180,7 +187,7 @@ class Session:
         ordered = sorted(seen.items(), key=lambda i: (i[0][0], i[1][1].image, i[1][1].js_hooks,
                                                         i[1][1].strict_rls))
         for (arm_name, scenario), (arm, variant) in ordered:
-            self.activate(arm, variant)
+            self.activate(arm, variant, untimed)  # Part of the check phase, not of the trial resets.
             spec = fixtures.admin_spec([scenario], self.plan["dataset"], arm.snapshot.superuser,
                                        topology.BASE_URL, self.manifest["seed"])
             result = fixtures.check(self.stack, spec)
@@ -192,7 +199,6 @@ class Session:
             if result["status"] != "PASS":
                 self.refused[(arm_name, scenario)] = (result["status"], detail)
         self.current_arm = None  # The probes write.
-        self.timings["check_seconds"] = time.monotonic() - started
 
     # --- trials --------------------------------------------------------------------------------
 
@@ -260,7 +266,8 @@ class Session:
             # Every trial starts from a reset copy and a restarted process, reads included:
             # otherwise later cells would run on caches that earlier ones filled.
             self.current_arm = None
-            restored = self.activate(arm, arm.variant_for(trial))
+            with self.timed("reset"):
+                restored = self.activate(arm, arm.variant_for(trial), self.timed)
             row, resources = self._measure(trial, arm, remaining)
             self._emit(run, trial, row, restored)
             if resources:
@@ -334,12 +341,21 @@ def _finish(session: Session, run: rundir.RunDirectory, reason: str | None) -> N
         report.write_reports(run.path)
 
 
+def _write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
 def _write_after_timings(session: Session, path: Path) -> None:
-    """Beside the sealed run directory: these phases end after its checksums are written."""
+    """Beside the run or snapshot directory: these phases end after its checksums are written.
+    Auxiliary, so a failure to write it never replaces the run's result or its error."""
     total = time.monotonic() - session.started
-    path.with_name(path.name + ".timing.json").write_text(
-        json.dumps({"report_seconds": 0.0, "cleanup_seconds": 0.0, **session.after,
-                    "total_wall_seconds": total}) + "\n")
+    record = {**session.after, "total_wall_seconds": total}
+    if path.parent.name == "snapshots":
+        record = {**session.timings, **record}  # `seed` writes no manifest to hold them.
+    try:
+        _write_text(path.with_name(path.name + ".timing.json"), json.dumps(record) + "\n")
+    except OSError as exc:
+        print(f"warning: the timing file was not written: {type(exc).__name__}", file=sys.stderr)
 
 
 def run(plan: dict, options: dict | None = None) -> Path:
@@ -350,12 +366,14 @@ def run(plan: dict, options: dict | None = None) -> Path:
 
 def _run_locked(plan: dict, options: dict) -> Path:
     session = Session(plan, options, cache_home())
-    evidence = None
+    written = None  # The directory the timing file goes beside.
     try:
         if options.get("seed_only"):
             _setup(session)
-            return next(iter(session.arms.values())).snapshot.path
+            written = next(iter(session.arms.values())).snapshot.path
+            return written
         evidence = rundir.RunDirectory(options.get("output") or "results/single-host")
+        written = evidence.path
         try:
             reason = _execute(session, evidence)
         except BaseException as exc:
@@ -364,7 +382,9 @@ def _run_locked(plan: dict, options: dict) -> Path:
         _finish(session, evidence, reason)
         return evidence.path
     finally:
-        with timer(session.after)("cleanup"):
-            session.remove_stack()
-        if evidence:
-            _write_after_timings(session, evidence.path)
+        try:
+            with timer(session.after)("cleanup"):
+                session.remove_stack()
+        finally:
+            if written:
+                _write_after_timings(session, written)

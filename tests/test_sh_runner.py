@@ -273,6 +273,7 @@ class Orchestration(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.outcome = lambda plan, trial: ({**result(trial), "status": "VALID", "reasons": []}, 5.0)
+        self.prepare_error = None
 
     def execute(self, plan, **options):
         facts = {"os": "linux", "arch": "arm64", "cpus": 64, "memory_bytes": 2 ** 40,
@@ -280,6 +281,8 @@ class Orchestration(unittest.TestCase):
                  "root_dir": "/x", "desktop": True}
 
         def prepare_arm(stack, arm, **kwargs):
+            if self.prepare_error:
+                raise self.prepare_error
             snap = snapshot.Snapshot(self.out, {
                 "manifest_sha256": "d" * 64, "bindings": {"fixture_digest": "f" * 64},
                 "state": {"tables": {"public.bench_posts": {"rows": 10000}}}}, {},
@@ -343,6 +346,35 @@ class Orchestration(unittest.TestCase):
             self.assertIn(f"{name}_seconds", timings)
         after = json.loads(path.with_name(path.name + ".timing.json").read_text())
         self.assertEqual(set(after), {"report_seconds", "cleanup_seconds", "total_wall_seconds"})
+
+    def test_sidecar_failure_never_replaces_the_result_or_the_real_error(self):
+        with patch.object(runner, "_write_text", side_effect=OSError("disk full")):
+            path = self.execute(profiles.compile_plan("quick"))
+            self.assertEqual(self.read(path, "manifest.json")["status"], "COMPLETE")
+
+            def explode(plan, trial):
+                raise StackError("engine died")
+            self.outcome = explode
+            with self.assertRaisesRegex(StackError, "engine died"):
+                self.execute(profiles.compile_plan("quick"))
+
+    def test_timing_file_survives_a_failed_cleanup(self):
+        def fail(name):
+            raise StackError("cleanup timed out")
+        self.removed = type("Failing", (), {"append": staticmethod(fail)})()
+        with self.assertRaisesRegex(StackError, "cleanup"):
+            self.execute(profiles.compile_plan("quick"))
+        self.assertEqual(len(list((self.out / "runs").glob("*.timing.json"))), 1)
+
+    def test_aborted_run_shows_time_spent_and_no_zero_for_phases_never_reached(self):
+        self.prepare_error = StackError("seeding failed")
+        with self.assertRaisesRegex(StackError, "seeding"):
+            self.execute(profiles.compile_plan("quick"))
+        path = next(p for p in (self.out / "runs").iterdir() if p.is_dir())
+        timings = self.read(path, "manifest.json")["timings"]
+        self.assertGreater(timings["provision_seconds"], 0)
+        for never_reached in ("check_seconds", "reset_seconds", "warmup_seconds"):
+            self.assertNotIn(never_reached, timings)
 
     def test_every_trial_is_reset_restarted_and_warmed_before_the_first_sample(self):
         path = self.execute(profiles.compile_plan("quick"))

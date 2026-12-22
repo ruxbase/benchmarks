@@ -41,7 +41,8 @@ Selected workloads:
 `measurements.jsonl` or `resources.jsonl` no longer match `SHA256SUMS`, it refuses and leaves the
 checksums as they are. A trial marked `VALID` although its resources show a saturated load generator
 or excessive host steal does not verify. Wall time per phase is in `manifest.json` and `report.md`;
-report and cleanup times are in `<run directory>.timing.json`. `verify` exits with 1 when files are damaged or inconsistent, when the recorded
+report and cleanup times are in `<run directory>.timing.json`, which is outside `SHA256SUMS`, is not
+checked by `verify` and must be copied along with the run directory. `verify` exits with 1 when files are damaged or inconsistent, when the recorded
 trials are not the planned ones, and when the run itself was incomplete or invalid. Problems of the
 last kind start with `run outcome:`. Checksums detect accidental or careless changes; they are not a
 signature, so they cannot stop someone who rewrites both the files and `SHA256SUMS`.
