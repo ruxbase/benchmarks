@@ -3,7 +3,7 @@
   "status": "SOURCE_PINNED_IMAGES_PENDING",
   "platforms": {
     "ruxbase": {
-      "repository": "AbdullahZaher/ruxbase",
+      "repository": "ruxbase/ruxbase",
       "ref": "main snapshot (development candidate)",
       "commit": "45184bc3ee5eb05ea30e58bac8374c1bd958febf",
       "tree": "f7ffe38d0123f3fab5e06da25e7f790314821c91",
