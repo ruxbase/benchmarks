@@ -80,7 +80,7 @@
     "count": {"family": "query", "mutating": false, "models": ["duration", "count"]},
     "aggregate": {"family": "query", "mutating": false, "models": ["duration", "count"]},
     "register": {"family": "auth", "mutating": true, "models": ["duration", "count"]},
-    "auth_password": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
+    "auth_password": {"family": "auth", "mutating": true, "models": ["duration", "count"]},
     "token_refresh": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
     "auth_read": {"family": "auth", "mutating": false, "models": ["duration", "count"]},
     "auth_write": {"family": "auth", "mutating": true, "models": ["duration", "count"]},
