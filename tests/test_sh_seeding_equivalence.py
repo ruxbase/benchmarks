@@ -83,6 +83,13 @@ def only_request_logs(*runs: list[dict]) -> bool:
                for rows in runs for row in rows)
 
 
+def same_shape(left: list[dict], right: list[dict]) -> bool:
+    """A random column may differ in value, never in kind: an empty or wrong value is a gap."""
+    def shapes(rows: list[dict]) -> list[str]:
+        return sorted(json.dumps(compat.normalize(row), sort_keys=True) for row in rows)
+    return shapes(left) == shapes(right)
+
+
 def compare(reference: dict, native: dict, fast: dict) -> dict:
     """Per table: what native and fast differ in from the reference run. A fast difference is
     inherent only when the native run differs from the reference in the same place."""
@@ -93,7 +100,7 @@ def compare(reference: dict, native: dict, fast: dict) -> dict:
         by_fast = differing_columns(base, third)
         if table == LOG_TABLE and only_request_logs(base, second, third):
             verdict = "REQUEST_LOG"
-        elif set(by_fast) - set(by_native):
+        elif set(by_fast) - set(by_native) or (by_fast and not same_shape(base, third)):
             verdict = "GAP"
         else:
             verdict = "INHERENT" if by_fast else "IDENTICAL"

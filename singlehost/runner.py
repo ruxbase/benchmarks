@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Iterator
 
-from singlehost import (cleanup, compat, doctor, fixtures, images, limits, preparation, profiles,
+from singlehost import (cache, cleanup, compat, doctor, fixtures, images, limits, preparation, profiles,
                         rate, rundir, source, topology, trials)
 from singlehost.phases import Timed, timer, untimed
 from singlehost.proc import StackError, cache_home, host_lock
@@ -172,27 +172,40 @@ class Session:
 
     def _provision(self, lookups: dict) -> None:
         seeding, scenarios = self._seeding(), self.plan["workloads"]
-        mode = preparation.choose_mode(self.home, list(lookups.values()), scenarios, seeding,
-                                       self.plan["dataset"])
+        mode, reason = preparation.choose_mode(self.home, list(lookups.values()), scenarios,
+                                               seeding, self.plan["dataset"])
         for name, found in lookups.items():
             cached = "hit" if preparation.has_base(self.home, found[mode]) else "miss"
             progress.note(f"{name}: requested={seeding.requested} mode={mode} cache={cached} "
                           f"contract={found[mode].contract[:12]} workers={seeding.workers} "
-                          f"batch={seeding.batch_size}")
+                          f"batch={seeding.batch_size} reason={reason}")
+        self._require_disk(lookups, mode)
         with self._provisioning_limits(lookups, mode):
             for name, arm in self.arms.items():
                 self.arms[name] = preparation.prepare_arm(
                     self.stack, arm, manifest=self.manifest, scenarios=scenarios, home=self.home,
                     lookup=lookups[name][mode], seeding=seeding, timed=self.timed)
-        self.seeding = {name: arm.seeding for name, arm in self.arms.items() if arm.seeding}
+        self.seeding = {name: {**arm.seeding, "requested": seeding.requested, "reason": reason}
+                        for name, arm in self.arms.items() if arm.seeding}
         self.checks["snapshot_restored"] = {"status": "PASS",
                                             "detail": "schema and content digests match"}
         self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
 
+    def _require_disk(self, lookups: dict, mode: str) -> None:
+        """Before anything is written: the cache, and Docker's data when it is a local path."""
+        posts = self.plan["dataset"] * len(lookups)
+        if all(preparation.has_base(self.home, arm[mode]) for arm in lookups.values()):
+            return
+        cache.require_disk(self.home, posts)
+        docker_root = Path(self.facts.get("root_dir") or "")
+        if docker_root.is_absolute() and docker_root.exists():
+            cache.require_disk(docker_root, posts)
+
     @contextmanager
     def _provisioning_limits(self, lookups: dict, mode: str) -> Iterator[None]:
-        """Seed with larger limits when the host has them; always return to the run's limits."""
-        larger = profiles.load_config()["resource_profiles"]["provision"]
+        """Seed with larger limits when the host has them; always return to the run's limits
+        before anything can be measured."""
+        larger = profiles.load_config()["provision_resources"]
         seeds = not all(preparation.has_base(self.home, arm[mode]) for arm in lookups.values())
         busy = [larger["app"], larger["postgres"]]  # The load generator is idle while seeding.
         fits = (self.facts["cpus"] >= sum(s["cpus"] for s in busy)
@@ -200,13 +213,23 @@ class Session:
         if not (seeds and fits):
             yield
             return
-        with self.timed("resource_change"):
-            self.stack.use_resources(larger)
         try:
-            yield
-        finally:
             with self.timed("resource_change"):
-                self.stack.use_resources(self.plan["resource_profile"])
+                self.stack.use_resources(larger)
+            yield
+        except BaseException:
+            # Nothing will be measured now; only a kept stack is worth restoring.
+            if self.options.get("keep"):
+                self._restore_limits_after_failure()
+            raise
+        with self.timed("resource_change"):
+            self.stack.use_resources(self.plan["resource_profile"])
+
+    def _restore_limits_after_failure(self) -> None:
+        try:
+            self.stack.use_resources(self.plan["resource_profile"])
+        except Exception as exc:  # Must not replace the error being raised.
+            progress.note(f"warning: the run limits were not restored: {type(exc).__name__}")
 
     def activate(self, arm: preparation.Arm, variant: topology.Variant,
                  timed: Timed) -> bool:

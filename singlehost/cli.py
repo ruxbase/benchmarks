@@ -43,7 +43,8 @@ def _add_plan_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", default="auto", choices=("auto", "native", "fast", "cached"),
                         help="how to obtain the dataset")
     parser.add_argument("--workers", type=int, choices=(1, 2, 4, 8), help="seeding concurrency")
-    parser.add_argument("--batch-size", type=int, help="records per seeding batch, 25..500")
+    parser.add_argument("--batch-size", type=int, choices=range(25, 501), metavar="25..500",
+                        help="records per seeding batch")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--keep", action="store_true", help="leave the disposable stack running")
 

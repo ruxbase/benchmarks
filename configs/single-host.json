@@ -46,20 +46,20 @@
       "postgres": {"cpus": 3, "memory_mib": 4096},
       "loadgen": {"cpus": 2, "memory_mib": 2048}
     },
-    "provision": {
-      "app": {"cpus": 3, "memory_mib": 4096},
-      "postgres": {"cpus": 4, "memory_mib": 10240},
-      "loadgen": {"cpus": 2, "memory_mib": 2048}
-    },
     "dev": {
       "app": {"cpus": 1.5, "memory_mib": 1024},
       "postgres": {"cpus": 1.5, "memory_mib": 2048},
       "loadgen": {"cpus": 1, "memory_mib": 512}
     }
   },
+  "provision_resources": {
+    "app": {"cpus": 3, "memory_mib": 4096},
+    "postgres": {"cpus": 4, "memory_mib": 10240},
+    "loadgen": {"cpus": 2, "memory_mib": 2048}
+  },
   "fast_seed_contracts": [
-    "f4fdf7e73f5c91bb62e5504d7f7399e3282ca812ce827cbe5d15fb85599689bf",
-    "c2f2256d51b04e7ce56947369b74c3335c57b8d7935cf666bb8dc59429de1733"
+    "b08fcb34b2a4e79f7a59f45037e9edec1c7a8ed9bc38a6f0b79967b37383b776",
+    "a52b1916e1b77ffb167e968c4cf02d4724750f19332df12405389d1086c3f918"
   ],
   "images": {
     "postgres": "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",

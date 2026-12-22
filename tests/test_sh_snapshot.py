@@ -90,8 +90,9 @@ class Store(SnapshotCase):
             self.bound, self.bindings(source={**SOURCE, "tree": "c" * 40}),
             self.bindings(source={**SOURCE, "revision": "c" * 40}),
             self.bindings(postgres_version="18.8"), self.bindings(postgres_image="pg@sha256:2"),
-            self.bindings(fixture_digest="g"), self.bindings(scenarios=[]))}
-        self.assertEqual(len(keys), 7)
+            self.bindings(fixture_digest="g"), self.bindings(scenarios=[]),
+            self.bindings(contract="c" * 64), self.bindings(contract="c" * 64, mode="fast"))}
+        self.assertEqual(len(keys), 9)
 
     def test_scenario_order_does_not_matter(self):
         self.assertEqual(self.bindings(scenarios=["a", "b"]), self.bindings(scenarios=["b", "a"]))
@@ -229,22 +230,37 @@ class Choosing(SnapshotCase):
     def keep(self, bound):
         snapshot.create(self.stack, self.home, bound, CREDENTIALS, "a" * 40)
 
+    PROVEN = ("c" * 64,)
+
+    def keep(self, bound, **more):
+        return snapshot.create(self.stack, self.home, bound, CREDENTIALS, "a" * 40, **more)
+
     def test_fast_is_used_only_for_a_proven_contract(self):
-        self.assertEqual(self.choose(), "native")
-        self.assertEqual(self.choose(proven_contracts=("c" * 64,)), "fast")
+        self.assertEqual(self.choose()[0], "native")
+        self.assertEqual(self.choose(proven_contracts=self.PROVEN)[0], "fast")
         with self.assertRaisesRegex(StackError, "not proven"):
             self.choose(requested="fast")
 
-    def test_a_large_native_seed_never_starts_by_itself(self):
+    def test_cached_fast_data_stops_being_used_when_the_proof_is_withdrawn(self):
+        self.keep(lookup("fast").bound([]))
+        self.assertEqual(self.choose(proven_contracts=self.PROVEN, requested="cached")[0], "fast")
+        with self.assertRaisesRegex(StackError, "cached"):
+            self.choose(requested="cached")
+        self.assertEqual(self.choose()[0], "native")
+
+    def test_a_large_seed_never_starts_by_itself(self):
         with self.assertRaisesRegex(StackError, "--mode native"):
             self.choose(posts=100000)
-        self.assertEqual(self.choose(posts=100000, requested="native"), "native")
+        with self.assertRaisesRegex(StackError, "--mode fast"):
+            self.choose(posts=1000000, proven_contracts=self.PROVEN)
+        self.assertEqual(self.choose(posts=100000, requested="native")[0], "native")
 
     def test_cached_only_never_seeds(self):
         with self.assertRaisesRegex(StackError, "no verified cached"):
             self.choose(requested="cached")
         self.keep(lookup("native").bound([]))
-        self.assertEqual(self.choose(requested="cached"), "native")
+        self.assertEqual(self.choose(requested="cached"),
+                         ("native", "a verified cached dataset serves every revision"))
 
     def test_another_revision_reuses_data_only_with_the_same_contract(self):
         self.keep(lookup("native").bound([]))
@@ -253,19 +269,16 @@ class Choosing(SnapshotCase):
             arms = [{m: lookup(m, contract, other) for m in ("native", "fast")}]
             self.assertEqual(preparation.has_base(self.home, arms[0]["native"]), served)
 
-    def test_a_snapshot_from_before_contracts_serves_its_own_revision_only(self):
+    def test_a_snapshot_from_before_contracts_is_not_reused(self):
         self.keep(self.bindings(scenarios=[]))
-        self.assertTrue(preparation.has_base(self.home, lookup("native")))
-        other = {"revision": "d" * 40, "tree": "e" * 40}
-        self.assertFalse(preparation.has_base(self.home, lookup("native", source=other)))
-        self.assertFalse(preparation.has_base(self.home, lookup("fast")))
+        self.assertFalse(preparation.has_base(self.home, lookup("native")))
 
     def test_arms_of_a_comparison_never_mix_modes(self):
         self.keep(lookup("native").bound([]))
         arms = [{m: lookup(m) for m in ("native", "fast")},
                 {m: lookup(m, "9" * 64, {"revision": "d" * 40, "tree": "e" * 40})
                  for m in ("native", "fast")}]
-        self.assertEqual(self.choose(arms, proven_contracts=("c" * 64,)), "native")
+        self.assertEqual(self.choose(arms, proven_contracts=self.PROVEN)[0], "native")
         with self.assertRaisesRegex(StackError, "cached"):
             self.choose(arms, requested="cached")
 
@@ -290,6 +303,21 @@ class Preparation(SnapshotCase):
 
     def scenario(self, *args):
         self.prepared += 1
+
+    def test_prepared_data_keeps_the_revision_that_seeded_it(self):
+        first = self.prepare(["list"])
+        other = {"revision": "d" * 40, "tree": "e" * 40}
+        with patch.object(preparation.provisioning, "provision") as seed, \
+                patch.object(preparation.fixtures, "prepare", side_effect=self.scenario):
+            arm = preparation.Arm("single", other, Variant("app"), None, "rbsh_template_single")
+            second = preparation.prepare_arm(
+                self.stack, arm, manifest={"post_count": 200, "seed": 42}, scenarios=["create"],
+                home=self.home, lookup=lookup("native", source=other),
+                seeding=preparation.Seeding())
+        seed.assert_not_called()
+        self.assertEqual(second.seeding["seeded_by_revision"], SOURCE["revision"])
+        self.assertEqual(second.snapshot.manifest["derived_from"],
+                         first.snapshot.manifest["derived_from"])
 
     def test_second_run_reuses_and_other_scenarios_do_not_reseed(self):
         self.assertFalse(self.prepare().reused)

@@ -108,6 +108,18 @@ def content_state(stack: Any, database: str = DB_NAME) -> dict[str, Any]:
             "members": {m["name"]: m for m in found["members"]}}
 
 
+def table_rows(stack: Any, database: str = DB_NAME) -> list[tuple[str, dict]]:
+    """Every user table's rows, read in one session. The engine's request log is left out."""
+    script = (f"SELECT format('SELECT json_build_object(''table'', %L, ''row'', to_jsonb(t)) "
+              f"FROM ONLY %s AS t', x.name, x.name) FROM (SELECT format('%I.%I', n.nspname, "
+              f"c.relname) AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+              f"WHERE c.relkind = 'r' AND {USER_SCHEMA} AND c.relname <> '_logs' "
+              f"ORDER BY 1) x \\gexec\n")
+    lines = stack.psql(script, database=database, timeout=LONG_TIMEOUT).split("\n")
+    found = [json.loads(line) for line in lines if line.strip()]
+    return [(item["table"], item["row"]) for item in found]
+
+
 def clear_temporary(stack: Any) -> None:
     stack.psql(CLEAR_TEMPORARY_SQL)
 

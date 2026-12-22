@@ -13,7 +13,7 @@ from singlehost.phases import Timed, untimed
 from singlehost.topology import BASE_URL, Stack, Variant
 
 STRICT_RLS_SCENARIO = "rules_rls"
-AUTO_NATIVE_LIMIT = 25000  # Larger native seeds need an explicit --mode native.
+AUTO_LIMITS = {"native": 25000, "fast": 100000}  # Larger seeds need an explicit --mode.
 
 
 def no_progress(stage: str, done: int, total: int) -> None:
@@ -60,17 +60,9 @@ class Lookup(NamedTuple):
 
 
 def _cached(home: Path, lookup: Lookup, scenarios: list[str]):
-    """(prepared snapshot, base snapshot), either None. Snapshots made before contract
-    fingerprints were native and belong to their exact revision only."""
-    forms = [lookup.bound]
-    if lookup.mode == "native":
-        forms.append(lambda names: snapshot.bindings(**lookup.common, scenarios=names))
-    for form in forms:
-        ready = snapshot.load(home, form(scenarios))
-        base = None if ready else snapshot.load(home, form([]))
-        if ready or base:
-            return ready, base
-    return None, None
+    """(prepared snapshot, base snapshot), either None."""
+    ready = snapshot.load(home, lookup.bound(scenarios))
+    return ready, None if ready else snapshot.load(home, lookup.bound([]))
 
 
 def has_base(home: Path, lookup: Lookup) -> bool:
@@ -79,30 +71,32 @@ def has_base(home: Path, lookup: Lookup) -> bool:
 
 
 def choose_mode(home: Path, lookups: list[dict[str, Lookup]], scenarios: list[str],
-                seeding: Seeding, posts: int) -> str:
-    """One seeding mode for every arm, so that no comparison mixes physical layouts.
+                seeding: Seeding, posts: int) -> tuple[str, str]:
+    """(mode, why): one seeding mode for every arm, so no comparison mixes physical layouts.
 
-    `lookups` holds, per arm, its lookup for each mode.
+    `lookups` holds, per arm, its lookup for each mode. Fast data, cached or not, is used only
+    while every arm's contract is listed as proven.
     """
-    if seeding.requested in ("native", "fast"):
-        wanted = [seeding.requested]
-    else:
-        wanted = ["fast", "native"]
-        for mode in wanted:
-            if all(any(_cached(home, arm[mode], scenarios)) for arm in lookups):
-                return mode
-        if seeding.requested == "cached":
-            raise StackError("no verified cached dataset serves every revision; "
-                             "seed it first or choose --mode auto")
+    def complete(mode: str) -> bool:
+        return all(any(_cached(home, arm[mode], scenarios)) for arm in lookups)
+
     proven = all(arm["fast"].contract in seeding.proven_contracts for arm in lookups)
-    mode = seeding.requested if seeding.requested != "auto" else ("fast" if proven else "native")
-    missing = not all(any(_cached(home, arm[mode], scenarios)) for arm in lookups)
-    if mode == "fast" and not proven and missing:
+    if seeding.requested == "fast" and not proven:
         raise StackError("fast seeding is not proven equivalent for this engine; use --mode native")
-    if seeding.requested == "auto" and mode == "native" and missing and posts > AUTO_NATIVE_LIMIT:
-        raise StackError(f"native seeding of {posts} posts is slow and is not started "
-                         "automatically; pass --mode native to accept it")
-    return mode
+    if seeding.requested in ("native", "fast"):
+        return seeding.requested, "requested with --mode"
+    for mode in ("fast", "native") if proven else ("native",):
+        if complete(mode):
+            return mode, "a verified cached dataset serves every revision"
+    if seeding.requested == "cached":
+        raise StackError("no verified cached dataset serves every revision; "
+                         "seed it first or choose --mode auto")
+    mode = "fast" if proven else "native"
+    if posts > AUTO_LIMITS[mode]:
+        raise StackError(f"{mode} seeding of {posts} posts is not started automatically; "
+                         f"pass --mode {mode} to accept it")
+    why = "proven for every revision" if proven else "fast is not proven for every revision"
+    return mode, f"not every revision has cached data; {why}"
 
 
 def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, lookup: Lookup,
@@ -138,7 +132,8 @@ def _add_scenarios(stack: Stack, arm: Arm, base, manifest: dict, home: Path, loo
         stack.stop_app()
     with timed("snapshot_create"):
         return snapshot.create(stack, home, lookup.bound(scenarios),
-                               {"users": base.users, "superuser": base.superuser}, lookup.revision)
+                               {"users": base.users, "superuser": base.superuser},
+                               base.manifest.get("seeded_by_revision"), base.path.name)
 
 
 def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str], home: Path,

@@ -14,7 +14,7 @@ from typing import Any
 from bench import ROOT
 from singlehost.cleanup import check_project, cleanup, record_project, remove_project, stack_dir
 from singlehost.doctor import doctor
-from singlehost.proc import (CommandError, Runner, StackError, checked, execute, private_dir, write_private,
+from singlehost.proc import (PRIVATE_FILE, CommandError, Runner, StackError, checked, execute, private_dir, write_private,
                              write_private_json)
 
 __all__ = ["Stack", "Variant", "cleanup", "compose_model", "create_stack", "doctor",
@@ -44,6 +44,7 @@ SUPERUSER_SCRIPT = ("IFS= read -r secret; " + WITH_DATABASE
 HEALTH_TIMEOUT = 180
 UPSERT_ATTEMPTS = 3
 UPSERT_RETRY_SECONDS = 2
+URL_CREDENTIALS = re.compile(r"(\w+://)[^/\s]*@")
 HEALTH_POLL = 0.25
 POSTGRES_COMMAND = ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10",
                     "-c", "max_wal_senders=10", "-c", "max_slot_wal_keep_size=1GB"]
@@ -176,6 +177,7 @@ class Stack:
         """Recreate the database and load generator containers with other limits. The volumes,
         and so the template databases, stay; caches in memory are dropped."""
         self.stop_app()
+        self.psql("CHECKPOINT;")  # So that stopping the database needs no crash recovery.
         self.settings = {**self.settings, "resources": resources}
         self._write_model(self.variant)
         idle = [s for s in ("loadgen", "k6") if s != "k6" or self.settings.get("k6_image")]
@@ -253,9 +255,14 @@ class Stack:
                           stdin=password + "\n", label="creating the disposable superuser")
                 return
             except CommandError as exc:
-                output = (exc.stdout + exc.stderr).replace(password, "<redacted>")
-                with (self.directory / "upsert-failures.log").open("a") as log:
-                    log.write(f"attempt {attempt}: {output[-2000:]}\n")
+                output = URL_CREDENTIALS.sub(r"\1<redacted>@",
+                                             (exc.stdout + exc.stderr).replace(password,
+                                                                              "<redacted>"))
+                # Beside the stacks, so that removing this one does not remove the evidence.
+                private_log = self.directory.parent / "upsert-failures.log"
+                with private_log.open("a") as log:
+                    log.write(f"{self.project} attempt {attempt}: {output[-2000:]}\n")
+                private_log.chmod(PRIVATE_FILE)
                 if attempt == UPSERT_ATTEMPTS:
                     raise
                 time.sleep(UPSERT_RETRY_SECONDS)

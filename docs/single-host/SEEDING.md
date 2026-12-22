@@ -58,11 +58,18 @@ Normal cleanup never deletes them.
 
 ### Compatibility (integration)
 
-A snapshot is keyed by what decides its content: fixture, seeding contract and mode, PostgreSQL,
-scenarios, and the engine's **contract fingerprint** (schema, applied migrations and collection
-definitions of a fresh install with the empty benchmark collections). The revision is provenance.
-A different fingerprint means a new seed. Snapshots made before this change are reused only for
-their exact revision.
+A snapshot is keyed by what decides its content: fixture, seeding mode, PostgreSQL, scenarios and
+the engine's **contract fingerprint**. The fingerprint is taken from a fresh install on which the
+benchmark collections and one record of each were created through the API: database schema, applied
+migrations and the rows of every table (settings included, request log excluded), with ids, tokens,
+hashes and timestamps reduced to their shape. It also covers the PostgreSQL image and the seeding
+code. The revision is provenance. A different fingerprint means a new seed.
+
+Its limit: behaviour that shows only on other records or later requests, such as a changed rule
+evaluation, is not observed and does not need to be, since it does not change stored data; a
+migration that only rewrites rows a fresh install does not have is not observed either.
+
+Snapshots made before this change are kept and listed, but not reused.
 
 ## Behaviour worth knowing
 
@@ -72,20 +79,27 @@ their exact revision.
   (3 attempts), partial stops the seed.
 - After seeding, every dataset field of every row is checked in the database. Through the API only
   totals and first and last pages are checked.
-- `fast` refuses a posts or comments table with a column it does not fill. A new per-record hook
-  would not be caught by that, so each contract needs the equivalence test before it is listed in
-  `fast_seed_contracts`.
-- Creating the disposable superuser failed twice, intermittently, during development; the cause was
-  not found. The idempotent command is now tried up to three times and its output kept privately.
+- `fast` is used, cached or not, only while the fingerprint is listed in `fast_seed_contracts`. The
+  fingerprint changes with the PostgreSQL image, the seeding code and anything the probe's records
+  leave behind, such as a new per-record hook; each new one needs the equivalence test.
+- `fast` also refuses a posts or comments table with a column it does not fill.
+- `auto` never starts a native seed above 25,000 posts or a fast one above 100,000.
+- **Open:** creating the disposable superuser failed intermittently during development, once on all
+  three attempts; the cause was not found and it could not be reproduced on demand. The idempotent
+  command is tried up to three times and its output is kept privately in
+  `$RUXBENCH_HOME/stacks/upsert-failures.log`. A run that hits it fails; it never measures.
 - Scenario snapshots are still full dumps, not overlays on the base one.
-- Invalidation: `cache invalidate`, or raising `compat.CONTRACT_VERSION` for all entries.
+- Invalidation: `cache invalidate` discards an entry with its base and every entry prepared from
+  that base; raising `compat.CONTRACT_VERSION` invalidates all.
+- The disk check covers the cache and, where it is a local path, Docker's data directory.
 
 ## Equivalence
 
-Proven at 10,000 posts for revisions 45184bc3 and d3698dee (`tests/test_sh_seeding_equivalence.py`
-against the research seeder). Dataset tables are identical in every column. Differences are random
-ids, tokens, password hashes and timestamps, which native seeding shows too, and the engine's HTTP
-request log, which has fewer rows because fewer requests are made.
+Proven at 10,000 posts, and only at that size, for revisions 45184bc3 and d3698dee with
+`tests/test_sh_seeding_equivalence.py` against the research seeder; the reports are in
+`docs/single-host/equivalence/`. Dataset tables are identical in every column. Differences are
+random ids, tokens, password hashes and timestamps of the same shape, which native seeding shows
+too, and the engine's HTTP request log, which has fewer rows because fewer requests are made.
 
 ## Measurements
 

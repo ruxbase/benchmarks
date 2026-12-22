@@ -195,20 +195,30 @@ def prune(home: Path, dry_run: bool = True) -> list[dict]:
         return _prune(home, False)
 
 
-def invalidate(home: Path, key: str, dry_run: bool = True) -> dict:
-    """Explicitly discard one entry, valid or not, so that its dataset is seeded again."""
+def _base_key(entry: _Entry) -> str:
+    return (entry.manifest or {}).get("derived_from") or entry.path.name
+
+
+def invalidate(home: Path, key: str, dry_run: bool = True) -> list[dict]:
+    """Discard a dataset so that it is seeded again: the named entry, the base it was prepared
+    from, and everything else prepared from that base."""
     with host_lock():
-        entry = next((e for e in _scan(home) if e.path.name == key and e.removable), None)
-        if entry is None:
+        entries = _scan(home)
+        named = next((e for e in entries if e.path.name == key and e.removable), None)
+        if named is None:
             raise StackError("no removable cache entry has that key")
-        result = {"key": key, "status": entry.status, "size_bytes": _size(entry.path),
-                  "removed": not dry_run}
-        if not dry_run:
-            try:
-                shutil.rmtree(entry.path)
-            except OSError:
-                raise StackError("a cache entry could not be removed") from None
-    return redact.scrub_value(result)
+        family = [e for e in entries if e.removable and _base_key(e) == _base_key(named)]
+        results = []
+        for entry in family:
+            results.append(redact.scrub_value({"key": entry.path.name, "status": entry.status,
+                                               "size_bytes": _size(entry.path),
+                                               "removed": not dry_run}))
+            if not dry_run:
+                try:
+                    shutil.rmtree(entry.path)
+                except OSError:
+                    raise StackError("a cache entry could not be removed") from None
+    return results
 
 
 def estimated_bytes(posts: int) -> int:

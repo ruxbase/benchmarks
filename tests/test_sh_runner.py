@@ -237,6 +237,8 @@ class RecordingStack:
 
     def use_resources(self, resources):
         self.log.append(("resources", resources["postgres"]["cpus"]))
+        if getattr(self, "broken_restore", False) and resources["postgres"]["cpus"] == 3:
+            raise RuntimeError("restore failed")
 
     def psql(self, sql, **kwargs):
         return "18.7\n"
@@ -314,7 +316,8 @@ class Orchestration(unittest.TestCase):
             (runner.images, "verify_native"): lambda named, arch: dict(named),
             (runner.limits, "verify_limits"): lambda *a: {"app": {"verified": True}},
             (runner.preparation, "prepare_arm"): prepare_arm,
-            (runner.preparation, "choose_mode"): lambda *a: "native",
+            (runner.preparation, "choose_mode"): lambda *a: ("native", "test"),
+            (runner.cache, "require_disk"): lambda *a: None,
             (runner.preparation, "has_base"): lambda *a: self.has_base,
             (runner.compat, "fingerprint"): lambda *a: "c" * 64,
             (runner.preparation, "fresh_database"): lambda s, arm: self.log.append(("reset", arm.name)),
@@ -351,6 +354,15 @@ class Orchestration(unittest.TestCase):
         self.execute(profiles.compile_plan("quick"), facts_cpus=8)
         self.assertEqual([e for e in self.log if e[0] == "resources"],
                          [("resources", 4), ("resources", 3)])
+
+    def test_a_failed_seed_is_reported_as_itself_and_nothing_is_recreated_to_be_removed(self):
+        self.has_base = False
+        self.prepare_error = StackError("seeding failed")
+        try:
+            self.execute(profiles.compile_plan("quick"), facts_cpus=8)
+        except StackError as exc:
+            self.assertEqual(str(exc), "seeding failed")
+        self.assertEqual([e for e in self.log if e[0] == "resources"], [("resources", 4)])
 
     def test_wall_time_is_broken_down_by_phase(self):
         path = self.execute(profiles.compile_plan("quick"))

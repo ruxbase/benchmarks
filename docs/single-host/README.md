@@ -42,7 +42,7 @@ Selected workloads:
 ./ruxbench cache inspect --dataset 10000
 ./ruxbench cache verify
 ./ruxbench cache prune --dry-run                # --apply deletes only damaged or unfinished entries
-./ruxbench cache invalidate --key <key>         # --apply discards that entry so it is reseeded
+./ruxbench cache invalidate --key <key>         # --apply discards that dataset so it is reseeded
 ```
 
 Data is cached under `$RUXBENCH_HOME` (default `~/.cache/ruxbench`) and restored for every run.

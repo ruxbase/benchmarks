@@ -297,10 +297,11 @@ class Native(Case):
 
     def test_errors_carry_no_password(self):
         self.fault("rejected", table="bench_users")
-        with self.assertRaises(fixtures.FixtureError) as caught:
+        with patch.object(seeding.secrets, "token_urlsafe", return_value="user-password-marker"), \
+                self.assertRaises(fixtures.FixtureError) as caught:
             self.provision()
-        passwords = [self.stack.exposed]
-        self.assertFalse(any(p in str(caught.exception) for p in passwords))
+        for password in (self.stack.exposed, "user-password-marker"):
+            self.assertNotIn(password, str(caught.exception))
 
 
 class Fast(Case):

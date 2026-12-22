@@ -88,7 +88,7 @@ def _sealed(manifest: dict) -> dict:
 
 
 def create(stack: Any, home: Path, bound: dict, credentials: dict,
-           seeded_by: str | None = None) -> Snapshot:
+           seeded_by: str | None = None, derived_from: str | None = None) -> Snapshot:
     """Dump the stopped application's database; visible in the cache only once complete."""
     target = location(home, bound)
     private_dir(target.parent)
@@ -104,7 +104,8 @@ def create(stack: Any, home: Path, bound: dict, credentials: dict,
                  for name in (DUMP, fixtures.USERS_FILE, fixtures.SUPERUSER_FILE)}
         write_private_json(work / MANIFEST, _sealed(
             {"schema": SCHEMA, "bindings": bound, "schema_identity": schema, "state": state,
-             "files": files, "seeded_by_revision": seeded_by or bound.get("engine_revision")}))
+             "files": files, "seeded_by_revision": seeded_by or bound.get("engine_revision"),
+             "derived_from": derived_from}))
         os.replace(work, target)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
@@ -115,10 +116,12 @@ def create(stack: Any, home: Path, bound: dict, credentials: dict,
 def load(home: Path, bound: dict) -> Snapshot | None:
     """Return the verified snapshot, None when there is none, or raise when it is not intact."""
     path = location(home, bound)
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return None
     remedy = f"; delete snapshots/{path.name} in the cache directory to provision again"
     try:
+        if path.is_symlink():
+            raise SnapshotError("the snapshot is a symbolic link" + remedy)
         manifest = json.loads((path / MANIFEST).read_text())
         if manifest != _sealed(manifest) or manifest["schema"] != SCHEMA:
             raise SnapshotError("the snapshot manifest is corrupted" + remedy)
@@ -126,6 +129,9 @@ def load(home: Path, bound: dict) -> Snapshot | None:
                          if bound.get(k) != manifest["bindings"].get(k))
         if changed:
             raise SnapshotError(f"the snapshot was made for another {', '.join(changed)}" + remedy)
+        if any(name != os.path.basename(name) or (path / name).is_symlink()
+               for name in manifest["files"]):
+            raise SnapshotError("the snapshot lists a file outside itself" + remedy)
         bad = [name for name, digest in manifest["files"].items()
                if file_digest(path / name) != digest]
         if bad:

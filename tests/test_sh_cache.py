@@ -199,10 +199,18 @@ class Pruning(CacheCase):
 class Invalidating(CacheCase):
     def test_one_named_entry_is_removed_only_when_applied(self):
         path = self.entry()
-        self.assertFalse(cache.invalidate(self.home, path.name)["removed"])
+        self.assertFalse(cache.invalidate(self.home, path.name)[0]["removed"])
         self.assertTrue(path.exists())
-        self.assertTrue(cache.invalidate(self.home, path.name, dry_run=False)["removed"])
+        self.assertTrue(cache.invalidate(self.home, path.name, dry_run=False)[0]["removed"])
         self.assertFalse(path.exists())
+
+    def test_the_base_and_its_prepared_entries_go_together(self):
+        base = self.entry()
+        derived = [self.entry(bindings=bound(scenarios=[name]), extra={"derived_from": base.name})
+                   for name in ("expand", "create")]
+        other = self.entry(25000)
+        cache.invalidate(self.home, derived[0].name, dry_run=False)
+        self.assertEqual([p.exists() for p in (base, *derived, other)], [False, False, False, True])
 
     def test_a_name_that_is_not_an_entry_is_refused(self):
         self.entry()

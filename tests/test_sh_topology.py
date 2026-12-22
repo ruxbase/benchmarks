@@ -422,14 +422,16 @@ class SuperuserUpsert(unittest.TestCase):
             calls.append(args)
             code = 1 if len(calls) <= failures else 0
             return subprocess.CompletedProcess(args, code, "", "engine said s3cret no")
-        return topology.Stack("rbsh-0123456789ab", Path(tmp.name), {}, run), calls
+        directory = Path(tmp.name) / "stack"
+        directory.mkdir()
+        return topology.Stack("rbsh-0123456789ab", directory, {}, run), calls
 
     def test_one_failure_is_retried_and_logged_without_the_password(self):
         stack, calls = self.stack(1)
         with patch.object(topology.time, "sleep"):
             stack.upsert_superuser("a@b.invalid", "s3cret")
         self.assertEqual(len(calls), 2)
-        log = (stack.directory / "upsert-failures.log").read_text()
+        log = (stack.directory.parent / "upsert-failures.log").read_text()
         self.assertIn("engine said", log)
         self.assertNotIn("s3cret", log)
 

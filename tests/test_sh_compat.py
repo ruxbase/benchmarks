@@ -9,32 +9,44 @@ from singlehost import compat, database
 from singlehost.topology import Variant
 
 
-def collection(secret="s1", rule="x", created="2026-01-01"):
-    return {"name": "users", "created": created, "updated": created, "listRule": rule,
-            "options": {"authToken": {"secret": secret, "duration": 60}}}
+def rows(secret="s" * 50, rule="x", created="2026-01-01 10:00:00", setting=False,
+         cost="10", extra=()):
+    settings = json.dumps({"rateLimits": {"enabled": setting}})
+    applied = 1797973752831920 if created < "2027" else 1829509752831999
+    return [("public._migrations", {"file": "a.go", "applied": applied}),
+            ("public._collections", {"name": "users", "listRule": rule, "created": created,
+                                     "options": {"secret": secret}}),
+            ("public._params", {"id": "settings", "value": settings}),
+            ("public.bench_users", {"username": "u", "password": f"$2a${cost}$" + secret}), *extra]
 
 
 class Fingerprint(unittest.TestCase):
-    def digest(self, *, schema="s", migrations=("a.go",), collections=(collection(),)):
-        output = "\n".join(["::migrations", *(json.dumps({"file": f}) for f in migrations),
-                            "::collections", *(json.dumps(c) for c in collections)])
-        stack = type("S", (), {"psql": lambda self, sql, **k: output})()
-        with patch.object(database, "schema_digest", return_value=schema):
+    def digest(self, found=None, *, schema="s", image="pg@sha256:1"):
+        stack = type("S", (), {"settings": {"postgres_image": image}})()
+        with patch.object(database, "schema_digest", return_value=schema), \
+                patch.object(database, "table_rows", return_value=found or rows()):
             return compat.read_contract(stack)
 
-    def test_random_secrets_and_timestamps_do_not_change_it(self):
+    def test_random_values_and_timestamps_do_not_change_it(self):
         self.assertEqual(self.digest(),
-                         self.digest(collections=(collection("s2", created="2027-01-01"),)))
+                         self.digest(rows("t" * 50, created="2027-03-04 11:00:00")))
 
-    def test_schema_migrations_and_rules_change_it(self):
+    def test_schema_rules_settings_hash_cost_and_derived_rows_change_it(self):
         base = self.digest()
-        for other in (self.digest(schema="t"), self.digest(migrations=("a.go", "b.go")),
-                      self.digest(collections=(collection(rule="y"),))):
+        audit = (("public._outbox", {"topic": "record.created"}),)
+        for other in (self.digest(schema="t"), self.digest(image="pg@sha256:2"),
+                      self.digest(rows(rule="y")), self.digest(rows(setting=True)),
+                      self.digest(rows(cost="12")), self.digest(rows(extra=audit))):
             self.assertNotEqual(base, other)
+
+    def test_other_seeding_code_changes_it(self):
+        base = self.digest()
+        with patch.object(compat, "seeding_code_digest", return_value="other"):
+            self.assertNotEqual(base, self.digest())
 
     def test_an_unreadable_install_is_refused(self):
         with self.assertRaises(compat.CompatibilityError):
-            self.digest(migrations=())
+            self.digest(rows()[1:])
 
 
 class Cached(unittest.TestCase):
