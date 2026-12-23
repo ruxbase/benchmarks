@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Iterator
 
-from singlehost import (cache, cleanup, compat, doctor, fixtures, images, limits, preparation, profiles,
+from singlehost import (cache, cache_stats, cleanup, compat, doctor, fixtures, images, limits, preparation, profiles,
                         rate, rundir, source, topology, trials)
 from singlehost.phases import Timed, timer, untimed
 from singlehost.proc import StackError, cache_home, host_lock
@@ -187,9 +187,19 @@ class Session:
                     lookup=lookups[name][mode], seeding=seeding, timed=self.timed)
         self.seeding = {name: {**arm.seeding, "requested": seeding.requested, "reason": reason}
                         for name, arm in self.arms.items() if arm.seeding}
+        self._record_cache_use()
         self.checks["snapshot_restored"] = {"status": "PASS",
                                             "detail": "schema and content digests match"}
         self.timings["snapshot_reused"] = all(arm.reused for arm in self.arms.values())
+
+    def _record_cache_use(self) -> None:
+        summary = cache_stats.summarize(list(self.seeding.values()))
+        cache_stats.record(self.home, summary)
+        self.timings["seeding_cache"] = summary
+        progress.note(f"cache: {summary['hits']}/{summary['lookups']} hits, about "
+                      f"{summary['time_saved_seconds']:.0f} s of seeding and preparation avoided"
+                      + (f", {summary['hits_of_unknown_cost']} of unknown cost"
+                         if summary["hits_of_unknown_cost"] else ""))
 
     def _require_disk(self, lookups: dict, mode: str) -> None:
         """Before anything is written: the cache, and Docker's data when it is a local path."""

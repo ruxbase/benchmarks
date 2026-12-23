@@ -4,9 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 import tempfile
+import time
 from typing import Any, Callable, NamedTuple
 
-from singlehost import cache, database, fixtures, snapshot
+from singlehost import cache, cache_stats, database, fixtures, snapshot
 from singlehost import seeding as provisioning
 from singlehost.proc import StackError
 from singlehost.phases import Timed, untimed
@@ -111,6 +112,7 @@ def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, lookup: 
                     seeding: Seeding, timed: Timed):
     """Seed an empty database, then keep the result."""
     cache.require_disk(home, manifest["post_count"])
+    started = time.monotonic()
     with timed("provision_seed"):
         stack.stop_app()
         database.recreate(stack, "template0")
@@ -121,7 +123,8 @@ def _provision_base(stack: Stack, arm: Arm, manifest: dict, home: Path, lookup: 
         stack.stop_app()
     with timed("snapshot_create"):
         made = snapshot.create(stack, home, lookup.bound([]),
-                               {k: seeded[k] for k in ("users", "superuser")}, lookup.revision)
+                               {k: seeded[k] for k in ("users", "superuser")}, lookup.revision,
+                               cost={"seed": round(time.monotonic() - started, 1)})
     return made, seeded.get("stats")
 
 
@@ -130,6 +133,7 @@ def _add_scenarios(stack: Stack, arm: Arm, base, manifest: dict, home: Path, loo
     """Derive the prepared snapshot from the base one, so new scenarios never need a reseed."""
     with timed("snapshot_restore"):
         snapshot.restore(stack, base)
+    started = time.monotonic()
     # `prepare` records the mode in the database; `run` refuses rules_rls without that record.
     strict = STRICT_RLS_SCENARIO in scenarios
     with timed("prepare_scenarios"):
@@ -141,7 +145,9 @@ def _add_scenarios(stack: Stack, arm: Arm, base, manifest: dict, home: Path, loo
     with timed("snapshot_create"):
         return snapshot.create(stack, home, lookup.bound(scenarios),
                                {"users": base.users, "superuser": base.superuser},
-                               base.manifest.get("seeded_by_revision"), base.path.name)
+                               base.manifest.get("seeded_by_revision"), base.path.name,
+                               cost={**base.manifest.get("cost_seconds", {}),
+                                     "prepare": round(time.monotonic() - started, 1)})
 
 
 def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str], home: Path,
@@ -150,6 +156,7 @@ def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str],
     ready, base = _cached(home, lookup, scenarios)
     # "hit": nothing was seeded. `reused`: not even scenario preparation was needed.
     hit, prepared, stats = bool(ready or base), bool(ready), None
+    avoided = cache_stats.saved((ready or base).manifest, prepared=prepared) if hit else 0.0
     if ready is None:
         if base is None:
             base, stats = _provision_base(stack, arm, manifest, home, lookup, seeding, timed)
@@ -160,6 +167,7 @@ def prepare_arm(stack: Stack, arm: Arm, *, manifest: dict, scenarios: list[str],
     with timed("template_save"):
         database.save_template(stack, arm.template)
     record = {"mode": lookup.mode, "cache": "hit" if hit else "miss", "contract": lookup.contract,
+              "time_saved_seconds": avoided,
               "seeded_by_revision": ready.manifest.get("seeded_by_revision"),
               **({"stats": stats} if stats else {})}
     return replace(arm, snapshot=ready, reused=prepared, seeding=record)

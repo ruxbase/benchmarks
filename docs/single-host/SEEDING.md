@@ -137,3 +137,10 @@ The cold runs include the image build from a warm Docker cache, service start an
 - [x] Regression, Go race and independent audit (APPROVE at f875b9e); CI status is on the pull request
 - [ ] Live validation of the new seeding on the VPS: **NOT_RUN**, the authorised budget was used
       by the earlier Quick run and comparison
+
+## Cache hit rate and time saved
+
+Each dataset records the seconds it took to seed and, for prepared data, to prepare. A later hit
+reports those seconds as avoided (restoring is paid either way and is not counted). `.timing.json`
+and the run manifest carry `seeding_cache`; `ruxbench cache stats` gives the totals for a cache
+directory. A dataset made before costs were recorded counts as a hit of unknown cost.

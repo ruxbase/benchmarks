@@ -322,6 +322,15 @@ class Preparation(SnapshotCase):
         self.assertFalse(self.prepare(["sort"]).reused)
         self.assertEqual((self.provisioned, self.prepared), (1, 2))
 
+    def test_a_hit_reports_the_work_it_avoided(self):
+        first, again = self.prepare(), self.prepare()
+        other = self.prepare(["sort"])
+        self.assertEqual(first.seeding["time_saved_seconds"], 0.0)
+        cost = again.snapshot.manifest["cost_seconds"]
+        self.assertEqual(sorted(cost), ["prepare", "seed"])
+        self.assertEqual(again.seeding["time_saved_seconds"], round(sum(cost.values()), 1))
+        self.assertEqual(other.seeding["time_saved_seconds"], cost["seed"])
+
     def test_application_is_stopped_before_the_restore(self):
         self.prepare()
         self.stack.log.clear()

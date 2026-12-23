@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("run_dir", nargs="?", help="default: newest run under --output")
         command.add_argument("--output", default=DEFAULT_OUTPUT)
     store = sub.add_parser("cache", help="inspect the persistent dataset cache (JSON)")
-    store.add_argument("action", choices=("list", "inspect", "verify", "prune", "invalidate"))
+    store.add_argument("action", choices=("list", "inspect", "verify", "prune", "invalidate", "stats"))
     store.add_argument("--dataset", type=int)
     store.add_argument("--dry-run", action="store_true", help="the default for prune and invalidate")
     store.add_argument("--apply", action="store_true", help="let prune or invalidate delete what it lists")
@@ -210,7 +210,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_cache(args: argparse.Namespace) -> int:
-    from singlehost import cache
+    from singlehost import cache, cache_stats
     from singlehost.proc import cache_home
     home = cache_home()
     if args.action == "list":
@@ -218,6 +218,8 @@ def cmd_cache(args: argparse.Namespace) -> int:
     elif args.action == "inspect":
         profiles.require(args.dataset, "inspect needs --dataset")
         result = cache.inspect(home, args.dataset)
+    elif args.action == "stats":
+        result = cache_stats.totals(home)
     elif args.action == "verify":
         result = cache.verify(home, args.dataset)
     else:  # prune and invalidate take the host lock themselves.

@@ -88,7 +88,8 @@ def _sealed(manifest: dict) -> dict:
 
 
 def create(stack: Any, home: Path, bound: dict, credentials: dict,
-           seeded_by: str | None = None, derived_from: str | None = None) -> Snapshot:
+           seeded_by: str | None = None, derived_from: str | None = None,
+           cost: dict | None = None) -> Snapshot:
     """Dump the stopped application's database; visible in the cache only once complete."""
     target = location(home, bound)
     private_dir(target.parent)
@@ -105,7 +106,7 @@ def create(stack: Any, home: Path, bound: dict, credentials: dict,
         write_private_json(work / MANIFEST, _sealed(
             {"schema": SCHEMA, "bindings": bound, "schema_identity": schema, "state": state,
              "files": files, "seeded_by_revision": seeded_by or bound.get("engine_revision"),
-             "derived_from": derived_from}))
+             "derived_from": derived_from, "cost_seconds": cost or {}}))
         os.replace(work, target)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
