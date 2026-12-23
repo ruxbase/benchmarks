@@ -111,7 +111,7 @@ filtering (range, relation, text), sorting (two orders and a second page), token
 reads and writes, and realtime delivery to two tenants, each receiving its own events and none of
 the other's. With strict row-level security the same checks run again, the policies must be applied,
 and PostgreSQL itself must show no post to the engine's API role without an identity, a role that
-also holds no write privilege. These checks do not prove which role the engine uses for a given
+also holds no insert, update or delete privilege on the table. These checks do not prove which role the engine uses for a given
 request.
 
 Realtime for a tenant user needs an active membership in the engine's tenant registry, which the
@@ -121,7 +121,8 @@ path. The test adds two memberships to its disposable database.
 ## Measurements
 
 arm64 Mac, Docker, `dev` profile (app and PostgreSQL 1.5 vCPU). **Not VPS results** and not
-comparable with them. `seeding.provision` only, unless stated.
+comparable with them. `seeding.provision` only, unless stated. These are earlier runs than the
+equivalence reports, whose timings differ (on a busier machine: native 51 s, fast about 24 s).
 
 | 10,000 posts (20,700 records) | Seconds |
 |---|---|
