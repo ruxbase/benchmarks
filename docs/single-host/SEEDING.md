@@ -137,6 +137,39 @@ equivalence reports, whose timings differ (on a busier machine: native 51 s, fas
 
 The cold runs include the image build from a warm Docker cache, service start and snapshot.
 
+## VPS validation of fast seeding (2026-12-23)
+
+Harness 1129a54, engine 45184bc3, 8 vCPU / 24 GB VPS, empty dataset cache at the start, one run of
+each step unless stated, 1,561 of 1,800 authorised seconds used. Seeding used the provisioning
+limits (app 3 vCPU / 4 GiB, PostgreSQL 4 / 10 GiB); they were restored before anything was measured
+and no swap was used.
+
+| Seconds | Whole command | Data only | Target | Met |
+|---|---|---|---|---|
+| Cold, 10,000 posts | 134.8 | 38.6 seed | 30 | no |
+| Cached, 10,000 posts | 29.0, then 48.7 | 19.6 (second run) | 5 | no |
+| Cold, 100,000 posts | 250.3 | at most 100.0 (seed and preparation) | 300 | yes |
+| Cached, 100,000 posts | 59.5, then 43.3 | 19.0 (second run) | 30 | data only |
+
+- "Data only" for a cached run is `provision_seconds`: restore with verification, about 14 s at
+  both sizes, plus template copy. The rest of the command is image build (8-14 s), service start
+  and cleanup. Restore cost did not grow with the dataset, so it is mostly fixed overhead; its
+  parts were not measured.
+- Records per second: 20,700 records in 38.6 s (about 540/s); 200,700 in at most 100 s (at least
+  2,000/s). `COPY` itself wrote posts at about 20,900/s and comments at about 6,700/s at 100,000.
+- The research seeder took 750 s for 10,000 posts on the same host and engine revision, at the
+  smaller run limits. The native mode was not run on this host.
+- Why the 10,000 cold run misses its target is only partly attributed: hashing 200 passwords took
+  about 11 s and `COPY` about 1 s. A later `seed` overwrites the earlier run's `.timing.json` for
+  the same dataset, so the cold runs' phase timings were lost.
+- Cache: 6 hits in 8 lookups, 367 s of seeding and preparation avoided; five datasets, all
+  verified, 28 MB on disk (10,000 posts: 1.4 MB; 100,000: 11.8 MB). They were left on the host.
+- Quick with cached data: COMPLETE and verified, 12 valid trials, 337 s for the whole command.
+- Eleven scenarios on fast data: every correctness check passed, 10 trials valid. `realtime` is
+  INVALID: all 660 expected deliveries arrived, none missing or duplicated, but 34 publications
+  were dropped because the writers were busy, so the planned load was not offered.
+- Standard was not run.
+
 ## Checklist
 
 - [x] Concurrent native seeding with connection reuse, reconciliation and progress
@@ -151,8 +184,9 @@ The cold runs include the image build from a warm Docker cache, service start an
 - [x] Timings, cache hit rate, time saved and documentation
 - [x] Intermittent superuser failure: cause found and fixed
 - [x] Regression, Go race and independent audit (APPROVE at f875b9e); CI status is on the pull request
-- [ ] Live validation of the new seeding on the VPS: **NOT_RUN**, the authorised budget was used
-      by the earlier Quick run and comparison
+- [x] Live validation of fast seeding and the cache on the VPS (results above)
+- [ ] Time targets: 10,000 cold and cached, and the whole-command 100,000 cached, are missed
+- [ ] Native/fast comparison on the VPS, Standard, and reuse across engine revisions: not run
 
 ## Cache hit rate and time saved
 
