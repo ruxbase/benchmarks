@@ -105,6 +105,16 @@ Proven at 10,000 posts, and only at that size, for revisions 45184bc3 and d3698d
 random ids, tokens, password hashes and timestamps of the same shape, which native seeding shows
 too, and the engine's HTTP request log, which has fewer rows because fewer requests are made.
 
+The same application checks (`tests/seeding_semantics.py`) run on the research-seeded, native and
+fast databases and must give equal answers, each also checked against the fixture definition:
+filtering (range, relation, text), sorting (two orders and a second page), token refresh, mixed
+reads and writes, and realtime delivery with tenant isolation; then again with strict row-level
+security (applied PostgreSQL policies required).
+
+Realtime for a tenant user needs an active membership in the engine's tenant registry, which the
+benchmark fixtures do not create; without it the engine refuses the subscription on every seeding
+path. The test adds two memberships to its disposable database.
+
 ## Measurements
 
 arm64 Mac, Docker, `dev` profile (app and PostgreSQL 1.5 vCPU). **Not VPS results** and not
@@ -127,13 +137,15 @@ The cold runs include the image build from a warm Docker cache, service start an
 
 - [x] Concurrent native seeding with connection reuse, reconciliation and progress
 - [x] COPY fast path
-- [x] Native/fast equivalence proven on a real engine at 10,000 posts
+- [x] Native/fast equivalence proven on a real engine at 10,000 posts, including filter, sort,
+      token refresh, mixed use, realtime and strict row-level security
 - [x] Persistent cache: list, inspect, verify, prune, invalidate, disk check, legacy reuse
 - [x] Contract fingerprint and cross-revision reuse
 - [x] `seed --mode auto|native|fast|cached`, automatic selection, `cache` commands, JSON output
 - [x] Provisioning resource profile, restored before measurement (not yet exercised on Linux)
 - [x] Reset reads database state in one session, same checks (not yet measured on Linux)
-- [x] Timings and documentation
+- [x] Timings, cache hit rate, time saved and documentation
+- [x] Intermittent superuser failure: cause found and fixed
 - [x] Regression, Go race and independent audit (APPROVE at f875b9e); CI status is on the pull request
 - [ ] Live validation of the new seeding on the VPS: **NOT_RUN**, the authorised budget was used
       by the earlier Quick run and comparison

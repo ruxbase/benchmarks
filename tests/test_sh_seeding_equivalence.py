@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -20,6 +21,9 @@ import unittest
 from singlehost import (compat, database, fixtures, images, profiles, seeding, source, topology)
 from singlehost.proc import StackError, cache_home, write_private_json
 import seed_ruxbase
+
+sys.path.insert(0, str(Path(__file__).parent))
+import seeding_semantics  # noqa: E402
 
 SOURCE_ENV = "RUXBENCH_EQUIVALENCE_SOURCE"
 MEASURE_ENV = "RUXBENCH_SEED_MEASURE"
@@ -144,6 +148,17 @@ class Bench:
         database.clear_temporary(self.stack)
         return {**result, "seconds": round(seconds, 1)}
 
+    def semantics(self, seeded: dict) -> dict:
+        """What an application sees on the database in place, without and with strict RLS."""
+        found = {}
+        for label, strict, probe in (("standard", False, seeding_semantics.probe),
+                                     ("strict_rls", True, seeding_semantics.probe_strict)):
+            variant = topology.Variant(self.variant.image, strict_rls=strict)
+            self.stack.start_app(variant)
+            found[label] = probe(self.stack, seeded, self.manifest)
+            self.stack.stop_app()
+        return found
+
     def capture(self) -> dict:
         return {"state": database.content_state(self.stack),
                 "schema": database.schema_digest(self.stack), "rows": table_rows(self.stack)}
@@ -179,7 +194,9 @@ class Equivalence(unittest.TestCase):
     def run_and_capture(self, label: str, config):
         result = self.bench.seed(config)
         self.record(label, result)
-        return self.bench.capture(), result
+        captured = self.bench.capture()
+        captured["semantics"] = self.bench.semantics(result)
+        return captured, result
 
     def test_native_and_fast_match_the_research_seeder(self):
         reference, _ = self.run_and_capture("research seeder", None)
@@ -196,9 +213,14 @@ class Equivalence(unittest.TestCase):
             "native": reference["schema"] == native["schema"],
             "fast": reference["schema"] == fast["schema"]})
         self.use_the_application(seeded)
+        same = {label: reference["semantics"] == run["semantics"]
+                for label, run in (("native", native), ("fast", fast))}
+        self.report["semantics"] = {"checks": {k: sorted(v) for k, v in fast["semantics"].items()},
+                                    "equal_to_research_seeder": same}
         write_private_json(self.bench.home / REPORT, self.report)
         self.assertEqual(reference["schema"], native["schema"])
         self.assertEqual(reference["schema"], fast["schema"])
+        self.assertEqual(same, {"native": True, "fast": True})
         self.assertEqual({k: v for k, v in objects.items() if v}, {})
         self.assertEqual([t for t, r in tables.items() if r["verdict"] == "GAP"], [])
         self.measure()
