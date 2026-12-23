@@ -1,0 +1,546 @@
+{
+  "api_use_of_fast_seed": "PASS",
+  "contract": "c651ea08522f35222fb3763b2dca43ed6212d5de8432f7d763cd85f882c73d31",
+  "differing_objects": {
+    "fast indexes": {},
+    "fast members": {},
+    "fast roles": {},
+    "fast sequences": {},
+    "native indexes": {},
+    "native members": {},
+    "native roles": {},
+    "native sequences": {}
+  },
+  "measurements": [
+    {
+      "end_to_end_records_per_second": 292.8,
+      "records_per_second": null,
+      "run": "research seeder",
+      "seconds": 70.7,
+      "timings": null
+    },
+    {
+      "end_to_end_records_per_second": 405.1,
+      "records_per_second": 421.3,
+      "run": "native 4/100",
+      "seconds": 51.1,
+      "timings": {
+        "categories": 0.095,
+        "collections": 0.067,
+        "comments": 19.091,
+        "posts": 9.283,
+        "probe": 0.236,
+        "setup": 0.742,
+        "tenants": 0.049,
+        "total": 51.134,
+        "users": 20.614,
+        "verify": 0.951
+      }
+    },
+    {
+      "end_to_end_records_per_second": 873.4,
+      "records_per_second": 954.7,
+      "run": "fast 4/100",
+      "seconds": 23.7,
+      "timings": {
+        "categories": 0.112,
+        "collections": 0.065,
+        "copy": 0.945,
+        "probe": 0.299,
+        "setup": 0.742,
+        "tenants": 0.05,
+        "total": 23.739,
+        "users": 20.576,
+        "verify": 0.945
+      }
+    }
+  ],
+  "posts": 10000,
+  "revision": "45184bc3ee5eb05ea30e58bac8374c1bd958febf",
+  "schema_equal": {
+    "fast": true,
+    "native": true
+  },
+  "semantics": {
+    "checks": {
+      "standard": [
+        "mixed",
+        "queries",
+        "realtime",
+        "token_refresh"
+      ],
+      "strict_rls": [
+        "database_enforcement",
+        "mixed",
+        "policies",
+        "queries",
+        "realtime",
+        "token_refresh"
+      ]
+    },
+    "equal_to_research_seeder": {
+      "fast": true,
+      "native": true
+    }
+  },
+  "tables": {
+    "_aux._logs": {
+      "fast_differs": [
+        "ROW_COUNT 969 != 71"
+      ],
+      "native_differs": [
+        "ROW_COUNT 969 != 271"
+      ],
+      "rows": [
+        969,
+        271,
+        71
+      ],
+      "verdict": "REQUEST_LOG"
+    },
+    "public.\"_authOrigins\"": {
+      "fast_differs": [
+        "created",
+        "id",
+        "recordRef",
+        "updated"
+      ],
+      "native_differs": [
+        "created",
+        "id",
+        "recordRef",
+        "updated"
+      ],
+      "rows": [
+        3,
+        3,
+        3
+      ],
+      "verdict": "INHERENT"
+    },
+    "public.\"_externalAuths\"": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._admin_audit_logs": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._ai_agents": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._ai_audit_logs": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._ai_knowledge_chunks": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._ai_tool_approvals": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._collections": {
+      "fast_differs": [
+        "created",
+        "options.authToken.secret",
+        "options.emailChangeToken.secret",
+        "options.fileToken.secret",
+        "options.passwordResetToken.secret",
+        "options.verificationToken.secret",
+        "updated"
+      ],
+      "native_differs": [
+        "created",
+        "options.authToken.secret",
+        "options.emailChangeToken.secret",
+        "options.fileToken.secret",
+        "options.passwordResetToken.secret",
+        "options.verificationToken.secret",
+        "updated"
+      ],
+      "rows": [
+        11,
+        11,
+        11
+      ],
+      "verdict": "INHERENT"
+    },
+    "public._control_plane_projects": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._cron_runs": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._function_invocations": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._functions": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._jobs": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._kv_ttl": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._mfas": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._migrations": {
+      "fast_differs": [
+        "applied"
+      ],
+      "native_differs": [
+        "applied"
+      ],
+      "rows": [
+        20,
+        20,
+        20
+      ],
+      "verdict": "INHERENT"
+    },
+    "public._otps": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._outbox_events": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._params": {
+      "fast_differs": [
+        "ruxbaseCluster.created",
+        "ruxbaseCluster.updated",
+        "ruxbaseCluster.value",
+        "ruxbaseRLS.created",
+        "ruxbaseRLS.updated",
+        "settings.created",
+        "settings.updated"
+      ],
+      "native_differs": [
+        "ruxbaseCluster.created",
+        "ruxbaseCluster.updated",
+        "ruxbaseCluster.value",
+        "ruxbaseRLS.created",
+        "ruxbaseRLS.updated",
+        "settings.created",
+        "settings.updated"
+      ],
+      "rows": [
+        3,
+        3,
+        3
+      ],
+      "verdict": "INHERENT"
+    },
+    "public._plugins": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._rate_limits": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._realtime_events": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._realtime_replay_gaps": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._storage_buckets": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._storage_objects": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._storage_upload_cleanup": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._storage_uploads": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._superusers": {
+      "fast_differs": [
+        "created",
+        "id",
+        "password",
+        "tokenKey",
+        "updated"
+      ],
+      "native_differs": [
+        "created",
+        "id",
+        "password",
+        "tokenKey",
+        "updated"
+      ],
+      "rows": [
+        1,
+        1,
+        1
+      ],
+      "verdict": "INHERENT"
+    },
+    "public._sync_delete_receipts": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._webhook_attempts": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._webhooks": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public._workflows": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public.bench_categories": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        400,
+        400,
+        400
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public.bench_comments": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        10000,
+        10000,
+        10000
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public.bench_posts": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        10000,
+        10000,
+        10000
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public.bench_tenants": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        100,
+        100,
+        100
+      ],
+      "verdict": "IDENTICAL"
+    },
+    "public.bench_users": {
+      "fast_differs": [
+        "password",
+        "tokenKey"
+      ],
+      "native_differs": [
+        "password",
+        "tokenKey"
+      ],
+      "rows": [
+        200,
+        200,
+        200
+      ],
+      "verdict": "INHERENT"
+    },
+    "public.users": {
+      "fast_differs": [],
+      "native_differs": [],
+      "rows": [
+        0,
+        0,
+        0
+      ],
+      "verdict": "IDENTICAL"
+    }
+  }
+}
