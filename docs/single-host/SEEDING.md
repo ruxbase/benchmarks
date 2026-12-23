@@ -108,8 +108,11 @@ too, and the engine's HTTP request log, which has fewer rows because fewer reque
 The same application checks (`tests/seeding_semantics.py`) run on the research-seeded, native and
 fast databases and must give equal answers, each also checked against the fixture definition:
 filtering (range, relation, text), sorting (two orders and a second page), token refresh, mixed
-reads and writes, and realtime delivery with tenant isolation; then again with strict row-level
-security (applied PostgreSQL policies required).
+reads and writes, and realtime delivery to two tenants, each receiving its own events and none of
+the other's. With strict row-level security the same checks run again, the policies must be applied,
+and PostgreSQL itself must show no post to the engine's API role without an identity, a role that
+also holds no write privilege. These checks do not prove which role the engine uses for a given
+request.
 
 Realtime for a tenant user needs an active membership in the engine's tenant registry, which the
 benchmark fixtures do not create; without it the engine refuses the subscription on every seeding

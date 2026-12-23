@@ -13,45 +13,45 @@
   },
   "measurements": [
     {
-      "end_to_end_records_per_second": 250.0,
+      "end_to_end_records_per_second": 292.8,
       "records_per_second": null,
       "run": "research seeder",
-      "seconds": 82.8,
+      "seconds": 70.7,
       "timings": null
     },
     {
-      "end_to_end_records_per_second": 309.9,
-      "records_per_second": 321.9,
+      "end_to_end_records_per_second": 405.1,
+      "records_per_second": 421.3,
       "run": "native 4/100",
-      "seconds": 66.8,
+      "seconds": 51.1,
       "timings": {
-        "categories": 0.214,
-        "collections": 0.101,
-        "comments": 27.051,
-        "posts": 15.824,
-        "probe": 0.284,
-        "setup": 0.801,
-        "tenants": 0.136,
-        "total": 66.791,
-        "users": 21.078,
-        "verify": 1.297
+        "categories": 0.095,
+        "collections": 0.067,
+        "comments": 19.091,
+        "posts": 9.283,
+        "probe": 0.236,
+        "setup": 0.742,
+        "tenants": 0.049,
+        "total": 51.134,
+        "users": 20.614,
+        "verify": 0.951
       }
     },
     {
-      "end_to_end_records_per_second": 815.0,
-      "records_per_second": 904.7,
+      "end_to_end_records_per_second": 873.4,
+      "records_per_second": 954.7,
       "run": "fast 4/100",
-      "seconds": 25.4,
+      "seconds": 23.7,
       "timings": {
-        "categories": 0.15,
-        "collections": 0.083,
-        "copy": 1.426,
-        "probe": 0.326,
-        "setup": 0.838,
-        "tenants": 0.27,
-        "total": 25.412,
-        "users": 21.034,
-        "verify": 1.278
+        "categories": 0.112,
+        "collections": 0.065,
+        "copy": 0.945,
+        "probe": 0.299,
+        "setup": 0.742,
+        "tenants": 0.05,
+        "total": 23.739,
+        "users": 20.576,
+        "verify": 0.945
       }
     }
   ],
@@ -70,10 +70,12 @@
         "token_refresh"
       ],
       "strict_rls": [
+        "database_enforcement",
         "mixed",
         "policies",
         "queries",
-        "realtime"
+        "realtime",
+        "token_refresh"
       ]
     },
     "equal_to_research_seeder": {

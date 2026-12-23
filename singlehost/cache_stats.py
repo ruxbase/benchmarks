@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from singlehost import progress
 from singlehost.proc import write_private_json
 
 LEDGER = "cache-stats.json"
@@ -37,18 +38,43 @@ def summarize(records: list[dict]) -> dict[str, Any]:
                        "hits_of_unknown_cost": len(hits) - len(known)})
 
 
+def _stored(home: Path) -> dict[str, Any]:
+    stored = json.loads((home / LEDGER).read_text())
+    counts = {key: stored[key] for key in COUNTS}
+    if not all(type(value) in (int, float) and value >= 0 for value in counts.values()):
+        raise ValueError("not a count")
+    return counts
+
+
 def totals(home: Path) -> dict[str, Any]:
     """Every run recorded in this cache directory."""
     try:
-        stored = json.loads((home / LEDGER).read_text())
-        counts = {key: stored[key] for key in COUNTS}
+        counts = _stored(home)
+    except FileNotFoundError:
+        counts = dict.fromkeys(COUNTS, 0)
     except (OSError, ValueError, KeyError, TypeError):
+        progress.note("warning: the cache statistics file is damaged or unreadable; counting from zero")
         counts = dict.fromkeys(COUNTS, 0)
     return _with_rate(counts)
 
 
 def record(home: Path, summary: dict) -> None:
-    """Called while the host lock is held, so runs do not overwrite each other."""
+    """Called while the host lock is held, so runs do not overwrite each other. Statistics are
+    auxiliary: failing to write them never fails a run."""
     before = totals(home)
-    write_private_json(home / LEDGER,
-                       {key: round(before[key] + summary[key], 1) for key in COUNTS})
+    try:
+        write_private_json(home / LEDGER,
+                           {key: round(before[key] + summary[key], 1) for key in COUNTS})
+    except OSError as exc:
+        progress.note(f"warning: the cache statistics were not updated: {type(exc).__name__}")
+
+
+def describe(summary: dict) -> str:
+    """One line for the progress output."""
+    unknown = summary["hits_of_unknown_cost"]
+    if unknown and unknown == summary["hits"]:
+        avoided = "the time avoided is unknown"
+    else:
+        avoided = (f"about {summary['time_saved_seconds']:.0f} s of seeding and preparation avoided"
+                   + (f", plus {unknown} hits of unknown cost" if unknown else ""))
+    return f"cache: {summary['hits']}/{summary['lookups']} hits, {avoided}"

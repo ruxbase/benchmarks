@@ -191,17 +191,19 @@ class Equivalence(unittest.TestCase):
              "timings": stats.get("timings")})
         write_private_json(self.bench.home / REPORT, self.report)
 
-    def run_and_capture(self, label: str, config):
+    def run_and_capture(self, label: str, config, *, then_use: bool = True):
         result = self.bench.seed(config)
         self.record(label, result)
         captured = self.bench.capture()
-        captured["semantics"] = self.bench.semantics(result)
+        if then_use:
+            captured["semantics"] = self.bench.semantics(result)
         return captured, result
 
     def test_native_and_fast_match_the_research_seeder(self):
         reference, _ = self.run_and_capture("research seeder", None)
         native, _ = self.run_and_capture("native 4/100", seeding.SeedConfig("native", 4, 100))
-        fast, seeded = self.run_and_capture("fast 4/100", seeding.SeedConfig("fast", 4, 100))
+        fast, seeded = self.run_and_capture("fast 4/100", seeding.SeedConfig("fast", 4, 100),
+                                            then_use=False)
         tables = compare(reference, native, fast)
         objects = {f"{label} {kind}": {
             name: [reference["state"][kind].get(name), run["state"][kind].get(name)]
@@ -212,7 +214,8 @@ class Equivalence(unittest.TestCase):
         self.report.update(tables=tables, differing_objects=objects, schema_equal={
             "native": reference["schema"] == native["schema"],
             "fast": reference["schema"] == fast["schema"]})
-        self.use_the_application(seeded)
+        self.use_the_application(seeded)  # On the fast data as seeded.
+        fast["semantics"] = self.bench.semantics(seeded)
         same = {label: reference["semantics"] == run["semantics"]
                 for label, run in (("native", native), ("fast", fast))}
         self.report["semantics"] = {"checks": {k: sorted(v) for k, v in fast["semantics"].items()},

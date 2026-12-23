@@ -1,10 +1,13 @@
 """What an application sees on seeded data: filter, sort, token refresh, mixed use, realtime.
 
 Every answer is checked against the fixture definition and returned, so that runs on data seeded
-in different ways can also be compared with each other. It leaves the dataset as it found it.
+in different ways can also be compared with each other. It leaves the posts as it found them; before the realtime check it adds two tenant memberships.
 """
 import http.client
 import json
+import queue
+import socket
+import threading
 from urllib.parse import urlencode
 
 import dataset
@@ -25,40 +28,58 @@ def check(condition: bool, message: str) -> None:
 
 
 class Events:
-    """One realtime connection, subscribed to the posts collection."""
+    """One realtime connection, subscribed to the posts collection. A thread reads it, so that
+    waiting for silence does not end the stream: a timed out socket cannot be read again."""
 
     def __init__(self, port: int, token: str) -> None:
-        self.connection = http.client.HTTPConnection("127.0.0.1", port, timeout=EVENT_SECONDS)
+        self.connection = http.client.HTTPConnection("127.0.0.1", port)
         self.connection.request("GET", "/api/realtime", headers={"Accept": "text/event-stream",
                                                                 "Authorization": token})
+        self.socket = self.connection.sock
         self.stream = self.connection.getresponse()
+        self.received: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
         client_id = self.next()[1]["clientId"]
         status, _ = seed_ruxbase.Client(port, EVENT_SECONDS).request(
             "POST", "/api/realtime", token, {"clientId": client_id, "subscriptions": [TOPIC]})
         check(status == 204, f"subscription refused with HTTP {status}")
 
-    def next(self) -> tuple[str, dict]:
+    def _read(self) -> None:
         name, data = "", ""
-        while True:
-            line = self.stream.readline().decode()
-            check(line != "", "the realtime stream ended")
-            line = line.rstrip("\r\n")
-            if line.startswith("event:"):
-                name = line[6:].strip()
-            elif line.startswith("data:"):
-                data += line[5:].strip()
-            elif not line and data:
-                return name, json.loads(data)
+        try:
+            while line := self.stream.readline().decode():
+                line = line.rstrip("\r\n")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data += line[5:].strip()
+                elif not line and data:
+                    self.received.put((name, json.loads(data)))
+                    name, data = "", ""
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass  # Reported below as the end of the stream.
+        self.received.put(None)
+
+    def next(self, seconds: float = EVENT_SECONDS) -> tuple[str, dict]:
+        try:
+            event = self.received.get(timeout=seconds)
+        except queue.Empty:
+            raise TimeoutError("no realtime event arrived") from None
+        check(event is not None, "the realtime stream ended")
+        return event
 
     def silent(self) -> bool:
-        self.connection.sock.settimeout(SILENCE_SECONDS)
         try:
-            self.next()
+            self.next(SILENCE_SECONDS)
         except TimeoutError:
             return True
         return False
 
     def close(self) -> None:
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)  # Wakes the reading thread.
+        except OSError:
+            pass  # Already closed by the server.
         self.connection.close()
 
 
@@ -69,6 +90,7 @@ def _rows(items: list[dict]) -> list[list]:
 def _listing(client, token: str, expected: list[dict], **query) -> list[list]:
     found = seed_ruxbase.ok(client, "GET", f"{POSTS_PATH}?{urlencode(query)}", token)
     start = (query.get("page", 1) - 1) * PAGE
+    check(expected[start:start + PAGE] != [], f"nothing is expected for {query}: an empty check")
     check(found["totalItems"] == len(expected), f"wrong total for {query}")
     check(_rows(found["items"]) == _rows(expected[start:start + PAGE]), f"wrong rows for {query}")
     return _rows(found["items"])
@@ -156,26 +178,49 @@ CREATE TABLE IF NOT EXISTS _tenant_memberships (id VARCHAR(15) PRIMARY KEY,
                    f"'{dataset.record_id('u', index)}' ON CONFLICT DO NOTHING;")
 
 
-def realtime(client, port: int, admin: str, owner: str, other: str, own: list[dict]) -> dict:
-    """The tenant sees its own post created, updated and deleted; another tenant sees nothing."""
-    record = {**own[0], "id": "p" + "c" * 14, "title": "live"}
+def _round_trip(client, admin: str, owner: str, record: dict, receiver: Events) -> list[list]:
+    """Create, update and delete one post; what `receiver` saw of it."""
     path = f"{POSTS_PATH}/{record['id']}"
+    seed_ruxbase.ok(client, "POST", POSTS_PATH, admin, record)
+    seed_ruxbase.ok(client, "PATCH", path, owner, {"title": "changed"})
+    status, _ = client.request("DELETE", path, admin)
+    check(status == 204, "delete failed")
+    events = [receiver.next() for _ in range(3)]
+    seen = [[topic, e["action"], e["record"]["id"], e["record"]["title"]] for topic, e in events]
+    check([row[1:3] for row in seen] == [[action, record["id"]] for action in
+                                         ("create", "update", "delete")], f"events: {seen}")
+    return seen
+
+
+def realtime(client, port: int, admin: str, owner: str, other: str, own: list[dict],
+             foreign: dict) -> dict:
+    """Each tenant sees its own post created, updated and deleted, and nothing of the other's.
+    Delivery to both connections is proven, so that silence on either means isolation."""
+    mine = {**own[0], "id": "p" + "c" * 14, "title": "live"}
+    theirs = {**foreign, "id": "p" + "b" * 14, "title": "live elsewhere"}
     subscriber, stranger = Events(port, owner), Events(port, other)
     try:
-        seed_ruxbase.ok(client, "POST", POSTS_PATH, admin, record)
-        seed_ruxbase.ok(client, "PATCH", path, owner, {"title": "changed"})
-        status, _ = client.request("DELETE", path, admin)
-        check(status == 204, "delete failed")
-        events = [subscriber.next() for _ in range(3)]
-        seen = [[topic, e["action"], e["record"]["id"], e["record"]["title"]] for topic, e in events]
-        check([row[1:3] for row in seen] == [[action, record["id"]] for action in
-                                             ("create", "update", "delete")], f"events: {seen}")
-        check(subscriber.silent(), "a repeated or unexpected event was delivered")
+        seen = _round_trip(client, admin, owner, mine, subscriber)
         check(stranger.silent(), "another tenant received an event")
+        elsewhere = _round_trip(client, admin, other, theirs, stranger)
+        check(subscriber.silent(), "another tenant's event, or a repeated one, was delivered")
     finally:
         subscriber.close()
         stranger.close()
-    return {"events": seen}
+    return {"events": seen, "other_tenant_events": elsewhere}
+
+
+def database_enforcement(stack) -> list:
+    """PostgreSQL itself, as the engine's API role with no identity, shows no post, and that role
+    holds no write privilege on the table."""
+    total = int(stack.psql("SELECT count(*) FROM bench_posts;").strip())
+    seen = int(stack.psql("BEGIN;\nSELECT set_config('role', 'ruxbase_api', true) \\g /dev/null\n"
+                          "SELECT count(*) FROM bench_posts;\nROLLBACK;").strip())
+    writes = stack.psql("SELECT has_table_privilege('ruxbase_api', 'bench_posts', "
+                        "'INSERT, UPDATE, DELETE');").strip()
+    check(total > 0 and seen == 0 and writes == "f",
+          f"row-level security not enforced: {seen} of {total} seen, write privilege {writes}")
+    return [total, seen, writes]
 
 
 def _context(stack, seeded: dict, manifest: dict):
@@ -185,25 +230,28 @@ def _context(stack, seeded: dict, manifest: dict):
                               seeded["superuser"]["password"])
     users = [seeded["users"][dataset.record_id("u", index)] for index in (0, 2)]
     tenant = dataset.record_id("t", 0)
-    own = sorted((r for r in seed_ruxbase.expected_rows("posts", manifest)
-                  if r["tenant_id"] == tenant), key=lambda r: r["id"])
-    return port, client, admin, users, own
+    posts = list(seed_ruxbase.expected_rows("posts", manifest))
+    own = sorted((r for r in posts if r["tenant_id"] == tenant), key=lambda r: r["id"])
+    other_tenant = dataset.record_id("t", 1)  # Of the second user, who also authors its first post.
+    foreign = min((r for r in posts if r["tenant_id"] == other_tenant
+                   and r["author_id"] == dataset.record_id("u", 2)), key=lambda r: r["id"])
+    return port, client, admin, users, own, foreign
 
 
 def probe(stack, seeded: dict, manifest: dict) -> dict:
     """Against the running application."""
-    port, client, admin, users, own = _context(stack, seeded, manifest)
+    port, client, admin, users, own, foreign = _context(stack, seeded, manifest)
     owner, other = (_login(client, user) for user in users)
     found = {"queries": queries(client, owner, own),
              "token_refresh": token_refresh(client, users, own),
              "mixed": mixed(client, admin, owner, other, own)}
     join_tenants(stack, users)
-    return {**found, "realtime": realtime(client, port, admin, owner, other, own)}
+    return {**found, "realtime": realtime(client, port, admin, owner, other, own, foreign)}
 
 
 def probe_strict(stack, seeded: dict, manifest: dict) -> dict:
     """Against an application started with strict row-level security."""
-    port, client, admin, users, own = _context(stack, seeded, manifest)
+    port, client, admin, users, own, foreign = _context(stack, seeded, manifest)
     state = seed_ruxbase.ok(client, "GET", "/api/collections/bench_posts/rls", admin)
     check(state.get("strict") is True, "the server is not in strict RLS mode")
     check(state.get("applyStatus") == "applied", f"RLS policies not applied: {state.get('applyStatus')}")
@@ -214,6 +262,8 @@ def probe_strict(stack, seeded: dict, manifest: dict) -> dict:
     check(anonymous["totalItems"] == 0, "rows are visible without a user")
     join_tenants(stack, users)
     return {"policies": [state["applyStatus"], int(policies)],
+            "database_enforcement": database_enforcement(stack),
             "queries": queries(client, owner, own),
+            "token_refresh": token_refresh(client, users, own),
             "mixed": mixed(client, admin, owner, other, own),
-            "realtime": realtime(client, port, admin, owner, other, own)}
+            "realtime": realtime(client, port, admin, owner, other, own, foreign)}

@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from singlehost import cache_stats
 
@@ -54,6 +55,35 @@ class Ledger(unittest.TestCase):
     def test_a_damaged_ledger_starts_again(self):
         (self.home / cache_stats.LEDGER).write_text("{")
         self.assertEqual(cache_stats.totals(self.home)["lookups"], 0)
+
+
+class Robustness(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.hit = cache_stats.summarize([{"cache": "hit", "time_saved_seconds": 10.0}])
+
+    def test_wrong_value_types_count_as_damaged(self):
+        for bad in ('"x"', "null", "true", "-1"):
+            (self.home / cache_stats.LEDGER).write_text(
+                f'{{"lookups": {bad}, "hits": 0, "time_saved_seconds": 0, "hits_of_unknown_cost": 0}}')
+            with patch.object(cache_stats.progress, "note") as note:
+                self.assertEqual(cache_stats.totals(self.home)["lookups"], 0)
+                cache_stats.record(self.home, self.hit)
+            self.assertIn("damaged", note.call_args_list[0].args[0])
+
+    def test_a_ledger_that_cannot_be_written_only_warns(self):
+        with patch.object(cache_stats, "write_private_json", side_effect=OSError("full")), \
+                patch.object(cache_stats.progress, "note") as note:
+            cache_stats.record(self.home, self.hit)
+        self.assertIn("not updated", note.call_args.args[0])
+
+    def test_time_avoided_reads_as_unknown_when_no_hit_has_a_cost(self):
+        unknown = cache_stats.summarize([{"cache": "hit", "time_saved_seconds": None}])
+        self.assertIn("unknown", cache_stats.describe(unknown))
+        self.assertNotIn("0 s", cache_stats.describe(unknown))
+        self.assertIn("about 10 s", cache_stats.describe(self.hit))
 
 
 if __name__ == "__main__":

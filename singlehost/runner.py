@@ -196,10 +196,7 @@ class Session:
         summary = cache_stats.summarize(list(self.seeding.values()))
         cache_stats.record(self.home, summary)
         self.timings["seeding_cache"] = summary
-        progress.note(f"cache: {summary['hits']}/{summary['lookups']} hits, about "
-                      f"{summary['time_saved_seconds']:.0f} s of seeding and preparation avoided"
-                      + (f", {summary['hits_of_unknown_cost']} of unknown cost"
-                         if summary["hits_of_unknown_cost"] else ""))
+        progress.note(cache_stats.describe(summary))
 
     def _require_disk(self, lookups: dict, mode: str) -> None:
         """Before anything is written: the cache, and Docker's data when it is a local path."""
