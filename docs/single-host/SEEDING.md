@@ -140,34 +140,38 @@ The cold runs include the image build from a warm Docker cache, service start an
 ## VPS validation of fast seeding (2026-12-23)
 
 Harness 1129a54, engine 45184bc3, 8 vCPU / 24 GB VPS, empty dataset cache at the start, one run of
-each step unless stated, 1,561 of 1,800 authorised seconds used. Seeding used the provisioning
-limits (app 3 vCPU / 4 GiB, PostgreSQL 4 / 10 GiB); they were restored before anything was measured
-and no swap was used.
+each step unless stated, 1,561 of 1,800 authorised seconds used. Cold seeding used the provisioning
+limits (app 3 vCPU / 4 GiB, PostgreSQL 4 / 10 GiB) and no swap was used. The measured runs started
+from cached data and ran at the run limits; raising, restoring and then measuring within one run was
+not exercised.
 
 | Seconds | Whole command | Data only | Target | Met |
 |---|---|---|---|---|
-| Cold, 10,000 posts | 134.8 | 38.6 seed | 30 | no |
+| Cold, 10,000 posts | 134.8 | 42.8 (seed and preparation) | 30 | no |
 | Cached, 10,000 posts | 29.0, then 48.7 | 19.6 (second run) | 5 | no |
-| Cold, 100,000 posts | 250.3 | at most 100.0 (seed and preparation) | 300 | yes |
+| Cold, 100,000 posts | 250.3 | 100.0 (seed and preparation) | 300 | yes |
 | Cached, 100,000 posts | 59.5, then 43.3 | 19.0 (second run) | 30 | data only |
 
+- Cold "data only" leaves out snapshot creation, restore and template copy.
 - "Data only" for a cached run is `provision_seconds`: restore with verification, about 14 s at
   both sizes, plus template copy. The rest of the command is image build (8-14 s), service start
   and cleanup. Restore cost did not grow with the dataset, so it is mostly fixed overhead; its
   parts were not measured.
-- Records per second: 20,700 records in 38.6 s (about 540/s); 200,700 in at most 100 s (at least
-  2,000/s). `COPY` itself wrote posts at about 20,900/s and comments at about 6,700/s at 100,000.
+- Records per second: 20,700 records in 38.6 s of seeding (about 540/s); 200,700 in at most 100 s (at
+  least 2,000/s). `COPY` itself wrote posts at about 20,900/s and comments at about 6,700/s at 100,000.
 - The research seeder took 750 s for 10,000 posts on the same host and engine revision, at the
-  smaller run limits. The native mode was not run on this host.
+  smaller run limits (one observation; another run that day logged 416 s of seeding). The native mode was not run on this host.
 - Why the 10,000 cold run misses its target is only partly attributed: hashing 200 passwords took
   about 11 s and `COPY` about 1 s. A later `seed` overwrites the earlier run's `.timing.json` for
   the same dataset, so the cold runs' phase timings were lost.
-- Cache: 6 hits in 8 lookups, 367 s of seeding and preparation avoided; five datasets, all
-  verified, 28 MB on disk (10,000 posts: 1.4 MB; 100,000: 11.8 MB). They were left on the host.
+- Cache: 6 hits in 8 lookups, 367 s of seeding and preparation avoided; five datasets, 28 MB on
+  disk. `cache verify` passed the four that existed when it ran; the fifth, created afterwards,
+  passed the restore digest checks of the scenario run (10,000 posts: 1.4 MB; 100,000: 11.8 MB). They were left on the host.
 - Quick with cached data: COMPLETE and verified, 12 valid trials, 337 s for the whole command.
 - Eleven scenarios on fast data: every correctness check passed, 10 trials valid. `realtime` is
   INVALID: all 660 expected deliveries arrived, none missing or duplicated, but 34 publications
-  were dropped because the writers were busy, so the planned load was not offered.
+  were dropped because the writers were busy, so the planned load was not offered; p99 delivery
+  latency was 2.1 s.
 - Standard was not run.
 
 ## Checklist
@@ -179,8 +183,8 @@ and no swap was used.
 - [x] Persistent cache: list, inspect, verify, prune, invalidate, disk check, legacy reuse
 - [x] Contract fingerprint and cross-revision reuse
 - [x] `seed --mode auto|native|fast|cached`, automatic selection, `cache` commands, JSON output
-- [x] Provisioning resource profile, restored before measurement (not yet exercised on Linux)
-- [x] Reset reads database state in one session, same checks (not yet measured on Linux)
+- [x] Provisioning resource profile, restored before measurement (raising exercised on Linux; restore-then-measure in one run not)
+- [x] Reset reads database state in one session, same checks (on Linux: 83 s over 11 trials, 69 s over 12)
 - [x] Timings, cache hit rate, time saved and documentation
 - [x] Intermittent superuser failure: cause found and fixed
 - [x] Regression, Go race and independent audit (APPROVE at f875b9e); CI status is on the pull request
