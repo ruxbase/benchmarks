@@ -82,8 +82,9 @@ def deployment_origin(directory, lock_path=None):
 
 
 class Client:
-    def __init__(self, port, seconds):
+    def __init__(self, port, seconds, host="127.0.0.1"):
         self.port = port
+        self.host = host
         self.deadline = time.monotonic() + seconds
         self.calls = 0
 
@@ -98,7 +99,7 @@ class Client:
         if body is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body, separators=(",", ":")).encode()
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(30, remaining))
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=min(30, remaining))
         self.calls += 1
         try:
             conn.request(method, path, body=data, headers=headers)
