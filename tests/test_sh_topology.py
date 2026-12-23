@@ -105,7 +105,7 @@ class ComposeModel(unittest.TestCase):
             self.assertEqual(run(topology.APP_SCRIPT, "serve", "--a=b c").stdout,
                              f"{url} serve --a=b c\n")
             self.assertEqual(run(topology.SUPERUSER_SCRIPT, "a@b", stdin="pw $x\n").stdout,
-                             f"{url} superuser upsert a@b pw $x --dir={topology.DATA_DIR}\n")
+                             f"{url} superuser upsert --dir={topology.DATA_DIR} -- a@b pw $x\n")
             secret.unlink()
             self.assertNotEqual(run(topology.APP_SCRIPT, "serve").returncode, 0)
 
@@ -411,35 +411,43 @@ class LockFilePermissions(unittest.TestCase):
 
 
 class SuperuserUpsert(unittest.TestCase):
-    """`upsert` is idempotent, and has failed intermittently on a just-started application."""
+    """About one generated password in 64 starts with "-", which the engine read as a flag."""
 
-    def stack(self, failures):
+    def stack(self, code):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         calls = []
 
         def run(args, **kwargs):
             calls.append(args)
-            code = 1 if len(calls) <= failures else 0
             return subprocess.CompletedProcess(args, code, "", "engine said s3cret no")
         directory = Path(tmp.name) / "stack"
         directory.mkdir()
         return topology.Stack("rbsh-0123456789ab", directory, {}, run), calls
 
-    def test_one_failure_is_retried_and_logged_without_the_password(self):
+    def test_a_password_starting_with_a_dash_reaches_the_engine_as_an_argument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "db_password"
+            secret.write_text("x")
+            fake = Path(tmp) / "ruxbase"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            fake.chmod(0o700)
+            script = topology.SUPERUSER_SCRIPT.replace(topology.PASSWORD_PATH, str(secret))
+            ran = subprocess.run(["sh", "-c", script, "ruxbase", "a@b.invalid"], input="-Vsecret\n",
+                                 capture_output=True, text=True, check=True,
+                                 env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"})
+        args = ran.stdout.split()
+        self.assertEqual(args[args.index("--"):], ["--", "a@b.invalid", "-Vsecret"])
+        self.assertLess(args.index(f"--dir={topology.DATA_DIR}"), args.index("--"))
+
+    def test_a_failure_is_raised_at_once_and_logged_without_the_password(self):
         stack, calls = self.stack(1)
-        with patch.object(topology.time, "sleep"):
+        with self.assertRaisesRegex(StackError, "superuser"):
             stack.upsert_superuser("a@b.invalid", "s3cret")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         log = (stack.directory.parent / "upsert-failures.log").read_text()
         self.assertIn("engine said", log)
         self.assertNotIn("s3cret", log)
-
-    def test_it_gives_up_after_three_attempts(self):
-        stack, calls = self.stack(9)
-        with patch.object(topology.time, "sleep"), self.assertRaisesRegex(StackError, "superuser"):
-            stack.upsert_superuser("a@b.invalid", "s3cret")
-        self.assertEqual(len(calls), 3)
 
 
 class ResourceChange(unittest.TestCase):

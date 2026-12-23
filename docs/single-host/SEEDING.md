@@ -87,10 +87,11 @@ Snapshots made before this change are kept and listed, but not reused.
   leave behind, such as a new per-record hook; each new one needs the equivalence test.
 - `fast` also refuses a posts or comments table with a column it does not fill.
 - `auto` never starts a native seed above 25,000 posts or a fast one above 100,000.
-- **Open:** creating the disposable superuser failed intermittently during development, once on all
-  three attempts; the cause was not found and it could not be reproduced on demand. The idempotent
-  command is tried up to three times and its output is kept privately in
-  `$RUXBENCH_HOME/stacks/upsert-failures.log`. A run that hits it fails; it never measures.
+- **Fixed:** creating the disposable superuser failed intermittently because about one generated
+  password in 64 starts with `-`, which the engine's command line read as a flag. All retries reused
+  the same password. Reproduced on a real engine (`unknown shorthand flag`), fixed by passing `--`
+  before the positional arguments; the retry loop is gone. A failure's output is kept privately in
+  `$RUXBENCH_HOME/stacks/upsert-failures.log`.
 - Scenario snapshots are still full dumps, not overlays on the base one.
 - Invalidation: `cache invalidate` discards an entry with its base and every entry prepared from
   that base; raising `compat.CONTRACT_VERSION` invalidates all.

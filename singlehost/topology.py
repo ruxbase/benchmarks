@@ -38,12 +38,11 @@ WITH_DATABASE = (f'set -eu; password=$(cat {PASSWORD_PATH}); '
 APP_SCRIPT = WITH_DATABASE + 'exec ruxbase "$@"'
 # `superuser upsert` accepts the password only as an argument, so this one is visible in the
 # container's process list while the command runs. fixtures.provision replaces it at once.
+# "--" keeps a password that starts with "-" from being read as a flag.
 SUPERUSER_SCRIPT = ("IFS= read -r secret; " + WITH_DATABASE
-                    + f'exec ruxbase superuser upsert "$1" "$secret" --dir={DATA_DIR}')
+                    + f'exec ruxbase superuser upsert --dir={DATA_DIR} -- "$1" "$secret"')
 HEALTH_TIMEOUT = 180
-UPSERT_ATTEMPTS = 3
 CHECKPOINT_TIMEOUT = 600
-UPSERT_RETRY_SECONDS = 2
 URL_CREDENTIALS = re.compile(r"(\w+://)[^/\s]*@")
 HEALTH_POLL = 0.25
 POSTGRES_COMMAND = ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10",
@@ -249,25 +248,19 @@ class Stack:
                                      "-d", DB_NAME, "-c", sql], "resource query", timeout=10)
 
     def upsert_superuser(self, email: str, password: str) -> None:
-        """Retried: the command is an idempotent upsert and has failed intermittently right after
-        the application started. The engine's output is kept privately, without the password."""
-        for attempt in range(1, UPSERT_ATTEMPTS + 1):
-            try:
-                self.exec("app", "/bin/sh", "-c", SUPERUSER_SCRIPT, "ruxbase", email,
-                          stdin=password + "\n", label="creating the disposable superuser")
-                return
-            except CommandError as exc:
-                output = URL_CREDENTIALS.sub(r"\1<redacted>@",
-                                             (exc.stdout + exc.stderr).replace(password,
-                                                                              "<redacted>"))
-                # Beside the stacks, so that removing this one does not remove the evidence.
-                private_log = self.directory.parent / "upsert-failures.log"
-                with private_log.open("a") as log:
-                    log.write(f"{self.project} attempt {attempt}: {output[-2000:]}\n")
-                private_log.chmod(PRIVATE_FILE)
-                if attempt == UPSERT_ATTEMPTS:
-                    raise
-                time.sleep(UPSERT_RETRY_SECONDS)
+        """Tried once. On failure the engine's output is kept privately, without the password."""
+        try:
+            self.exec("app", "/bin/sh", "-c", SUPERUSER_SCRIPT, "ruxbase", email,
+                      stdin=password + "\n", label="creating the disposable superuser")
+        except CommandError as exc:
+            output = URL_CREDENTIALS.sub(r"\1<redacted>@",
+                                         (exc.stdout + exc.stderr).replace(password, "<redacted>"))
+            # Beside the stacks, so that removing this one does not remove the evidence.
+            private_log = self.directory.parent / "upsert-failures.log"
+            with private_log.open("a") as log:
+                log.write(f"{self.project}: {output[-2000:]}\n")
+            private_log.chmod(PRIVATE_FILE)
+            raise
 
 
 def create_stack(home: Path, *, project: str | None = None, runner: Runner = execute,
